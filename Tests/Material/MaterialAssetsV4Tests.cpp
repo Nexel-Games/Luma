@@ -38,12 +38,15 @@ struct TempProject {
 GraphMaterial SampleMaterial() {
     GraphMaterial m;
     m.name = "M_Sample";
+    m.settings.domain = MaterialDomain::PostProcess;
     m.settings.blendMode = BlendMode::Translucent;
     m.settings.shadingModel = ShadingModel::ClearCoat;
     m.settings.twoSided = true;
-    m.settings.refraction = RefractionMethod::IndexOfRefraction;
-    m.settings.translucencyLighting = TranslucencyLighting::SurfacePerPixel;
-    m.settings.ppPriority = 3;
+    m.settings.opacityMaskClip = 0.61f;
+    m.settings.refraction = RefractionMethod::PixelOffset;
+    m.settings.translucencyLighting = TranslucencyLighting::Unlit;
+    m.settings.ppLocation = PostProcessLocation::AfterTonemapping;
+    m.settings.ppPriority = -7;
     const NodeId c = m.graph.AddNode("Constant", {-300, 10});
     m.graph.Find(c)->properties["value"] = PropertyValue(2.0);
     const NodeId mul = m.graph.AddNode("Multiply", {-150, 10});
@@ -100,11 +103,15 @@ TEST_CASE("Graph material round-trips through a v4 file", "[material][v4]") {
     GraphMaterial loaded;
     REQUIRE(GraphAssetSerializer::Load(loaded, p.File("Materials/M_Sample.lmat"), &err));
     CHECK(loaded.name == "M_Sample");
+    CHECK(loaded.settings.domain == MaterialDomain::PostProcess);
     CHECK(loaded.settings.blendMode == BlendMode::Translucent);
     CHECK(loaded.settings.shadingModel == ShadingModel::ClearCoat);
     CHECK(loaded.settings.twoSided);
-    CHECK(loaded.settings.refraction == RefractionMethod::IndexOfRefraction);
-    CHECK(loaded.settings.ppPriority == 3);
+    CHECK(loaded.settings.opacityMaskClip == 0.61f);
+    CHECK(loaded.settings.refraction == RefractionMethod::PixelOffset);
+    CHECK(loaded.settings.translucencyLighting == TranslucencyLighting::Unlit);
+    CHECK(loaded.settings.ppLocation == PostProcessLocation::AfterTonemapping);
+    CHECK(loaded.settings.ppPriority == -7);
     RequireSameGraph(m.graph, loaded.graph);
 }
 
@@ -180,6 +187,21 @@ TEST_CASE("Malformed graph files report errors", "[material][v4]") {
     std::string err;
     CHECK_FALSE(GraphAssetSerializer::Load(m, p.File("Materials/M_Bad.lmat"), &err));
     CHECK_FALSE(err.empty());
+}
+
+TEST_CASE("Saving a graph material creates its own folder", "[material][v4]") {
+    TempProject p;
+    MaterialLibrary lib(p.paths);
+    GraphMaterial material = GraphMaterial::MakeDefault();
+    material.name = "M_PearlescentCeramic";
+    const std::string path =
+        "/Game/Materials/PearlescentCeramic/M_PearlescentCeramic";
+    lib.SetGraphMaterial(path, material);
+
+    std::string err;
+    REQUIRE(lib.SaveGraphAsset(path, &err));
+    CHECK(fs::is_directory(p.File("Materials/PearlescentCeramic")));
+    CHECK(fs::exists(p.File("Materials/PearlescentCeramic/M_PearlescentCeramic.lmat")));
 }
 
 TEST_CASE("Library serves graph assets, collection values and dependents", "[material][v4]") {

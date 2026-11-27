@@ -25,7 +25,5 @@ bool LanguageFromExtension(std::string_view extension, CodeLanguage* out);
 // Line-comment prefix ("//", "--", "#").
 std::string_view LineComment(CodeLanguage language);
 bool IsKeyword(CodeLanguage language, std::string_view word);
-// The text of a new, untitled file in `language`.
-std::string StarterText(CodeLanguage language);
 
 }  // namespace Luma::CodeEditor

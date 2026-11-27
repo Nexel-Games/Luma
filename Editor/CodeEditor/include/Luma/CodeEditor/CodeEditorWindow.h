@@ -5,10 +5,12 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "Luma/CodeEditor/CodeDocument.h"
 #include "Luma/CodeEditor/CodeLanguage.h"
+#include "Luma/CodeEditor/ScriptSystem.h"
 #include "Luma/Core/Registration.h"
 #include "Luma/Editor/MenuRegistry.h"
 #include "Luma/Slate/Context.h"
@@ -44,16 +46,17 @@ public:
 
     void Draw(Slate::Context& ui, const Slate::Rect& area);
 
-    // The project whose Source / Scripts / Plugins the explorer shows.
+    // The project root; the explorer and new code files are scoped to Assets/.
     void SetProjectRoot(std::filesystem::path root);
 
-    // A new untitled file in `language`, made the active tab.
+    // A new blank file in `language`, made the active tab.
     void NewDocument(CodeLanguage language);
     // Opens `file` (or focuses its tab); false when it can't be read.
     bool OpenFile(const std::filesystem::path& file);
-    // Writes the active file. An untitled file is saved into the project
-    // (Source/ for C++, Scripts/ for Lua and Python).
+    // Writes the active file. New files are saved under the project's Assets/.
     bool SaveActive();
+    // Saves an unsaved document using a user-provided filename under Assets/.
+    bool SaveActiveAs(std::string_view filename);
     void CloseDocument(usize index);
     const std::vector<CodeDocument>& Documents() const { return m_documents; }
     usize ActiveIndex() const { return m_active; }
@@ -68,6 +71,11 @@ public:
     std::function<void()> onFloat;
     std::function<void()> onMinimize;
     std::function<void()> onClose;
+
+    // Invoked on the editor main thread after a Python worker completes.
+    // The command file contains native material API operations serialized by
+    // the Luma Python API bootstrap.
+    std::function<void(const ScriptExecutionContext&, const ScriptExecutionResult&)> onPythonCompleted;
 
 private:
     struct TreeNode {
@@ -85,21 +93,27 @@ private:
     void DrawEditor(Slate::Context& ui, const Slate::Rect& body);
     void DrawInspector(Slate::Context& ui, const Slate::Rect& side);
     void DrawOutput(Slate::Context& ui, const Slate::Rect& panel);
+    void DrawSaveAsDialog(Slate::Context& ui);
     void Log(std::string line, bool error = false);
+    void PollExecution();
     void Rescan();
     CodeDocument* Active();
 
     std::vector<CodeDocument> m_documents;
     usize m_active = 0;
     CodeLanguage m_language = CodeLanguage::Cpp;
-    int m_untitled[3] = {0, 0, 0};  // per-language "UntitledN" counters
+    int m_newDocumentCounters[3] = {0, 0, 0};
 
     std::filesystem::path m_projectRoot;
+    std::filesystem::path m_contentRoot;
     TreeNode m_tree;
     bool m_treeDirty = true;
     std::set<std::string> m_collapsed;  // folder paths the user closed
     std::string m_search;
     f32 m_treeScroll = 0.0f;
+    bool m_saveAsOpen = false;
+    std::string m_saveAsName;
+    std::string m_saveAsError;
 
     bool m_showExplorer = true;
     bool m_showInspector = true;
@@ -110,6 +124,13 @@ private:
         bool error = false;
     };
     std::vector<LogLine> m_output;
+    std::vector<ScriptDiagnostic> m_diagnostics;
+    bool m_editorFocused = false;
+    bool m_editorSelecting = false;
+    std::string m_terminalInput;
+    std::vector<std::string> m_terminalLines;
+    ScriptExecutionManager m_scriptManager;
+    std::optional<ScriptExecutionContext> m_pythonRunContext;
 };
 
 // Adds Tools → Code Editor, which calls `openWindow`.

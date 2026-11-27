@@ -11,10 +11,10 @@
 
 // The Luma project system. A project is a folder containing a `<Name>.luma`
 // descriptor plus standard subdirectories. Content lives directly at the
-// project root: source assets (meshes, textures, materials, scenes) in
-// `Assets/`, scratch/cache data (thumbnails, logs, derived files) in
-// `Intermediate/`, plus `Config/` and `Source/`. There is no `Content/` or
-// `Saved/` folder inside a project.
+// project root: source assets (meshes, textures, materials, scenes, source
+// code and scripts) in `Assets/`, scratch/cache data (thumbnails, logs,
+// derived files) in `Intermediate/`, plus `Config/`. There is no `Content/`
+// or `Saved/` folder inside a project.
 //
 // The `.luma` file is a JSON document (Luma::Serialization), file version 2:
 //
@@ -63,11 +63,11 @@ public:
     const std::filesystem::path& ProjectFile() const { return m_projectFile; }
     std::filesystem::path RootDir() const { return m_projectFile.parent_path(); }
 
-    // Content root — source assets live directly under the project folder in
-    // `Assets/` (meshes, textures, materials, scenes, audio, scripts).
+    // Content root — assets and all source/script files live under `Assets/`.
     std::filesystem::path AssetsDir() const { return RootDir() / "Assets"; }
     std::filesystem::path ConfigDir() const { return RootDir() / "Config"; }
-    std::filesystem::path SourceDir() const { return RootDir() / "Source"; }
+    std::filesystem::path SourceDir() const { return AssetsDir() / "Source"; }
+    std::filesystem::path ScriptsDir() const { return AssetsDir() / "Scripts"; }
     // Scratch/cache area at the project root: thumbnails, logs, screenshots,
     // derived data. The engine's legacy "Saved" concept maps here too.
     std::filesystem::path IntermediateDir() const { return RootDir() / "Intermediate"; }

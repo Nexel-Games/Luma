@@ -129,8 +129,8 @@ std::optional<Project> Project::Create(const ProjectDesc& desc,
         return std::nullopt;
     }
 
-    for (const char* sub : {"", "Assets", "Assets/Scenes", "Config", "Source",
-                           "Intermediate"}) {
+    for (const char* sub : {"", "Assets", "Assets/Scenes", "Assets/Source",
+                           "Assets/Scripts", "Assets/Scripts/Python", "Config", "Intermediate"}) {
         fs::create_directories(root / sub, ec);
         if (ec) {
             SetError(outError, "failed to create " + (root / sub).string() +

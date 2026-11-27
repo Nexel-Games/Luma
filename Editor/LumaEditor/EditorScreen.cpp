@@ -5,14 +5,19 @@
 
 #include "Luma/AssetImport/ImportMetadata.h"
 #include "Luma/Profiling/Profiler.h"
+#include "Luma/Serialization/Json.h"
+#include "Luma/Material/GraphAssets.h"
 
 #include <atomic>
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <initializer_list>
+#include <limits>
 #include <map>
 
 #ifdef _WIN32
@@ -921,6 +926,231 @@ void EditorScreen::OpenCodeEditor() {
     m_codeEditor.brandFont = BrandFont();
     m_codeEditor.logo = m_icons.brandLogo;
     if (m_project) m_codeEditor.SetProjectRoot(m_project->RootDir());
+    m_codeEditor.onPythonCompleted = [this](const CodeEditor::ScriptExecutionContext& context,
+                                            const CodeEditor::ScriptExecutionResult& result) {
+        if (result.cancelled || context.commandFile.empty()) return;
+        std::ifstream commands(context.commandFile);
+        if (!commands) {
+            LUMA_USER_ERROR("PythonMaterials",
+                            "Python execution did not produce its editor command file for '{}'.",
+                            context.script.string());
+            return;
+        }
+        for (std::string line; std::getline(commands, line);) {
+            if (line.empty()) continue;
+            std::string parseError;
+            const auto command = ParseJson(line, &parseError);
+            if (!command || !command->IsObject()) continue;
+            const auto* op = command->Find("op");
+            if (!op || op->AsString() != "create_material") continue;
+            const std::string virtualPath = command->Find("path")
+                                                ? command->Find("path")->AsString()
+                                                : std::string{};
+            if (virtualPath.empty()) continue;
+
+            Material::GraphMaterial material;
+            material.name = command->Find("name")
+                                ? command->Find("name")->AsString()
+                                : virtualPath.substr(virtualPath.find_last_of('/') + 1);
+            bool settingsValid = true;
+            auto rejectSetting = [&](std::string_view key, const std::string& reason) {
+                settingsValid = false;
+                LUMA_USER_ERROR("PythonMaterials",
+                                "Rejected material '{}' setting '{}': {}",
+                                virtualPath, std::string(key), reason);
+            };
+            auto parseEnum = [&]<typename Enum>(
+                                 const SerialValue& value, std::string_view key, Enum& target,
+                                 std::initializer_list<std::pair<std::string_view, Enum>> choices) {
+                std::string validValues;
+                for (const auto& choice : choices) {
+                    if (!validValues.empty()) validValues += ", ";
+                    validValues += choice.first;
+                }
+                if (!value.IsString()) {
+                    rejectSetting(key, "expected a string; valid values: " + validValues);
+                    return;
+                }
+                const std::string requested = value.AsString();
+                for (const auto& [name, parsed] : choices) {
+                    if (requested == name) {
+                        target = parsed;
+                        return;
+                    }
+                }
+                rejectSetting(key, "invalid value '" + requested + "'; valid values: " + validValues);
+            };
+            if (const SerialValue* settings = command->Find("settings")) {
+                if (!settings->IsObject()) {
+                    rejectSetting("settings", "expected an object");
+                } else {
+                    for (const SerialValue::Member& setting : settings->Members()) {
+                        const std::string& key = setting.first;
+                        const SerialValue& value = setting.second;
+                        if (key == "domain") {
+                            parseEnum(value, key, material.settings.domain,
+                                      {{"Surface", Material::MaterialDomain::Surface},
+                                       {"PostProcess", Material::MaterialDomain::PostProcess}});
+                        } else if (key == "blendMode") {
+                            parseEnum(value, key, material.settings.blendMode,
+                                      {{"Opaque", Material::BlendMode::Opaque},
+                                       {"Masked", Material::BlendMode::Masked},
+                                       {"Translucent", Material::BlendMode::Translucent},
+                                       {"Additive", Material::BlendMode::Additive},
+                                       {"Modulate", Material::BlendMode::Modulate}});
+                        } else if (key == "shadingModel") {
+                            parseEnum(value, key, material.settings.shadingModel,
+                                      {{"DefaultLit", Material::ShadingModel::DefaultLit},
+                                       {"Unlit", Material::ShadingModel::Unlit},
+                                       {"Subsurface", Material::ShadingModel::Subsurface},
+                                       {"ClearCoat", Material::ShadingModel::ClearCoat},
+                                       {"TwoSidedFoliage", Material::ShadingModel::TwoSidedFoliage}});
+                        } else if (key == "twoSided") {
+                            if (!value.IsBool()) rejectSetting(key, "expected a bool");
+                            else material.settings.twoSided = value.AsBool();
+                        } else if (key == "opacityMaskClip") {
+                            const f64 clip = value.AsFloat();
+                            if (!value.IsNumber() || !std::isfinite(clip) || clip < 0.0 || clip > 1.0) {
+                                rejectSetting(key, "expected a finite number between 0.0 and 1.0");
+                            } else {
+                                material.settings.opacityMaskClip = static_cast<f32>(clip);
+                            }
+                        } else if (key == "translucencyLighting") {
+                            parseEnum(value, key, material.settings.translucencyLighting,
+                                      {{"SurfacePerPixel", Material::TranslucencyLighting::SurfacePerPixel},
+                                       {"Unlit", Material::TranslucencyLighting::Unlit}});
+                        } else if (key == "refraction") {
+                            parseEnum(value, key, material.settings.refraction,
+                                      {{"None", Material::RefractionMethod::None},
+                                       {"IndexOfRefraction", Material::RefractionMethod::IndexOfRefraction},
+                                       {"PixelOffset", Material::RefractionMethod::PixelOffset}});
+                        } else if (key == "postProcessLocation") {
+                            parseEnum(value, key, material.settings.ppLocation,
+                                      {{"BeforeTonemapping", Material::PostProcessLocation::BeforeTonemapping},
+                                       {"AfterTonemapping", Material::PostProcessLocation::AfterTonemapping}});
+                        } else if (key == "postProcessPriority") {
+                            if (!value.IsInt()) {
+                                rejectSetting(key, "expected a 32-bit integer");
+                            } else {
+                                const i64 priority = value.AsInt();
+                                if (priority < std::numeric_limits<i32>::min() ||
+                                    priority > std::numeric_limits<i32>::max()) {
+                                    rejectSetting(key, "integer is outside the 32-bit range");
+                                } else {
+                                    material.settings.ppPriority = static_cast<i32>(priority);
+                                }
+                            }
+                        } else {
+                            rejectSetting(key, "unknown material setting");
+                        }
+                    }
+                }
+            }
+            if (!settingsValid) continue;
+
+            const SerialValue* nodes = command->Find("nodes");
+            if (nodes && nodes->IsArray()) {
+                for (const SerialValue& nodeJson : nodes->Elements()) {
+                    if (!nodeJson.IsObject()) continue;
+                    const auto* idValue = nodeJson.Find("id");
+                    const auto* typeValue = nodeJson.Find("type");
+                    if (!idValue || !typeValue) continue;
+                    const u64 id = static_cast<u64>(idValue->AsInt());
+                    const std::string type = typeValue->AsString();
+                    Math::Vec2 position{0.0f, 0.0f};
+                    if (const SerialValue* positionJson = nodeJson.Find("position");
+                        positionJson && positionJson->IsArray() && positionJson->Size() >= 2) {
+                        position.x = static_cast<f32>(positionJson->At(0).AsFloat());
+                        position.y = static_cast<f32>(positionJson->At(1).AsFloat());
+                    }
+                    if (!material.graph.AddNodeWithId(id, type, position)) continue;
+                    MaterialGraph::Node* node = material.graph.Find(id);
+                    if (!node) continue;
+                    if (const SerialValue* properties = nodeJson.Find("properties");
+                        properties && properties->IsObject()) {
+                        for (const SerialValue::Member& property : properties->Members()) {
+                            const SerialValue& value = property.second;
+                            if (value.IsBool()) {
+                                node->properties[property.first] = MaterialGraph::PropertyValue(value.AsBool());
+                            } else if (value.IsInt()) {
+                                node->properties[property.first] = MaterialGraph::PropertyValue(value.AsInt());
+                            } else if (value.IsNumber()) {
+                                node->properties[property.first] = MaterialGraph::PropertyValue(value.AsFloat());
+                            } else if (value.IsString()) {
+                                node->properties[property.first] =
+                                    MaterialGraph::PropertyValue(value.AsString());
+                            } else if (value.IsArray() && value.Size() >= 4) {
+                                node->properties[property.first] = MaterialGraph::PropertyValue(
+                                    Math::Vec4{static_cast<f32>(value.At(0).AsFloat()),
+                                               static_cast<f32>(value.At(1).AsFloat()),
+                                               static_cast<f32>(value.At(2).AsFloat()),
+                                               static_cast<f32>(value.At(3).AsFloat())});
+                            }
+                        }
+                    }
+                }
+            }
+
+            const SerialValue* links = command->Find("links");
+            if (links && links->IsArray()) {
+                for (const SerialValue& link : links->Elements()) {
+                    if (!link.IsObject()) continue;
+                    const SerialValue* from = link.Find("from");
+                    const SerialValue* to = link.Find("to");
+                    if (!from || !to || !from->IsArray() || !to->IsArray() ||
+                        from->Size() < 2 || to->Size() < 2) continue;
+                    std::string error;
+                    material.graph.Connect(
+                        {static_cast<u64>(from->At(0).AsInt()),
+                         static_cast<u32>(from->At(1).AsInt())},
+                        {static_cast<u64>(to->At(0).AsInt()),
+                         static_cast<u32>(to->At(1).AsInt())},
+                        &error);
+                }
+            }
+            if (!material.graph.FindCycle().empty()) {
+                LUMA_USER_ERROR("PythonMaterials",
+                                "Rejected material '{}' because its graph contains a cycle.",
+                                virtualPath);
+                continue;
+            }
+
+            m_materials->SetGraphMaterial(virtualPath, material);
+            std::string saveError;
+            if (!m_materials->SaveGraphAsset(virtualPath, &saveError)) {
+                LUMA_USER_ERROR("PythonMaterials",
+                                "Could not save generated material '{}': {}",
+                                virtualPath, saveError);
+                continue;
+            }
+            const auto materialFile = m_assetPaths.MakeFilePath(virtualPath, "lmat");
+            if (!materialFile) {
+                LUMA_USER_ERROR("PythonMaterials",
+                                "Could not resolve the generated material path '{}'.",
+                                virtualPath);
+                continue;
+            }
+            for (const auto& root : m_assetRegistry.Roots()) {
+                const auto relativeParent =
+                    materialFile->parent_path().lexically_relative(root);
+                if (relativeParent.empty() || relativeParent == "." ||
+                    *relativeParent.begin() == "..") {
+                    continue;
+                }
+                std::filesystem::path folder = root;
+                for (const auto& segment : relativeParent) {
+                    if (segment == ".") continue;
+                    folder /= segment;
+                    m_assetRegistry.RefreshPath(folder);
+                }
+                break;
+            }
+            m_assetRegistry.RefreshPath(*materialFile);
+            LUMA_USER_INFO("PythonMaterials", "Generated material '{}'.", virtualPath);
+        }
+        std::error_code ec;
+        std::filesystem::remove(context.commandFile, ec);
+    };
     m_codeEditor.onDock = [this, id] { m_windows.Dock(id); };
     m_codeEditor.onFloat = [this, id] { m_windows.Float(id); };
     m_codeEditor.onMinimize = [this, id] { m_windows.Minimize(id); };

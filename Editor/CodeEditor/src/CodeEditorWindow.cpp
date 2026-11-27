@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <fstream>
 #include <sstream>
@@ -10,6 +11,8 @@
 #include "Luma/Platform/Process.h"
 #include "Luma/Slate/Icons.h"
 #include "Luma/Slate/Menu.h"
+#include "Luma/Serialization/Json.h"
+#include "Luma/Material/GraphAssets.h"
 
 namespace Luma::CodeEditor {
 namespace {
@@ -94,6 +97,24 @@ bool SkippedFolder(const std::string& name) {
         if (name == s) return true;
     }
     return !name.empty() && name[0] == '.';
+}
+
+std::filesystem::path CodeSaveDirectory(const std::filesystem::path& contentRoot,
+                                        CodeLanguage language) {
+    std::error_code ec;
+    std::filesystem::path preferred;
+    std::filesystem::path fallback;
+    if (language == CodeLanguage::Cpp) {
+        preferred = contentRoot / "Source";
+    } else if (language == CodeLanguage::Python) {
+        preferred = contentRoot / "Scripts" / "Python";
+        fallback = contentRoot / "Scripts";
+    } else {
+        preferred = contentRoot / "Scripts";
+    }
+    if (std::filesystem::is_directory(preferred, ec)) return preferred;
+    if (!fallback.empty() && std::filesystem::is_directory(fallback, ec)) return fallback;
+    return contentRoot;
 }
 
 constexpr f32 kMenuBarH = 28.0f;
@@ -231,13 +252,13 @@ std::string CommentAbove(const CodeDocument& doc, usize line) {
 // ---- Documents -----------------------------------------------------------------
 
 CodeEditorWindow::CodeEditorWindow() {
-    NewDocument(CodeLanguage::Cpp);
     m_output.clear();
 }
 
 void CodeEditorWindow::SetProjectRoot(std::filesystem::path root) {
     if (root == m_projectRoot) return;
     m_projectRoot = std::move(root);
+    m_contentRoot = m_projectRoot.empty() ? std::filesystem::path{} : m_projectRoot / "Assets";
     m_treeDirty = true;
 }
 
@@ -249,9 +270,9 @@ void CodeEditorWindow::Log(std::string line, bool error) {
 void CodeEditorWindow::NewDocument(CodeLanguage language) {
     CodeDocument doc;
     doc.language = language;
-    const int n = ++m_untitled[static_cast<int>(language)];
-    doc.name = "Untitled" + std::to_string(n) + std::string(LanguageExtension(language));
-    doc.SetText(StarterText(language));
+    const int n = ++m_newDocumentCounters[static_cast<int>(language)];
+    doc.name = "New" + std::to_string(n) + std::string(LanguageExtension(language));
+    doc.SetText({});
     doc.dirty = true;  // never saved
     m_documents.push_back(std::move(doc));
     m_active = m_documents.size() - 1;
@@ -288,23 +309,15 @@ bool CodeEditorWindow::OpenFile(const std::filesystem::path& file) {
 bool CodeEditorWindow::SaveActive() {
     CodeDocument* doc = Active();
     if (!doc) return false;
-    std::error_code ec;
     if (doc->path.empty()) {
         if (m_projectRoot.empty()) {
             Log("Open a project to save " + doc->name + ".", true);
             return false;
         }
-        const std::filesystem::path folder =
-            m_projectRoot / (doc->language == CodeLanguage::Cpp ? "Source" : "Scripts");
-        std::filesystem::create_directories(folder, ec);
-        std::filesystem::path target = folder / doc->name;
-        for (int n = 2; std::filesystem::exists(target, ec); ++n) {
-            const std::filesystem::path stem = std::filesystem::path(doc->name).stem();
-            target = folder / (stem.string() + "_" + std::to_string(n) + std::string(LanguageExtension(doc->language)));
-        }
-        doc->path = target;
-        doc->name = target.filename().string();
-        m_treeDirty = true;
+        m_saveAsName = doc->name;
+        m_saveAsError.clear();
+        m_saveAsOpen = true;
+        return false;
     }
     std::ofstream out(doc->path, std::ios::binary | std::ios::trunc);
     const std::string text = doc->Text() + "\n";
@@ -316,6 +329,149 @@ bool CodeEditorWindow::SaveActive() {
     doc->dirty = false;
     Log("Saved " + doc->path.string());
     return true;
+}
+
+bool CodeEditorWindow::SaveActiveAs(std::string_view filename) {
+    CodeDocument* doc = Active();
+    if (!doc || !doc->path.empty()) return false;
+    auto fail = [this](std::string message) {
+        m_saveAsError = message;
+        Log(std::move(message), true);
+        return false;
+    };
+    if (m_projectRoot.empty() || m_contentRoot.empty()) {
+        return fail("Open a project to save " + doc->name + ".");
+    }
+
+    std::string name = Trim(filename);
+    if (name.empty() || name == "." || name == ".." ||
+        name.find_first_of("<>:\"/\\|?*") != std::string::npos) {
+        return fail("Enter a valid filename without folder paths or reserved characters.");
+    }
+
+    std::filesystem::path fileName(name);
+    CodeLanguage extensionLanguage{};
+    if (fileName.extension().empty() ||
+        !LanguageFromExtension(fileName.extension().string(), &extensionLanguage) ||
+        extensionLanguage != doc->language) {
+        fileName += LanguageExtension(doc->language);
+    }
+
+    std::error_code ec;
+    if (!std::filesystem::is_directory(m_contentRoot, ec)) {
+        return fail("The project Assets folder is unavailable.");
+    }
+    const std::filesystem::path base = CodeSaveDirectory(m_contentRoot, doc->language);
+    const std::filesystem::path target = base / fileName;
+    if (std::filesystem::exists(target, ec)) {
+        return fail("A file with this name already exists in the destination folder.");
+    }
+
+    std::ofstream out(target, std::ios::binary | std::ios::trunc);
+    const std::string text = doc->Text() + "\n";
+    out.write(text.data(), static_cast<std::streamsize>(text.size()));
+    if (!out) {
+        return fail("Could not write the file. Check the destination and permissions.");
+    }
+    doc->path = target;
+    doc->name = target.filename().string();
+    doc->dirty = false;
+    m_treeDirty = true;
+    m_saveAsError.clear();
+    Log("Saved " + target.string());
+    return true;
+}
+
+void CodeEditorWindow::DrawSaveAsDialog(Slate::Context& ui) {
+    if (!m_saveAsOpen) return;
+    const u64 id = Slate::Context::ID("code.save-as");
+    const f32 contentHeight = 104.0f;
+    const f32 modalHeight = contentHeight + 32.0f + 36.0f +
+                            2.0f * ui.theme().space.lg + 2.0f;
+    const Rect content = ui.BeginModal(id, "Save Code File As", {500.0f, modalHeight});
+    ui.LabelIn({content.x, content.y, 72.0f, 30.0f}, "File name", ui.theme().text);
+    const Rect field{content.x + 78.0f, content.y, content.w - 78.0f, 30.0f};
+    Slate::TextFieldOptions nameOptions;
+    nameOptions.placeholder = "CodeFileName";
+    nameOptions.selectAllOnFocus = true;
+    const Slate::TextResult nameResult =
+        ui.EditableText(id ^ 0x51u, field, m_saveAsName, nameOptions);
+    if (nameResult.changed) m_saveAsError.clear();
+
+    CodeDocument* doc = Active();
+    const std::filesystem::path saveFolder =
+        CodeSaveDirectory(m_contentRoot, doc ? doc->language : CodeLanguage::Cpp);
+    const std::string location = "Location: " + saveFolder.lexically_relative(m_projectRoot).string();
+    ui.LabelIn({content.x + 78.0f, content.y + 38.0f, content.w - 78.0f, 22.0f}, location,
+               ui.theme().textDim);
+    if (!m_saveAsError.empty()) {
+        ui.LabelIn({content.x + 78.0f, content.y + 64.0f, content.w - 78.0f, 30.0f}, m_saveAsError,
+                   ui.theme().error);
+    }
+
+    const f32 buttonW = 96.0f;
+    const f32 buttonH = Slate::Context::kModalButtonH;
+    const f32 buttonY = content.Bottom() + ui.theme().space.lg +
+                        (Slate::Context::kModalFooterH - buttonH) * 0.5f;
+    const Rect cancel{content.Right() - buttonW, buttonY, buttonW, buttonH};
+    const Rect save{cancel.x - buttonW - 8.0f, buttonY, buttonW, buttonH};
+    const bool dismissed = ui.ModalDismissed(id);
+    const bool saveClicked = ui.PrimaryButton(id ^ 0x52u, save, "Save");
+    if (saveClicked || nameResult.commit == Slate::TextCommit::OnEnter) {
+        if (SaveActiveAs(m_saveAsName)) {
+            m_saveAsOpen = false;
+            ui.CloseModal();
+        }
+    } else if (ui.Button(id ^ 0x53u, cancel, "Cancel") || dismissed) {
+        m_saveAsOpen = false;
+        ui.CloseModal();
+    }
+    ui.EndModal();
+}
+
+void CodeEditorWindow::PollExecution() {
+    ScriptExecutionResult result;
+    if (!m_scriptManager.Poll(&result)) return;
+    m_diagnostics = std::move(result.diagnostics);
+
+    if (m_pythonRunContext) {
+        if (onPythonCompleted) onPythonCompleted(*m_pythonRunContext, result);
+        m_pythonRunContext.reset();
+    }
+
+    if (!result.stdoutText.empty()) {
+        std::istringstream lines(result.stdoutText);
+        for (std::string line; std::getline(lines, line);) {
+            if (!line.empty()) Log(line);
+        }
+    }
+    if (!result.stderrText.empty()) {
+        std::istringstream lines(result.stderrText);
+        for (std::string line; std::getline(lines, line);) {
+            if (!line.empty()) Log(line, true);
+        }
+    }
+    if (result.cancelled) {
+        Log("Python execution cancelled.");
+    } else if (result.succeeded) {
+        Log("Python operation completed successfully.");
+    } else if (result.exitCode != 0) {
+        Log("Python operation failed with exit code " + std::to_string(result.exitCode) + ".", true);
+    }
+    for (const ScriptDiagnostic& diagnostic : result.diagnostics) {
+        Log(diagnostic.source + ":" + std::to_string(diagnostic.line) + ": " + diagnostic.message, true);
+    }
+
+    if (CodeDocument* active = Active(); active &&
+        active->language == CodeLanguage::Python && active->path.empty() == false) {
+        std::ifstream formatted(active->path, std::ios::binary);
+        std::stringstream text;
+        text << formatted.rdbuf();
+        if (formatted || text.str().empty()) {
+            active->SetText(text.str());
+            active->dirty = false;
+        }
+    }
 }
 
 void CodeEditorWindow::CloseDocument(usize index) {
@@ -333,7 +489,7 @@ void CodeEditorWindow::SetLanguage(CodeLanguage language) {
     m_language = language;
     CodeDocument* doc = Active();
     if (!doc || doc->language == language) return;
-    // The active file switches language mode; an untitled file's name follows.
+    // The active file switches language mode; an unsaved file's name follows.
     doc->language = language;
     if (doc->path.empty()) {
         const usize dot = doc->name.rfind('.');
@@ -348,9 +504,9 @@ CodeDocument* CodeEditorWindow::Active() {
 void CodeEditorWindow::Rescan() {
     m_treeDirty = false;
     m_tree = {};
-    if (m_projectRoot.empty()) return;
-    m_tree.path = m_projectRoot;
-    m_tree.name = m_projectRoot.filename().string();
+    if (m_contentRoot.empty()) return;
+    m_tree.path = m_contentRoot;
+    m_tree.name = m_contentRoot.filename().string();
     m_tree.folder = true;
     int budget = 4000;
     std::function<void(TreeNode&, int)> scan = [&](TreeNode& node, int depth) {
@@ -370,7 +526,12 @@ void CodeEditorWindow::Rescan() {
                 if (depth >= 8 || SkippedFolder(name)) continue;
                 TreeNode child{e.path(), name, true, {}};
                 scan(child, depth + 1);
-                if (!child.children.empty()) node.children.push_back(std::move(child));  // code folders only
+                const bool namedCodeFolder = name == "Source" || name == "Scripts" ||
+                                             name == "Python" || name == "source" ||
+                                             name == "scripts" || name == "python";
+                if (!child.children.empty() || namedCodeFolder) {
+                    node.children.push_back(std::move(child));
+                }
             } else if (IsCodeFile(e.path())) {
                 node.children.push_back({e.path(), name, false, {}});
             }
@@ -409,6 +570,7 @@ void CodeEditorWindow::Draw(Slate::Context& ui, const Rect& area) {
     if (m_showOutput) DrawOutput(ui, output);
     DrawToolbar(ui, toolbar);
     DrawMenuBar(ui, menuBar);  // last: its menus open over the rest
+    DrawSaveAsDialog(ui);
 }
 
 void CodeEditorWindow::DrawMenuBar(Slate::Context& ui, const Rect& bar) {
@@ -434,15 +596,41 @@ void CodeEditorWindow::DrawMenuBar(Slate::Context& ui, const Rect& bar) {
              MenuBuilder b;
              b.BeginSection("New");
              b.AddEntry("New C++ File", Slate::Icon::Script, [this] { NewDocument(CodeLanguage::Cpp); },
-                        opt("An untitled C++ file."));
+                        opt("Create a blank C++ file."));
+             b.AddEntry("New C++ Header", Slate::Icon::Script, [this] {
+                 NewDocument(CodeLanguage::Cpp);
+                 if (CodeDocument* doc = Active()) {
+                 doc->name = "New.h";
+                     doc->SetText("#pragma once\n");
+                 }
+             }, opt("Create a blank C++ header."));
              b.AddEntry("New Lua Script", Slate::Icon::Script, [this] { NewDocument(CodeLanguage::Lua); },
-                        opt("An untitled Lua script."));
+                        opt("Create a blank Lua script."));
              b.AddEntry("New Python Script", Slate::Icon::Script, [this] { NewDocument(CodeLanguage::Python); },
-                        opt("An untitled Python script."));
+                        opt("Create a blank Python script."));
+             b.AddEntry("New Python Material Generator", Slate::Icon::Script, [this] {
+                 NewDocument(CodeLanguage::Python);
+                 if (CodeDocument* doc = Active()) {
+                     doc->SetText(
+                         "from luma.materials import create\n\n"
+                         "material = create(\"/Game/Materials/M_PythonGenerated\")\n"
+                         "base = material.add_node(\"VectorParameter\", -320, -40, {\n"
+                         "    \"name\": \"BaseColor\",\n"
+                         "    \"default\": [0.82, 0.82, 0.85, 1.0],\n"
+                         "})\n"
+                         "rough = material.add_node(\"ScalarParameter\", -320, 120, {\n"
+                         "    \"name\": \"Roughness\",\n"
+                         "    \"default\": 0.5,\n"
+                         "})\n"
+                         "material.connect(base, 0, 1, 0)\n"
+                         "material.connect(rough, 0, 1, 3)\n"
+                         "material.save()\n");
+                 }
+             }, opt("Create a native Luma material from Python."));
              b.EndSection();
              b.BeginSection("File");
              b.AddEntry("Save", Slate::Icon::Save, [this] { SaveActive(); },
-                        opt("Save the active file (untitled files go to Source/ or Scripts/).", hasDoc));
+                        opt("Save the active file.", hasDoc));
              b.AddEntry("Show in Explorer", Slate::Icon::Browse,
                         [this] {
                             if (const CodeDocument* d = Active(); d && !d->path.empty()) {
@@ -517,6 +705,7 @@ void CodeEditorWindow::DrawMenuBar(Slate::Context& ui, const Rect& bar) {
 }
 
 void CodeEditorWindow::DrawToolbar(Slate::Context& ui, const Rect& bar) {
+    PollExecution();
     Slate::Theme& t = ui.theme();
     ui.GradientRect(bar, t.surface2, t.surface1);
     ui.Panel({bar.x, bar.Bottom() - 1.0f, bar.w, 1.0f}, t.separator);
@@ -551,12 +740,77 @@ void CodeEditorWindow::DrawToolbar(Slate::Context& ui, const Rect& bar) {
                                 "Save the active file.");
     if (save) SaveActive();
     x += saveW + 8.0f;
-    const char* later = "Coming with the code build pipeline.";
-    x += button("build", x, Slate::Icon::Cube, "Build", Color::RGBA(255, 170, 60, 255), false, later).second + 8.0f;
-    x += button("run", x, Slate::Icon::Play, "Run", t.success, false, later).second + 8.0f;
-    x += button("debug", x, Slate::Icon::Focus, "Debug", Color::RGBA(110, 190, 255, 255), false, later).second + 8.0f;
-    x += button("stop", x, Slate::Icon::Stop, "Stop", t.textDim, false, later).second + 8.0f;
-    x += button("format", x, Slate::Icon::Grip, "Format", Color::RGBA(120, 170, 255, 255), false, later).second + 14.0f;
+    CodeDocument* active = Active();
+    const bool python = active && active->language == CodeLanguage::Python;
+    const bool running = m_scriptManager.Running();
+    auto build = button("build", x, Slate::Icon::Cube, "Build", Color::RGBA(255, 170, 60, 255),
+                        python && m_scriptManager.Registry().Supports(CodeLanguage::Python, ScriptCapability::Build),
+                        "Validate the Python source without running it.");
+    if (build.first && active) {
+        ScriptExecutionContext context;
+        context.script = active->path;
+        context.workingDirectory = active->path.empty() ? m_projectRoot : active->path.parent_path();
+        if (active->path.empty()) {
+            Log("Save the Python script before building.", true);
+        } else if (!m_scriptManager.Start(context, CodeLanguage::Python, ScriptCapability::Build)) {
+            Log("Python build could not start.", true);
+        } else {
+            m_pythonRunContext.reset();
+            Log("Validating Python source...");
+        }
+    }
+    x += build.second + 8.0f;
+
+    auto run = button("run", x, Slate::Icon::Play, "Run", t.success,
+                      python && !running &&
+                          m_scriptManager.Registry().Supports(CodeLanguage::Python, ScriptCapability::Run),
+                      "Execute the Python material script.");
+    if (run.first && active) {
+        if (active->dirty && !SaveActive()) {
+            Log("Save the Python script before running.", true);
+        } else {
+            ScriptExecutionContext context;
+            context.script = active->path;
+            context.workingDirectory = active->path.parent_path();
+            context.commandFile = active->path.parent_path() / ("." + active->path.filename().string() + ".luma-commands.jsonl");
+            if (context.workingDirectory.empty()) context.workingDirectory = m_projectRoot;
+            if (!m_scriptManager.Start(context, CodeLanguage::Python, ScriptCapability::Run)) {
+                Log("Python execution could not start.", true);
+            } else {
+                m_pythonRunContext = context;
+                Log("Running " + active->path.filename().string() + "...");
+            }
+        }
+    }
+    x += run.second + 8.0f;
+
+    auto stop = button("stop", x, Slate::Icon::Stop, "Stop", t.textDim, running,
+                       "Cancel active Python execution.");
+    if (stop.first) {
+        m_scriptManager.Cancel();
+        Log("Cancellation requested...");
+    }
+    x += stop.second + 8.0f;
+
+    auto format = button("format", x, Slate::Icon::Grip, "Format", Color::RGBA(120, 170, 255, 255),
+                         python && m_scriptManager.Registry().Supports(CodeLanguage::Python, ScriptCapability::Format),
+                         "Format the active Python source.");
+    if (format.first && active) {
+        if (active->dirty && !SaveActive()) {
+            Log("Save the Python script before formatting.", true);
+        } else {
+            ScriptExecutionContext context;
+            context.script = active->path;
+            context.workingDirectory = active->path.parent_path();
+            if (!m_scriptManager.Start(context, CodeLanguage::Python, ScriptCapability::Format)) {
+                Log("Python formatting could not start.", true);
+            } else {
+                m_pythonRunContext.reset();
+                Log("Formatting " + active->path.filename().string() + "...");
+            }
+        }
+    }
+    x += format.second + 14.0f;
 
     // Right side: language, pane toggles.
     f32 rx = bar.Right() - 12.0f;
@@ -611,6 +865,11 @@ void CodeEditorWindow::DrawExplorer(Slate::Context& ui, const Rect& side) {
 
     if (m_projectRoot.empty()) {
         Text(ui, ui.font(), {body.x + 14.0f, body.y + 10.0f, body.w - 28.0f, 22.0f}, "No project open", t.textDim);
+        return;
+    }
+    if (!std::filesystem::is_directory(m_contentRoot)) {
+        Text(ui, ui.font(), {body.x + 14.0f, body.y + 10.0f, body.w - 28.0f, 22.0f},
+             "Project Assets folder is unavailable", t.textDim);
         return;
     }
     const bool hover = body.Contains(ui.mouse()) && !ui.inputBlocked();
@@ -727,7 +986,7 @@ void CodeEditorWindow::DrawTabs(Slate::Context& ui, const Rect& strip) {
     if (pHover) ui.drawList().AddRectFilledRounded(plus, t.buttonHover, 4.0f);
     Slate::DrawAddGlyph(ui, plus.Inset(6.0f, 6.0f), kSoft);
     ui.Tooltip(Slate::Context::ID("code.tabs.new"), plus,
-               "New untitled " + std::string(LanguageName(m_language)) + " file.");
+               "New " + std::string(LanguageName(m_language)) + " file.");
     if (pHover && ui.mousePressed(0)) NewDocument(m_language);
     if (close) CloseDocument(*close);
 }
@@ -765,6 +1024,168 @@ void CodeEditorWindow::DrawEditor(Slate::Context& ui, const Rect& body) {
         return;
     }
 
+    const bool editorHover = body.Contains(ui.mouse()) && !ui.inputBlocked();
+    if (editorHover && ui.mousePressed(0)) m_editorFocused = true;
+    if (m_editorFocused && !ui.textFieldFocused()) {
+        const bool ctrl = ui.ctrlDown();
+        const bool shift = ui.shiftDown();
+        if (ctrl && ui.keyPressed(83)) {  // Ctrl+S
+            SaveActive();
+        } else if (ctrl && ui.keyPressed(90)) {  // Ctrl+Z
+            doc->Undo();
+        } else if (ctrl && ui.keyPressed(89)) {  // Ctrl+Y
+            doc->Redo();
+        } else if (ctrl && ui.keyPressed(65)) {  // Ctrl+A
+            doc->anchorLine = 0;
+            doc->anchorColumn = 0;
+            doc->caretLine = doc->lines.size() - 1;
+            doc->caretColumn = doc->lines.back().size();
+        } else if (ctrl && ui.keyPressed(67)) {  // Ctrl+C
+            ui.SetClipboardText(doc->HasSelection() ? doc->SelectedText() : doc->lines[doc->caretLine]);
+        } else if (ctrl && ui.keyPressed(88)) {  // Ctrl+X
+            if (doc->HasSelection()) {
+                ui.SetClipboardText(doc->SelectedText());
+                doc->ReplaceSelection({});
+            } else {
+                ui.SetClipboardText(doc->lines[doc->caretLine]);
+                doc->PushUndo();
+                doc->lines[doc->caretLine].clear();
+                doc->caretColumn = doc->anchorColumn = 0;
+                doc->dirty = true;
+            }
+        } else if (ctrl && ui.keyPressed(86)) {  // Ctrl+V
+            const std::string paste = ui.ClipboardText();
+            if (!paste.empty()) doc->ReplaceSelection(paste);
+        } else {
+            if (!ui.textInput().empty()) {
+                doc->ReplaceSelection(ui.textInput());
+            }
+            if (ui.keyPressed(257)) {  // Enter
+                if (doc->HasSelection()) doc->ReplaceSelection({});
+                doc->PushUndo();
+                std::string& line = doc->lines[doc->caretLine];
+                const usize at = std::min(doc->caretColumn, line.size());
+                std::string tail = line.substr(at);
+                line.resize(at);
+                usize indent = 0;
+                while (indent < line.size() && (line[indent] == ' ' || line[indent] == '\t')) ++indent;
+                const bool brace = !line.empty() && line.back() == '{';
+                std::string indentText(indent, ' ');
+                if (brace) indentText += "    ";
+                doc->lines.insert(doc->lines.begin() + static_cast<std::ptrdiff_t>(doc->caretLine + 1),
+                                  indentText + tail);
+                doc->caretLine++;
+                doc->caretColumn = indentText.size();
+                doc->anchorLine = doc->caretLine;
+                doc->anchorColumn = doc->caretColumn;
+                doc->dirty = true;
+            } else if (ui.keyPressed(259)) {  // Backspace
+                if (doc->HasSelection()) {
+                    doc->ReplaceSelection({});
+                } else {
+                    doc->PushUndo();
+                    if (doc->caretColumn > 0) {
+                        doc->lines[doc->caretLine].erase(doc->caretColumn - 1, 1);
+                        doc->caretColumn--;
+                    } else if (doc->caretLine > 0) {
+                        const std::string tail = doc->lines[doc->caretLine];
+                        doc->caretLine--;
+                        doc->caretColumn = doc->lines[doc->caretLine].size();
+                        doc->lines[doc->caretLine] += tail;
+                        doc->lines.erase(doc->lines.begin() + static_cast<std::ptrdiff_t>(doc->caretLine + 1));
+                    }
+                    doc->anchorLine = doc->caretLine;
+                    doc->anchorColumn = doc->caretColumn;
+                    doc->dirty = true;
+                }
+            } else if (ui.keyPressed(261)) {  // Delete
+                if (doc->HasSelection()) {
+                    doc->ReplaceSelection({});
+                } else {
+                    doc->PushUndo();
+                    std::string& line = doc->lines[doc->caretLine];
+                    if (doc->caretColumn < line.size()) {
+                        line.erase(doc->caretColumn, 1);
+                    } else if (doc->caretLine + 1 < doc->lines.size()) {
+                        line += doc->lines[doc->caretLine + 1];
+                        doc->lines.erase(doc->lines.begin() + static_cast<std::ptrdiff_t>(doc->caretLine + 1));
+                    }
+                    doc->anchorLine = doc->caretLine;
+                    doc->anchorColumn = doc->caretColumn;
+                    doc->dirty = true;
+                }
+            } else if (ui.keyPressed(258)) {  // Tab
+                doc->ReplaceSelection("    ");
+            } else if (ui.keyLeft()) {
+                if (!shift && doc->HasSelection()) {
+                    if (doc->anchorLine < doc->caretLine ||
+                        (doc->anchorLine == doc->caretLine && doc->anchorColumn < doc->caretColumn)) {
+                        doc->caretLine = doc->anchorLine;
+                        doc->caretColumn = doc->anchorColumn;
+                    }
+                } else {
+                    if (doc->caretColumn > 0) doc->caretColumn--;
+                    else if (doc->caretLine > 0) {
+                        doc->caretLine--;
+                        doc->caretColumn = doc->lines[doc->caretLine].size();
+                    }
+                }
+                if (!shift) {
+                    doc->anchorLine = doc->caretLine;
+                    doc->anchorColumn = doc->caretColumn;
+                }
+            } else if (ui.keyRight()) {
+                if (!shift && doc->HasSelection()) {
+                    if (doc->anchorLine > doc->caretLine ||
+                        (doc->anchorLine == doc->caretLine && doc->anchorColumn > doc->caretColumn)) {
+                        doc->caretLine = doc->anchorLine;
+                        doc->caretColumn = doc->anchorColumn;
+                    }
+                } else {
+                    if (doc->caretColumn < doc->lines[doc->caretLine].size()) doc->caretColumn++;
+                    else if (doc->caretLine + 1 < doc->lines.size()) {
+                        doc->caretLine++;
+                        doc->caretColumn = 0;
+                    }
+                }
+                if (!shift) {
+                    doc->anchorLine = doc->caretLine;
+                    doc->anchorColumn = doc->caretColumn;
+                }
+            } else if (ui.keyUp()) {
+                if (doc->caretLine > 0) {
+                    doc->caretLine--;
+                    doc->caretColumn = std::min(doc->caretColumn, doc->lines[doc->caretLine].size());
+                }
+                if (!shift) {
+                    doc->anchorLine = doc->caretLine;
+                    doc->anchorColumn = doc->caretColumn;
+                }
+            } else if (ui.keyDown()) {
+                if (doc->caretLine + 1 < doc->lines.size()) {
+                    doc->caretLine++;
+                    doc->caretColumn = std::min(doc->caretColumn, doc->lines[doc->caretLine].size());
+                }
+                if (!shift) {
+                    doc->anchorLine = doc->caretLine;
+                    doc->anchorColumn = doc->caretColumn;
+                }
+            } else if (ui.keyHome()) {
+                doc->caretColumn = 0;
+                if (!shift) {
+                    doc->anchorLine = doc->caretLine;
+                    doc->anchorColumn = doc->caretColumn;
+                }
+            } else if (ui.keyEnd()) {
+                doc->caretColumn = doc->lines[doc->caretLine].size();
+                if (!shift) {
+                    doc->anchorLine = doc->caretLine;
+                    doc->anchorColumn = doc->caretColumn;
+                }
+            }
+        }
+    }
+
     const Slate::Font& mono = ui.monoFont();
     const f32 lineH = std::floor(mono.LineHeight() + 7.0f);
     const usize count = doc->lines.size();
@@ -781,19 +1202,55 @@ void CodeEditorWindow::DrawEditor(Slate::Context& ui, const Rect& body) {
     doc->scrollY = std::clamp(doc->scrollY, 0.0f, std::max(0.0f, contentH - body.h));
     const f32 top = body.y + 8.0f - doc->scrollY;
     if (hover && text.Contains(ui.mouse())) ui.RequestCursor(CursorShape::IBeam);
-    if (hover && ui.mousePressed(0)) {
-        const f32 rel = (ui.mouse().y - top) / lineH;
+    auto placeCaret = [&](const Slate::Vec2& mouse) {
+        const f32 rel = (mouse.y - top) / lineH;
         const usize line = static_cast<usize>(std::clamp(rel, 0.0f, static_cast<f32>(count - 1)));
-        const f32 col = std::round((ui.mouse().x - (text.x + 12.0f)) / charW);
+        const f32 col = std::round((mouse.x - (text.x + 12.0f)) / charW);
         doc->caretLine = line;
         doc->caretColumn = std::min(static_cast<usize>(std::max(0.0f, col)), doc->lines[line].size());
+    };
+    if (hover && ui.mousePressed(0)) {
+        if (!ui.shiftDown()) {
+            doc->anchorLine = doc->caretLine;
+            doc->anchorColumn = doc->caretColumn;
+        }
+        placeCaret(ui.mouse());
+        if (!ui.shiftDown()) {
+            doc->anchorLine = doc->caretLine;
+            doc->anchorColumn = doc->caretColumn;
+        }
+        m_editorSelecting = true;
+    } else if (m_editorSelecting && ui.isMouseDown(0) && hover) {
+        placeCaret(ui.mouse());
     }
+    if (ui.mouseReleased(0)) m_editorSelecting = false;
 
     ui.Panel(gutter, bg);
     auto& draw = ui.drawList();
     draw.PushClip(body);
     const usize first = static_cast<usize>(std::max(0.0f, std::floor((body.y - top) / lineH)));
     const usize last = std::min(count, first + static_cast<usize>(body.h / lineH) + 2);
+    if (doc->HasSelection()) {
+        const auto before = [](usize lineA, usize colA, usize lineB, usize colB) {
+            return lineA < lineB || (lineA == lineB && colA < colB);
+        };
+        usize startLine = doc->anchorLine, startColumn = doc->anchorColumn;
+        usize endLine = doc->caretLine, endColumn = doc->caretColumn;
+        if (before(endLine, endColumn, startLine, startColumn)) {
+            std::swap(startLine, endLine);
+            std::swap(startColumn, endColumn);
+        }
+        for (usize i = std::max(first, startLine); i <= endLine && i < last; ++i) {
+            const usize begin = i == startLine ? startColumn : 0;
+            const usize end = i == endLine ? endColumn : doc->lines[i].size();
+            if (end > begin) {
+                draw.AddRectFilled(
+                    {text.x + 12.0f + charW * static_cast<f32>(begin), top + lineH * static_cast<f32>(i),
+                     charW * static_cast<f32>(end - begin), lineH},
+                    Color::RGBA(t.accent.r, t.accent.g, t.accent.b, 90));
+            }
+        }
+    }
     for (usize i = first; i < last; ++i) {
         const f32 y = top + lineH * static_cast<f32>(i);
         const bool caretRow = i == doc->caretLine;
@@ -915,17 +1372,18 @@ void CodeEditorWindow::DrawInspector(Slate::Context& ui, const Rect& side) {
     }
     y = std::max(y + 8.0f, symbolsEnd + 4.0f);
 
-    // Documentation: the comment above the symbol at the caret.
-    SectionHeader(ui, {body.x, y, body.w, 26.0f}, "Documentation");
-    y += 32.0f;
+    // Show documentation only when it exists in the source.
     if (current) {
-        Text(ui, ui.subtitleFont(), {body.x + 14.0f, y, body.w - 28.0f, 24.0f}, current->name, t.accent);
-        y += 26.0f;
-        const std::string doc_ = CommentAbove(*doc, current->line);
-        ui.LabelIn({body.x + 2.0f, y, body.w - 16.0f, body.Bottom() - y - 6.0f},
-                   doc_.empty() ? "No comment above this symbol." : doc_, doc_.empty() ? t.textDim : kWhite);
-    } else {
-        Text(ui, ui.font(), {body.x + 14.0f, y, body.w - 28.0f, 22.0f}, "Place the caret in a symbol.", t.textDim);
+        const std::string documentation = CommentAbove(*doc, current->line);
+        if (!documentation.empty()) {
+            SectionHeader(ui, {body.x, y, body.w, 26.0f}, "Documentation");
+            y += 32.0f;
+            Text(ui, ui.subtitleFont(), {body.x + 14.0f, y, body.w - 28.0f, 24.0f},
+                 current->name, t.accent);
+            y += 26.0f;
+            ui.LabelIn({body.x + 2.0f, y, body.w - 16.0f, body.Bottom() - y - 6.0f},
+                       documentation, kWhite);
+        }
     }
     ui.drawList().PopClip();
 }
@@ -937,7 +1395,8 @@ void CodeEditorWindow::DrawOutput(Slate::Context& ui, const Rect& panel) {
     ui.Panel(tabs, t.surface1);
     ui.Panel({tabs.x, tabs.Bottom() - 1.0f, tabs.w, 1.0f}, t.separator);
     ui.Panel(body, Slate::Darken(t.surface1, 0.4f));
-    const std::string names[] = {"Output", "Problems (0)", "Terminal", "Log"};
+    const std::string problemName = "Problems (" + std::to_string(m_diagnostics.size()) + ")";
+    const std::string names[] = {"Output", problemName, "Terminal", "Log"};
     const Slate::Icon icons[] = {Slate::Icon::File, Slate::Icon::Dot, Slate::Icon::Script, Slate::Icon::File};
     f32 x = tabs.x;
     for (int i = 0; i < 4; ++i) {
@@ -971,16 +1430,59 @@ void CodeEditorWindow::DrawOutput(Slate::Context& ui, const Rect& panel) {
     };
     switch (m_outputTab) {
         case 1:
-            line("No problems reported.", t.textDim);
+            if (m_diagnostics.empty()) {
+                line("No problems reported.", t.textDim);
+            } else {
+                for (const ScriptDiagnostic& diagnostic : m_diagnostics) {
+                    line(diagnostic.source + ":" + std::to_string(diagnostic.line) + ":" +
+                         std::to_string(diagnostic.column) + " " + diagnostic.message,
+                         diagnostic.severity == ScriptDiagnostic::Severity::Error ? t.error : t.warning);
+                }
+            }
             break;
         case 2:
-            line("The terminal is not connected yet.", t.textDim);
+            for (const std::string& terminalLine : m_terminalLines) line(terminalLine, kSoft);
+            {
+                const Rect input{body.x + 12.0f, body.Bottom() - 32.0f, body.w - 24.0f, 24.0f};
+                ui.TextField(Slate::Context::ID("code.terminal.input"), input, m_terminalInput, "Command...");
+                if (ui.enterPressed() && ui.textFieldFocused() && !m_terminalInput.empty()) {
+                    const std::string command = m_terminalInput;
+                    m_terminalInput.clear();
+                    m_terminalLines.push_back("> " + command);
+                    const std::filesystem::path temp = std::filesystem::temp_directory_path();
+                    const u64 nonce = static_cast<u64>(std::chrono::steady_clock::now().time_since_epoch().count());
+                    const std::filesystem::path stdoutFile = temp / ("luma_terminal_" + std::to_string(nonce) + ".out");
+                    const std::filesystem::path stderrFile = temp / ("luma_terminal_" + std::to_string(nonce) + ".err");
+                    u64 processId = 0;
+                    std::filesystem::path cmd = "C:\\Windows\\System32\\cmd.exe";
+                    if (LaunchCaptured(cmd, {"/d", "/s", "/c", command},
+                                       m_projectRoot.empty() ? std::filesystem::current_path() : m_projectRoot,
+                                       processId, stdoutFile, stderrFile)) {
+                        WaitForCaptured(processId, 30000);
+                        auto appendFile = [&](const std::filesystem::path& file) {
+                            std::ifstream in(file);
+                            for (std::string outputLine; std::getline(in, outputLine);) {
+                                if (!outputLine.empty()) m_terminalLines.push_back(outputLine);
+                            }
+                        };
+                        appendFile(stdoutFile);
+                        appendFile(stderrFile);
+                        std::error_code ec;
+                        std::filesystem::remove(stdoutFile, ec);
+                        std::filesystem::remove(stderrFile, ec);
+                    } else {
+                        m_terminalLines.push_back("Could not start the terminal process.");
+                    }
+                }
+            }
             break;
         case 3:
-            line("The engine log is in the Console panel.", t.textDim);
+            if (m_output.empty()) line("No engine or script log messages.", t.textDim);
+            else {
+                for (const LogLine& log : m_output) line(log.text, log.error ? t.error : kSoft);
+            }
             break;
         default: {
-            if (m_output.empty()) line("Build output and editor messages appear here.", t.textDim);
             const usize fit = static_cast<usize>(std::max(1.0f, (body.h - 12.0f) / lineH));
             const usize start = m_output.size() > fit ? m_output.size() - fit : 0;
             for (usize i = start; i < m_output.size(); ++i) {
