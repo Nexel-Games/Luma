@@ -1,43 +1,46 @@
 // Copyright (c) 2026 Brickstar Games. All rights reserved.
 #include "RigBuilderWindow.h"
 
-#include <string>
-
-#include "Luma/Rig/RigCore.h"
+#include <algorithm>
 
 namespace Luma {
 
 void RigBuilderWindow::Draw(Slate::Context& ui, const Slate::Rect& area) {
     Slate::Theme& t = ui.theme();
-    const f32 x = area.x + 16.0f;
-    const f32 w = area.w - 32.0f;
-    f32 y = area.y + 16.0f;
+    const f32 pad = 10.0f;
 
-    ui.Heading({x, y, w, 28.0f}, "Rig Builder", t.accent);
-    y += 40.0f;
-    ui.LabelIn({x, y, w, 22.0f}, "Luma Rig Builder is now part of the engine.", t.text);
-    y += 26.0f;
-    ui.LabelIn({x, y, w, 20.0f},
-               "This is the authoring window. Skeleton, bone mapping, control rig,",
-               t.textDim);
-    y += 20.0f;
-    ui.LabelIn({x, y, w, 20.0f},
-               "IK/FK, constraints, skinning and the rig viewport come online here.",
-               t.textDim);
-    y += 32.0f;
+    // Header strip.
+    ui.Heading({area.x + pad, area.y + 6.0f, area.w - 2.0f * pad, 22.0f}, "Rig Builder",
+               t.accent);
 
-    // Live proof this window reaches the vendored LRB cores via Luma::Rig.
-    if (!m_selfTested) {
-        const Rig::BoneMapResult r = Rig::AutoMapHumanoidSmoke(
-            {{"Hips", -1}, {"Spine", 0}, {"Neck", 1}, {"Head", 2},
-             {"LeftArm", 1}, {"RightArm", 1}, {"LeftUpLeg", 0}, {"RightUpLeg", 0}});
-        m_selfTestSlots = r.mappedCount;
-        m_selfTested = true;
+    // Character viewport fills the rest of the window.
+    Slate::Rect vp{area.x + pad, area.y + 38.0f, area.w - 2.0f * pad,
+                   area.h - 38.0f - pad};
+    if (vp.w < 16.0f || vp.h < 16.0f) return;
+
+    // Drag-to-orbit (left mouse inside the viewport).
+    if (ui.mousePressed(0) && vp.Contains(ui.mouse())) m_orbiting = true;
+    if (!ui.isMouseDown(0)) m_orbiting = false;
+    if (m_orbiting) {
+        m_yaw -= ui.mouseDelta().x * 0.01f;
+        m_pitch = std::clamp(m_pitch + ui.mouseDelta().y * 0.01f, -1.45f, 1.45f);
     }
-    ui.LabelIn({x, y, w, 20.0f},
-               "LRB core self-test: humanoid auto-map filled " +
-                   std::to_string(m_selfTestSlots) + " slots.",
-               t.textDim);
+
+    TextureHandle tex = 0;
+    if (renderViewport) {
+        tex = renderViewport(m_yaw, m_pitch, static_cast<u32>(vp.w), static_cast<u32>(vp.h));
+    }
+
+    if (tex) {
+        ui.Image(tex, vp);
+    } else {
+        ui.PanelRoundedBordered(vp, Slate::Color::RGBA(0, 0, 0, 0), t.outline, 4.0f);
+        ui.LabelIn({vp.x + pad, vp.y + pad, vp.w - 2.0f * pad, 20.0f},
+                   "Viewport unavailable (open a project to enable rendering).", t.textDim);
+    }
+
+    ui.Tooltip(Slate::Context::ID("rigbuilder.viewport"), vp,
+               "Character Viewport\nDrag to orbit. (Test geometry; character + skeleton next.)");
 }
 
 }  // namespace Luma
