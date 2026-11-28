@@ -32,6 +32,7 @@ public:
         entry.menu = "Window";
         entry.section = "Plugins";
         entry.label = "Rig Builder";
+        entry.icon = "RigBuilder";  // registered by the editor (Luma_Icons/RigBuilder)
         entry.tooltip = "Open the Rig Builder window (author and edit character rigs).";
         entry.owner = owner;
         entry.order = 60;

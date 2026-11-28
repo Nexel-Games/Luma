@@ -214,15 +214,21 @@ on Erika (skeleton Y) after both are migrated to Luma rigs — no distortion, no
   bridge (tested), in-engine smoke of LRB auto-mapper, and the Rig Builder window
   shell as an editor plugin. 4 commits on `dev` (549f6899 → a1f4138c)._
 
-### W2.1c Full LRB feature set in-engine (from roadmap) · 🔲 TODO
-> Expanded from the user's LRB roadmap once received. Baseline from LRB Phases 1–8:
-- [ ] Skeleton editing (reparent, mirror, joint limits, bind-pose) — Phase 3.
-- [ ] Bone mapping templates + auto-mapper + validator — Phase 4.
-- [ ] Control-rig generation (root/spine/limb/pole controls + shapes) — Phase 5.
-- [ ] IK/FK solvers (TwoBone, CCD, FABRIK, blending) — Phase 6.
-- [ ] Constraint stack (Parent/Aim/LookAt/…) — Phase 7.
-- [ ] Skinning engine (LBS, auto weights, normalize/smooth/mirror, heatmap) — Phase 8.
-- **DoD:** every standalone LRB capability works inside the engine window.
+### W2.1c Rig Builder window content — panels + viewport (from LRB roadmap) · 🔲 TODO
+The window hosts its **own** workspace (no Home panels), per LRB spec §5/§19. Panels
+to build in Slate, driven by the vendored LRB cores (Phases 1–8 logic already exists):
+- [ ] **Character Viewport** (Vulkan) — rebuild LRB's OpenGL viewport on Luma's RHI:
+      orbit/pan/zoom, grid + axes, bone/joint viz, x-ray, picking, gizmos, wireframe/shaded,
+      skin-weight heatmap, rig-control viz. *(roadmap-independent — can start now)*
+- [ ] **Skeleton Hierarchy** — bone tree, select/create/delete/reparent/mirror (Phase 3).
+- [ ] **Rig Inspector** — bone transforms, joint limits, control properties.
+- [ ] **Bone Mapping** — humanoid/quadruped/bird/mechanical/custom templates + auto-map +
+      review/edit + validation (Phase 4).
+- [ ] **Skin Weight Editor** — influence viz, paint, normalize, smooth, mirror (Phase 8).
+- [ ] **Rig Asset Browser**, **Console**, **Rig Validation** panels.
+- [ ] **Control Rig Graph** (Phase 9), **Animation Timeline / Pose testing** (Phase 10).
+- **DoD:** open the Rig Builder window, import/select a character, and author a rig —
+  skeleton + rig + skin-weight heatmap render and respond, matching standalone LRB.
 
 ### W2.2 Migrate-on-import: source rig → Luma rig · 🔲 TODO
 - [ ] On skeletal import, run LRB bone-mapping (Humanoid template + auto-mapper +
@@ -292,13 +298,22 @@ after W1–W3 land; detailed when we get here.
 
 ---
 
-## LRB-side roadmap (feeds W2)
+## LRB 15-phase roadmap (Brickstar Games spec — feeds W2)
 
-LRB is at **Phase 8 (Skinning)**. To serve W2 it needs:
-- [ ] **LRB Phase 9 — Retargeting**: pose/clip retarget using the Phase-4 bone map
-      (this is W2.3 done in LRB or in-engine against LRB cores — decide in W2.1).
-- [ ] **LRB Phase 10 — Engine integration surface**: a clean C++ API the engine
-      calls (no ImGui/OpenGL) for map→rig→skin→retarget.
+Standalone LRB is **done through Phase 8**; its cores are now vendored in-engine.
+Remaining phases (done in-engine against the vendored cores, or ported from LRB):
+- [x] 1 App Foundation · 2 Import · 3 Skeleton · 4 Bone Mapping · 5 Rig Gen ·
+      6 IK/FK · 7 Constraints · 8 Skinning *(standalone-complete; cores vendored)*
+- [ ] **9 Control Rig Graph** — node-based rig authoring (reuse Luma GraphEditor).
+- [ ] **10 Animation & Pose Testing** — playback, timeline, pose library, blend.
+- [ ] **11 Animation Retargeting** — source→target map, proportional correction,
+      root motion (this IS tracker **W2.3**; fixes Erika's cross-skeleton deform).
+- [ ] **12 Advanced Rigging** — creatures/quadrupeds, facial, twist bones, correctives.
+- [ ] **13 Asset Serialization** — versioned Luma rig assets (tracker **W2.1 rig-asset**).
+- [ ] **14 Optimization & Validation** — profiling, malformed-asset + large-skeleton tests.
+- [x] **15 Engine Integration** — *in progress*: native plugin ✅, plugin-manager entry ✅,
+      dedicated window in the strip ✅, own workspace / no Home panels ✅; still: engine
+      rendering viewport, asset registry, skeletal-anim + **LABG** integration, runtime eval.
 
 ---
 
