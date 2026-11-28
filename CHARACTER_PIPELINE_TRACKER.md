@@ -190,10 +190,12 @@ on Erika (skeleton Y) after both are migrated to Luma rigs — no distortion, no
 - **DoD:** engine builds and links LRB cores ✅; rig-asset round-trip pending.
 
 ### W2.1b Rig Builder editor window (Slate + Vulkan) · 🟡 PARTIAL *(shell done)*
-- [x] Register a `RigBuilder` panel via `PanelRegistry` — opens from **Window ▸ Rig
-      Builder**, docks in the strip. Built as an **opt-in editor plugin**
-      (`Plugins/RigBuilder`), mirroring SampleSpinner; shell calls `Luma::Rig` live
-      to prove the editor→Engine/Rig→LRB chain (commit a1f4138c).
+- [x] Rig Builder is a full-screen **editor window** (not a dock panel) in the
+      window strip — like the Material Editor / Code Editor — opened from
+      **Window ▸ Rig Builder**. Core `RigBuilderWindow` owns the content; a new
+      `openWindow(windowId)` hook on `PluginEditorServices` lets the **opt-in
+      `RigBuilder` plugin** open it (plugin disabled → no menu entry). Shell calls
+      `Luma::Rig` live to prove the editor→Engine/Rig→LRB chain (commits a1f4138c→83fcd7f8).
 - [ ] Rebuild LRB's **viewport** on Luma's Vulkan RHI (mesh + skeleton + rig-shape
       rendering, camera) — replacing `OpenGLViewportRenderer`.
 - [ ] Rebuild the LRB panels in Slate: **Rig Inspector, Bone Mapping, Skin Weight
