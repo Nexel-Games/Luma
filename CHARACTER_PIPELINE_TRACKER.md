@@ -1,0 +1,293 @@
+# Luma Character & Animation Pipeline — Program Tracker
+
+> The single source of truth for building Luma's **AAA character pipeline**:
+> import → skeleton → skinning → materials → retargeting → animation graph →
+> runtime. Every item here is a real, verifiable deliverable. **No shortcuts, no
+> placeholders, no demo stand-ins, no "good enough" — a feature is done only when
+> it fully works and is proven with evidence.**
+>
+> Reference architecture: **Unreal Engine 5.8** source at `D:/output/UnrealEngine-5.8`
+> (study the architecture — `USkeleton`, `USkeletalMesh`/`USkinnedAsset`,
+> `USkeletalMeshComponent`, `UAnimInstance`, `FAnimNode`, IK Rig / IK Retargeter,
+> GPU skin cache — **never copy code**). Our own dedicated rigging system is the
+> **Luma Rig Builder (LRB)** at `D:/Luma Rig Builder`.
+
+**Owner:** user leads; Claude implements incrementally against this board.
+**Feeds:** `GOAL.md` Phase 3.6 (Animation) and the `AgentTasks/` T-NNNN board —
+this tracker is the detailed program; completed workstreams flip the matching
+GOAL.md boxes and get a T-NNNN task card per push.
+
+---
+
+## Status legend
+- `✅ DONE` — implemented, builds, **verified working with evidence** (viewport/test/log).
+- `🟡 PARTIAL` — foundation exists; explicitly listed gaps remain.
+- `🔲 TODO` — not started.
+- `[x]` / `[ ]` — individual task done / not done.
+
+## Definition of "done" (applies to every task)
+Clear ownership · defined API · proper lifecycle · error handling with **loud,
+user-facing diagnostics** (never a silent fallback that hides a broken import) ·
+logging · serialization where relevant · a test or a reproducible viewport check ·
+editor integration where relevant. **If it can't be demonstrated working, it isn't done.**
+
+---
+
+## Current reality snapshot (audited 2026-11-27)
+
+**What genuinely works today:**
+- Core **GPU/CPU skinning path is correct.** A character whose clip matches its
+  own skeleton (the Alpha "bot") deforms and animates perfectly in-viewport.
+- **Skeletal import** builds `LumaSkeletonData` (joints, parent indices, local
+  bind transforms) and `LumaSkinnedMeshData` (mesh + inverse-bind matrices +
+  per-vertex influences), grouping all meshes under a shared skeleton node
+  (`SkeletalFactory::MeshNamesForSkeleton`).
+- **Multi-part Skeletal Assembly** (Erika = Body + Clothes + Eyelashes + Eyes)
+  imports and renders as one entity.
+- **Animation graph / state machine runs end-to-end**: `ABP_NewAnimation` +
+  Character Controller drive Erika on WASD through a state machine.
+- CPU pose eval, skin-matrix build, and **name-based** `RetargetAnimationToSkeleton`
+  exist in `Engine/Scene/AnimationSystem`.
+
+**What is broken or unproven (this tracker's targets):**
+1. **Cross-skeleton retargeting fails.** A Mixamo clip on Erika logs
+   *"uses a different skeleton than mesh … and its source rig could not be
+   loaded"* and the mesh deforms badly (collapsed/distorted limbs). Name-based
+   retarget falls back to garbage rotations. → **W2.**
+2. **Material inspector mis-types parameters.** `Base Color Tiling` / `Normal
+   Tiling` (a `Math::Vec2`) render as **color swatches** (→ yellow, since
+   `{1,1}`→RG), offsets render black, tints white. The entity Inspector draws
+   non-scalar material params as colors instead of classifying by type. → **W1.1.**
+3. **Material/texture import fidelity unverified** for complex characters (sRGB
+   vs linear per channel, normal-map green, correct slot→texture binding). → **W1.2.**
+4. **No animation-retargeting stage in LRB.** LRB ships Phases 1–8 (import →
+   skeleton → bone mapping → rig gen → IK/FK → constraints → skinning) but **no
+   pose/clip retargeting phase** — the exact piece needed to fix (1). → **W2.**
+
+---
+
+## Strategy & approaches considered
+
+**Chosen architecture (the user's design):** Luma does not depend on whatever
+skeleton a DCC/Mixamo ships. On import we **migrate any source rig into one
+canonical Luma-native rig via LRB** (bone-map → generate rig → transfer skin),
+then **retarget all animation onto that canonical rig**. This makes retargeting
+deterministic — the UE approach (`USkeleton` compatibility + IK Rig/Retargeter),
+built as our own.
+
+**Sequencing — approaches weighed:**
+- **A — Import fidelity first (CHOSEN).** Fix materials/texture binding and verify
+  skeletal import correctness before layering retargeting. Rationale: LRB
+  inherits any garbage from a bad mesh import (bad bind pose / weights / materials
+  = bad retarget output no matter how good the retargeter is). Fast, visible wins.
+- **B — LRB integration first.** Bigger architectural payoff sooner, but validates
+  a retargeter against possibly-dirty imports and delays visible progress. Rejected
+  as the *first* increment; it becomes the main thrust (W2) right after W1.
+- **C — Patch name-based retarget only.** Cheapest, but it's the band-aid that
+  produced today's state and never reaches AAA. Rejected.
+
+**LRB integration model:** LRB's core modules (`LumaRigCore`, `LumaRigMath`,
+`LumaRigSkeleton`, `LumaRigBoneMapping`, `LumaRigSolvers`, `LumaRigSkinning`) are
+deliberately dependency-free of its UI/OpenGL. We link those cores into the engine
+import path as a native library (not an offline bake tool), per LRB's stated design
+goal. Decided; see W2.1.
+
+---
+---
+
+# W1 — IMPORT FIDELITY · 🟡 PARTIAL · **(first increment)**
+
+**Goal:** any character we import looks *materially correct* and is structurally
+sound (right textures in right slots, correct color space, one shared skeleton,
+valid bind pose, correct bounds) — before we touch retargeting.
+**Definition of phase done:** Erika (and one other complex character) import with
+correct materials/textures and a validated skeleton/bind-pose, with zero silent
+fallbacks; every mismatch is surfaced to the user.
+
+### W1.1 Material parameter typing in the Inspector · 🔲 TODO · *(confirmed bug)*
+Root cause: the entity Inspector's material-parameter drawer renders every
+non-scalar param as a color swatch. `Base Color Tiling`/`Normal Tiling` (`Vec2`)
+→ yellow; offsets → black; tints → white.
+- [ ] Classify each `MaterialParameter` by value type: **Scalar** (slider/number),
+      **Vec2** (two numeric fields — tiling/offset), **Color** (swatch + picker).
+      Reuse/extend `Material::IsColorParameter`; add `IsVec2Parameter`/dimension query.
+- [ ] Inspector material section draws the widget matching the type (numeric
+      Vec2 for tiling/offset, color only for true colors).
+- [ ] Verify the stored values are correct Vec2s (display bug vs data bug) and
+      fix storage if the migration wrote a color where a Vec2 belongs.
+- [ ] Round-trip: edit tiling in Inspector → save → reload → value preserved.
+- **DoD:** Erika's `Base Color Tiling` shows `1.0, 1.0` as numbers, editable; no
+  yellow/black bars anywhere for tiling/offset params. Screenshot evidence.
+
+### W1.2 Texture & material-slot import fidelity · 🔲 TODO · *(investigate+fix)*
+- [ ] Audit `TextureFactory`/`MaterialFactory`/`MaterialPipeline`: confirm
+      base-color sampled sRGB, normal/roughness/metallic/AO sampled **linear**,
+      normal green channel handled (DirectX vs OpenGL convention).
+- [ ] Confirm each imported texture binds to the correct material slot per the
+      source material (no cross-wiring; `_tmp_skin` etc. are the *real* source
+      maps, verify they land on the right inputs).
+- [ ] Confirm per-part materials on a multi-part assembly map 1:1 to source
+      materials (Body/Clothes/Eyes each keep their own material + maps).
+- [ ] Surface a clear import report of every texture/material created and bound.
+- **DoD:** Erika renders with correct albedo/normal/roughness (no washed-out or
+  wrong-gamma surfaces); import report lists every map and its slot. Screenshot evidence.
+
+### W1.3 Skeleton & bind-pose validation on import · 🟡 PARTIAL
+- [ ] Verify all parts of a multi-part assembly resolve to **one** skeleton asset
+      (not per-part); fail loudly if a source ships mismatched sub-skeletons.
+- [ ] Validate inverse-bind matrices and bind pose against the skeleton
+      (`LumaSkinnedMeshData::IsValid`) and report any joint without influences.
+- [ ] Compute and store a correct combined AABB across all parts (culling/bounds).
+- [ ] Validate influence weights sum to ~1.0 per vertex; normalize + warn otherwise.
+- **DoD:** importing Erika logs one skeleton, a valid bind pose, normalized weights,
+  and correct bounds; a deliberately-broken source produces a clear error, not a
+  silent bad mesh.
+
+### W1.4 Import diagnostics — no silent fallbacks · 🔲 TODO
+- [ ] Replace silent retarget/skeleton fallbacks with explicit, user-visible
+      warnings in the Console *and* the Import dialog (what mismatched, what we did).
+- [ ] Add an "Import Summary" surface per character (parts, skeleton, materials,
+      textures, clips, warnings).
+- **DoD:** the current *"source rig could not be loaded"* case shows an actionable
+  message telling the user retargeting is needed (bridges into W2).
+
+---
+---
+
+# W2 — LUMA RIG SPINE & RETARGETING (LRB integration) · 🔲 TODO · **(main thrust)**
+
+**Goal:** one canonical Luma-native rig per character, produced by migrating the
+imported source rig through LRB; all animation retargets onto it deterministically.
+Fixes the root cause of Erika's deformation.
+**Definition of phase done:** a Mixamo clip authored on skeleton X plays correctly
+on Erika (skeleton Y) after both are migrated to Luma rigs — no distortion, no
+"source rig could not be loaded."
+
+> **Integration model (decided 2026-11-27):** LRB's **core modules link into the
+> engine as native static libs** (`LumaRig::Math/Core/Diagnostics/Skeleton/
+> BoneMapping/Constraints/Solvers/Skinning/Assets/Rig/Importers` — all already
+> dependency-free of UI/OpenGL). LRB's **editor UI (Dear ImGui) and viewport
+> renderer (OpenGL 3.3) are NOT ported — they are rebuilt in Luma's Slate + Vulkan
+> RHI** as a dockable **Rig Builder** window, registered through `PanelRegistry`
+> exactly like the Material and Animation Blueprint editors. Detailed task list for
+> the in-engine feature set is expanded from the user's LRB roadmap — **pending.**
+
+### W2.1 Link LRB core modules into the engine · 🔲 TODO
+- [ ] Add the dep-free LRB core libs to the engine build (own `ThirdParty`/module
+      home); exclude `LumaRigEditorLib`, `Source/Rendering` (OpenGL), `imgui_docking`.
+- [ ] Reconcile engine ↔ LRB math (`Mat4`/quat conventions, handedness, units) —
+      one conversion layer, no silent coordinate drift; covered by a test.
+- [ ] Define the **Luma-native rig asset** format (canonical skeleton + bone-map +
+      control rig + skin) and its serialization; round-trip test.
+- **DoD:** engine builds and links LRB cores; a unit test round-trips a Luma rig asset.
+
+### W2.1b Rig Builder editor window (Slate + Vulkan) · 🔲 TODO
+- [ ] Register a `RigBuilder` panel via `PanelRegistry` — opens from the Window
+      menu, docks in the window strip like Material/Anim Blueprint.
+- [ ] Rebuild LRB's **viewport** on Luma's Vulkan RHI (mesh + skeleton + rig-shape
+      rendering, camera) — replacing `OpenGLViewportRenderer`.
+- [ ] Rebuild the LRB panels in Slate: **Rig Inspector, Bone Mapping, Skin Weight
+      Editor**, and the skeleton/rig outliner — feature parity with the standalone.
+- [ ] Wire the panels to the linked LRB cores (no logic rewrite — UI calls cores).
+- **DoD:** open the Rig Builder window in-engine, import/select a character, and see
+  skeleton + rig + skin-weight heatmap render and respond — matching standalone LRB.
+
+### W2.1c Full LRB feature set in-engine (from roadmap) · 🔲 TODO
+> Expanded from the user's LRB roadmap once received. Baseline from LRB Phases 1–8:
+- [ ] Skeleton editing (reparent, mirror, joint limits, bind-pose) — Phase 3.
+- [ ] Bone mapping templates + auto-mapper + validator — Phase 4.
+- [ ] Control-rig generation (root/spine/limb/pole controls + shapes) — Phase 5.
+- [ ] IK/FK solvers (TwoBone, CCD, FABRIK, blending) — Phase 6.
+- [ ] Constraint stack (Parent/Aim/LookAt/…) — Phase 7.
+- [ ] Skinning engine (LBS, auto weights, normalize/smooth/mirror, heatmap) — Phase 8.
+- **DoD:** every standalone LRB capability works inside the engine window.
+
+### W2.2 Migrate-on-import: source rig → Luma rig · 🔲 TODO
+- [ ] On skeletal import, run LRB bone-mapping (Humanoid template + auto-mapper +
+      validator) against the source skeleton to produce the canonical mapping.
+- [ ] Generate/attach the Luma-native rig and re-express skin weights onto it.
+- [ ] Persist the mapping so re-imports and clip imports are consistent.
+- **DoD:** importing Erika yields a Luma rig + validated bone map; importing the
+  bot yields its own; both logged and inspectable.
+
+### W2.3 Animation retargeting (the missing LRB stage) · 🔲 TODO
+- [ ] Build pose/clip retargeting: express a source clip's bone transforms onto
+      the target Luma rig via the bone map (translation retarget for root/pelvis,
+      rotation retarget for limbs; handle differing bind poses/proportions).
+- [ ] Replace/supersede name-based `RetargetAnimationToSkeleton` with the rig-based
+      path; keep name-based as a fast path only when skeletons are identical.
+- [ ] Options that matter for quality: retarget root motion, preserve foot
+      placement baseline (full IK is W4), scale/proportion compensation.
+- **DoD:** the Mixamo `A_mixamo_com` clip plays on Erika with correct, undistorted
+  deformation in the viewport. Side-by-side before/after screenshot evidence.
+
+### W2.4 Skeleton compatibility & clip sharing · 🔲 TODO
+- [ ] A clip imported against one skeleton is reusable on any character sharing the
+      same Luma rig (UE `USkeleton`-compatibility analogue).
+- [ ] Clear UI for "which rig does this clip target" and compatible-mesh resolution.
+- **DoD:** one Mixamo locomotion set drives both Erika and a second human character.
+
+---
+---
+
+# W3 — ANIMATION GRAPH / STATE MACHINE HARDENING · 🟡 PARTIAL
+
+**Goal:** the AnimationBlueprint graph is production-grade — correct blending,
+transitions, parameters, and evaluation — on top of the now-reliable rig.
+**Definition of phase done:** a multi-state locomotion graph (idle/walk/run +
+blendspace) runs with smooth transitions driven by parameters, no pops, no glitches.
+
+### W3.1 Audit & fix the existing graph runtime · 🔲 TODO
+- [ ] Review `AnimationBlueprintCompiler` / `AnimationGraphCompiler` /
+      `AnimationInstance` for correctness against the rig-based pose pipeline.
+- [ ] Verify state-machine transition evaluation, blend durations, and pose
+      blending (`AnimationPoseBlending`) produce no discontinuities.
+- **DoD:** documented pass with each node type exercised by a test graph.
+
+### W3.2 Blend spaces & parameter-driven blends · 🔲 TODO
+- [ ] 1D/2D blend spaces (speed, direction) feeding the state machine.
+- [ ] Parameter binding (Speed, IsMoving already exist) validated end-to-end.
+- **DoD:** Erika's walk/run blends by speed parameter with no foot-slide pops
+  beyond what root motion/IK (W4) will later remove.
+
+### W3.3 Animation notifies & events · 🔲 TODO
+- [ ] Notify track architecture (footsteps, gameplay events) on clips.
+- **DoD:** a footstep notify fires at the correct frame during playback.
+
+---
+---
+
+# W4 — AAA ANIMATION FEATURES · 🔲 TODO
+
+**Goal:** the features that separate a working pipeline from a AAA one. Scoped
+after W1–W3 land; detailed when we get here.
+- [ ] Root motion (extract + drive the Character Controller from the clip).
+- [ ] Foot IK / full-body IK on top of the LRB solvers (W6-era LRB work).
+- [ ] Additive & layered animation (aim offsets, upper-body overrides).
+- [ ] GPU skin-cache / performance pass; skeletal LODs; bone-count limits.
+- [ ] Morph targets / blend shapes (facial), if characters need them.
+- [ ] Animation compression + streaming.
+
+---
+
+## LRB-side roadmap (feeds W2)
+
+LRB is at **Phase 8 (Skinning)**. To serve W2 it needs:
+- [ ] **LRB Phase 9 — Retargeting**: pose/clip retarget using the Phase-4 bone map
+      (this is W2.3 done in LRB or in-engine against LRB cores — decide in W2.1).
+- [ ] **LRB Phase 10 — Engine integration surface**: a clean C++ API the engine
+      calls (no ImGui/OpenGL) for map→rig→skin→retarget.
+
+---
+
+## How we work this board
+1. Take the top unchecked task in the active workstream (W1 first).
+2. Implement it fully — build green, verified in-viewport or by test.
+3. Flip the box, add a dated one-line note below its sub-phase.
+4. On push, add/update the matching `AgentTasks/` T-NNNN card and, when a
+   workstream completes, flip the related `GOAL.md` Phase 3.6 box.
+
+### Log
+- _2026-11-27 — Tracker created. W1 chosen as first increment. Diagnosed:
+  engine skinning correct; retarget is the deformation root cause; Inspector
+  Vec2-as-color confirmed; LRB has no retarget phase yet._
