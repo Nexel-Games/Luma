@@ -136,10 +136,14 @@ void PluginManager::AddNotInstalled(const std::string& id, bool enabledInProject
     if (enabledInProject) m_enabled.insert(id);
 }
 
-void PluginManager::MarkUnavailable(Slot& slot, std::string message) {
+void PluginManager::MarkUnavailable(Slot& slot, std::string message, bool expected) {
     slot.status.state = PluginState::Unavailable;
     slot.status.diagnostics.push_back(message);
-    LUMA_USER_ERROR("Plugins", "{}", message);
+    if (expected) {
+        LUMA_LOG_INFO("Plugins", "{}", message);  // normal condition, not a user error
+    } else {
+        LUMA_USER_ERROR("Plugins", "{}", message);
+    }
 }
 
 void PluginManager::Discover(std::span<const std::filesystem::path> roots) {
@@ -282,7 +286,8 @@ void PluginManager::Resolve() {
             continue;
         }
         if (!MayRunOn(slot.status.manifest.kind, m_host)) {
-            MarkUnavailable(slot, id + " is Editor-only and this process is a Runtime host.");
+            MarkUnavailable(slot, id + " is Editor-only and this process is a Runtime host.",
+                            /*expected=*/true);
             continue;
         }
         slot.status.state = PluginState::Resolved;
