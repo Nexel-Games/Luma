@@ -1,0 +1,22 @@
+{
+  "FileVersion": 1,
+  "Version": 1,
+  "VersionName": "0.1.0",
+  "FriendlyName": "Rig Builder",
+  "Description": "Luma Rig Builder - author and edit character rigs (skeleton, bone mapping, control rig, IK/FK, constraints, skinning) inside the editor. Rig migration on import is always-on engine core; this plugin adds the authoring UI.",
+  "Category": "Animation",
+  "CreatedBy": "Brickstar Games",
+  "CreatedByURL": "",
+  "DocsURL": "",
+  "SupportURL": "",
+  "EngineVersion": ">=0.1.0 <1.0.0",
+  "EnabledByDefault": true,
+  "CanContainContent": false,
+  "IsBetaVersion": false,
+  "IsExperimentalVersion": true,
+  "Installed": false,
+  "SupportedTargetPlatforms": ["Windows", "Linux", "macOS"],
+  "Modules": [
+    { "Name": "RigBuilderEditor", "Type": "Editor", "LoadingPhase": "PostEngineInit" }
+  ]
+}
