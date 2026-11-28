@@ -61,6 +61,7 @@ add_executable(LumaTests
     Scene/AnimationGraphTests.cpp
     Math/MathTests.cpp
     Rig/RigMathTests.cpp
+    Rig/RigCoreSmokeTests.cpp
     Slate/ThemeTests.cpp
     Slate/DrawListTests.cpp
     Slate/IconTests.cpp

@@ -3,7 +3,8 @@
 # the rig pipeline to the rest of the engine in Luma::Math terms.
 
 add_library(LumaRig_Engine ${LUMA_LIBRARY_TYPE}
-    src/RigMath.cpp)
+    src/RigMath.cpp
+    src/RigCore.cpp)
 
 add_library(Luma::Rig ALIAS LumaRig_Engine)
 
@@ -12,6 +13,6 @@ target_include_directories(LumaRig_Engine
 
 target_link_libraries(LumaRig_Engine
     PUBLIC  Luma::Core Luma::Math glm::glm
-    PRIVATE Luma::Flags)
+    PRIVATE Luma::Flags LumaRig::Skeleton LumaRig::BoneMapping)
 
 set_target_properties(LumaRig_Engine PROPERTIES FOLDER "Engine")
