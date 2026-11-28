@@ -139,6 +139,10 @@ non-scalar param as a color swatch. `Base Color Tiling`/`Normal Tiling` (`Vec2`)
       (`LumaSkinnedMeshData::IsValid`) and report any joint without influences.
 - [ ] Compute and store a correct combined AABB across all parts (culling/bounds).
 - [ ] Validate influence weights sum to ~1.0 per vertex; normalize + warn otherwise.
+- [ ] **(found 2026-11-27)** Skeletal-mesh (`.lskmesh`) thumbnails generate on the
+      **main thread** when GPU-rendered types should stay off it — `ContentBrowserTests`
+      "Thumbnails load on worker threads" fails (ContentBrowserTests.cpp:460). Fix the
+      thumbnail threading path for skeletal types.
 - **DoD:** importing Erika logs one skeleton, a valid bind pose, normalized weights,
   and correct bounds; a deliberately-broken source produces a clear error, not a
   silent bad mesh.
@@ -172,18 +176,24 @@ on Erika (skeleton Y) after both are migrated to Luma rigs — no distortion, no
 > exactly like the Material and Animation Blueprint editors. Detailed task list for
 > the in-engine feature set is expanded from the user's LRB roadmap — **pending.**
 
-### W2.1 Link LRB core modules into the engine · 🔲 TODO
-- [ ] Add the dep-free LRB core libs to the engine build (own `ThirdParty`/module
-      home); exclude `LumaRigEditorLib`, `Source/Rendering` (OpenGL), `imgui_docking`.
-- [ ] Reconcile engine ↔ LRB math (`Mat4`/quat conventions, handedness, units) —
-      one conversion layer, no silent coordinate drift; covered by a test.
+### W2.1 Link LRB core modules into the engine · ✅ DONE
+- [x] Add the dep-free LRB core libs to the engine build (`ThirdParty/LumaRig` +
+      `ThirdParty/glm`); exclude `LumaRigEditorLib`, `Source/Rendering` (OpenGL),
+      `imgui_docking`. All 11 cores compile + link in-engine (commit 549f6899).
+- [x] Reconcile engine ↔ LRB math — `Engine/Rig` (`Luma::Rig`) owns the glm↔
+      `Luma::Math` boundary; both column-major / (x,y,z,w) right-handed, so copies.
+      Pinned by RigMathTests (no-transpose, convention). Smoke: LRB auto-mapper runs
+      in-engine (commits 1d9d826f, 45ceb6ca).
 - [ ] Define the **Luma-native rig asset** format (canonical skeleton + bone-map +
-      control rig + skin) and its serialization; round-trip test.
-- **DoD:** engine builds and links LRB cores; a unit test round-trips a Luma rig asset.
+      control rig + skin) and its serialization; round-trip test. *(deferred to the
+      next plan — format locked once the authoring feature set is known.)*
+- **DoD:** engine builds and links LRB cores ✅; rig-asset round-trip pending.
 
-### W2.1b Rig Builder editor window (Slate + Vulkan) · 🔲 TODO
-- [ ] Register a `RigBuilder` panel via `PanelRegistry` — opens from the Window
-      menu, docks in the window strip like Material/Anim Blueprint.
+### W2.1b Rig Builder editor window (Slate + Vulkan) · 🟡 PARTIAL *(shell done)*
+- [x] Register a `RigBuilder` panel via `PanelRegistry` — opens from **Window ▸ Rig
+      Builder**, docks in the strip. Built as an **opt-in editor plugin**
+      (`Plugins/RigBuilder`), mirroring SampleSpinner; shell calls `Luma::Rig` live
+      to prove the editor→Engine/Rig→LRB chain (commit a1f4138c).
 - [ ] Rebuild LRB's **viewport** on Luma's Vulkan RHI (mesh + skeleton + rig-shape
       rendering, camera) — replacing `OpenGLViewportRenderer`.
 - [ ] Rebuild the LRB panels in Slate: **Rig Inspector, Bone Mapping, Skin Weight
@@ -191,6 +201,16 @@ on Erika (skeleton Y) after both are migrated to Luma rigs — no distortion, no
 - [ ] Wire the panels to the linked LRB cores (no logic rewrite — UI calls cores).
 - **DoD:** open the Rig Builder window in-engine, import/select a character, and see
   skeleton + rig + skin-weight heatmap render and respond — matching standalone LRB.
+
+> **Architecture note (confirmed with user):** rig **migration-on-import** is
+> always-on engine **core** (`Engine/Rig` + LRB cores, no plugin needed); the
+> **authoring UI** is the opt-in `RigBuilder` **plugin**. So imports always
+> rebuild into the Luma canonical rig even with the plugin disabled.
+
+### Log
+- _2026-11-27 — W2.1 landed: LRB cores + glm vendored, `Engine/Rig` glm↔Luma math
+  bridge (tested), in-engine smoke of LRB auto-mapper, and the Rig Builder window
+  shell as an editor plugin. 4 commits on `dev` (549f6899 → a1f4138c)._
 
 ### W2.1c Full LRB feature set in-engine (from roadmap) · 🔲 TODO
 > Expanded from the user's LRB roadmap once received. Baseline from LRB Phases 1–8:
