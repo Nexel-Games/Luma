@@ -22,6 +22,7 @@ add_library(LumaRenderVulkan ${LUMA_LIBRARY_TYPE}
     src/Vulkan/EyeAdaptation/VulkanEyeAdaptation.cpp
     src/Vulkan/VulkanRenderer.cpp
     src/Vulkan/Profiling/VulkanGpuTimer.cpp
+    src/Vulkan/Clustered/ClusterGrid.cpp
     src/Vulkan/PostProcess/PostProcessGraph.cpp
     src/Vulkan/PostProcess/TemporalJitter.cpp
     src/Vulkan/PostProcess/Velocity.cpp

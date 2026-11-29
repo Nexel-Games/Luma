@@ -139,6 +139,7 @@ add_executable(LumaTests
     VFS/PathTests.cpp
     VFS/VFSTests.cpp
     VFS/FileWatcherTests.cpp
+    Rendering/ClusterGridTests.cpp
     Rendering/PostProcessGraphTests.cpp
     Rendering/TemporalJitterTests.cpp
     Rendering/VelocityTests.cpp
