@@ -1977,7 +1977,12 @@ void EditorScreen::OpenRigBuilder() {
         bool haveSource = false;
         std::vector<Rig::BoneMappingSlot> sourceSlots;
         if (clip->skeletonAsset.IsValid()) {
-            if (const AssetData* sa = m_assetRegistry.Lookup(clip->skeletonAsset)) {
+            // Clips reference their source skeleton by metadata GUID; resolve
+            // that first (as the level/ABP paths do) and only then by AssetId,
+            // or the source stays unresolved and the clip plays unretargeted.
+            const AssetData* sa = m_assetRegistry.LookupByMetadataGuid(clip->skeletonAsset);
+            if (sa == nullptr) sa = m_assetRegistry.Lookup(clip->skeletonAsset);
+            if (sa != nullptr) {
                 if (auto s = LumaSkeletonIO::ReadSkeleton(sa->packagePath)) {
                     sourceSkeleton = std::move(*s);
                     haveSource = true;
@@ -1989,19 +1994,25 @@ void EditorScreen::OpenRigBuilder() {
         }
 
         // Retarget onto the character: through the shared rig slots when both
-        // sides have a mapping, else by bone name, else assume the clip already
-        // targets this skeleton.
+        // sides have a mapping, else by bone name. When the source skeleton is
+        // known but neither path works, show the bind pose rather than playing
+        // the source clip's indices on a different skeleton (which contorts it).
+        // With no source skeleton at all, assume the clip already targets this
+        // skeleton.
         LumaAnimationClipData retargeted;
         const LumaAnimationClipData* toEval = &*clip;
         const std::optional<Rig::RigMigration> targetRig =
             m_rigBuilder.loadRig ? m_rigBuilder.loadRig() : std::nullopt;
-        if (haveSource && !sourceSlots.empty() && targetRig && !targetRig->slots.empty() &&
-            Rig::RetargetClipThroughRig(*target, sourceSlots, targetRig->slots, *clip, retargeted,
-                                        &err)) {
-            toEval = &retargeted;
-        } else if (haveSource &&
-                   RetargetAnimationToSkeleton(sourceSkeleton, *target, *clip, retargeted, &err)) {
-            toEval = &retargeted;
+        if (haveSource) {
+            if (!sourceSlots.empty() && targetRig && !targetRig->slots.empty() &&
+                Rig::RetargetClipThroughRig(sourceSkeleton, *target, sourceSlots, targetRig->slots,
+                                            *clip, retargeted, &err)) {
+                toEval = &retargeted;
+            } else if (RetargetAnimationToSkeleton(sourceSkeleton, *target, *clip, retargeted, &err)) {
+                toEval = &retargeted;
+            } else {
+                toEval = nullptr;  // incompatible: bind pose beats a contorted clip
+            }
         }
         return EvaluateSkeletalLocalPose(*target, toEval, time, looping, outPose, &err);
     };
@@ -2348,7 +2359,8 @@ void EditorScreen::UpdateAnimationBlueprintPreviews(f64 deltaSeconds) {
                     const AnimationClipSourceData& src, LumaAnimationClipData& out,
                     std::string* error) {
                     return Editor::RetargetClipThroughRigSidecars(
-                        targetPkg, *targetSkel, src.sourceSkeletonPath, src.clip, out, error);
+                        targetPkg, *targetSkel, src.sourceSkeletonPath, src.sourceSkeleton, src.clip,
+                        out, error);
                 };
             CompiledAnimationGraph compiled;
             AnimationGraphDiagnostic diagnostic;

@@ -514,8 +514,8 @@ bool AnimationBlueprintEditor::LoadPreviewAnimationBlueprint(std::string_view as
             (RetargetAnimationToSkeleton(*sourceSkeleton, *skeleton, *animation, retargeted,
                                          &validationError) ||
              Editor::RetargetClipThroughRigSidecars(*skeletonFile, *skeleton,
-                                                     clipSkeleton->packagePath, *animation,
-                                                     retargeted, &validationError));
+                                                     clipSkeleton->packagePath, *sourceSkeleton,
+                                                     *animation, retargeted, &validationError));
         if (!compatible)
             return fail("The selected animation rig is incompatible with this blueprint: " +
                         (validationError.empty() ? std::string("source skeleton could not be loaded")

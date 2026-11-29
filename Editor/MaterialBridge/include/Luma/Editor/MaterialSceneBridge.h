@@ -17,6 +17,7 @@
 #include "Luma/Jobs/JobSystem.h"
 #include "Luma/Material/MaterialLibrary.h"
 #include "Luma/MaterialCompiler/Preshader.h"
+#include "Luma/Rig/BoneMapping.h"
 #include "Luma/RHI/SceneRenderer.h"
 #include "Luma/Scene/Scene.h"
 
@@ -178,12 +179,17 @@ private:
         std::optional<LumaSkinnedMeshData> skinnedData;
         std::optional<LumaSkeletonData> skeleton;
         std::string skeletonAssetPath;
+        // Luma-rig slot mapping from the skeleton's ".lrig" sidecar (empty when
+        // none): the character side of cross-named animation retargeting.
+        std::vector<Rig::BoneMappingSlot> rigSlots;
         bool skeletal = false;
         bool failed = false;
     };
     struct AnimationEntry {
         LumaAnimationClipData clip;
         std::optional<LumaSkeletonData> skeleton;
+        // Luma-rig slot mapping of the clip's source skeleton (empty when none).
+        std::vector<Rig::BoneMappingSlot> rigSlots;
         bool failed = false;
     };
 

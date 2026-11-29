@@ -32,6 +32,8 @@
 #include "Luma/Editor/MaterialGpuCompile.h"
 #include "Luma/MaterialCompiler/Preshader.h"
 #include "Luma/Mesh/MeshConversion.h"
+#include "Luma/Rig/Migration.h"
+#include "Luma/Rig/Retarget.h"
 #include "Luma/Scene/AnimationSystem.h"
 #include "Luma/Scene/Components.h"
 #include "Luma/Scene/Hierarchy.h"
@@ -555,6 +557,16 @@ const MaterialSceneBridge::TextureEntry& MaterialSceneBridge::SyncTexture(
     return entry;
 }
 
+namespace {
+// Luma-rig slot mapping from the ".lrig" sidecar beside a skeleton package.
+std::vector<Rig::BoneMappingSlot> LoadRigSlots(const std::filesystem::path& skeletonPackage) {
+    std::filesystem::path lrig = skeletonPackage;
+    lrig.replace_extension(".lrig");
+    if (auto migration = Rig::ReadRigDocument(lrig)) return std::move(migration->slots);
+    return {};
+}
+}  // namespace
+
 void MaterialSceneBridge::SyncMesh(const std::string& path, SceneRenderer& renderer,
                                    const AssetPathResolver& paths, const AssetRegistry* assets,
                                    bool skeletal) {
@@ -594,6 +606,7 @@ void MaterialSceneBridge::SyncMesh(const std::string& path, SceneRenderer& rende
         }
         entry.skeleton = LumaSkeletonIO::ReadSkeleton(skeletonAsset->packagePath);
         entry.skeletonAssetPath = paths.ToVirtual(skeletonAsset->packagePath).value_or(std::string{});
+        entry.rigSlots = LoadRigSlots(skeletonAsset->packagePath);
         if (!entry.skeleton ||
             !entry.skinnedData->IsValid(*entry.skeleton, &error)) {
             entry.failed = true;
@@ -685,8 +698,10 @@ void MaterialSceneBridge::SyncAnimation(const std::string& path,
     if (assets != nullptr) {
         const AssetData* skeletonAsset = assets->LookupByMetadataGuid(clip->skeletonAsset);
         if (skeletonAsset == nullptr) skeletonAsset = assets->Lookup(clip->skeletonAsset);
-        if (skeletonAsset != nullptr && skeletonAsset->type == AssetType::Skeleton)
+        if (skeletonAsset != nullptr && skeletonAsset->type == AssetType::Skeleton) {
             it->second.skeleton = LumaSkeletonIO::ReadSkeleton(skeletonAsset->packagePath);
+            it->second.rigSlots = LoadRigSlots(skeletonAsset->packagePath);
+        }
         if (!it->second.skeleton)
             LUMA_USER_WARN("Animation", "Source skeleton for clip '{}' could not be loaded; only exact skeleton matches can play",
                            path);
@@ -759,14 +774,26 @@ void MaterialSceneBridge::BuildInstances(const Scene& scene, Entity selected,
                             meshEntry->skinnedData->skin.skeletonAsset) {
                             animation = &clip->second.clip;
                         } else if (clip->second.skeleton) {
+                            // Same-named skeleton: retarget by bone name (lossless).
+                            // Otherwise route through the shared Luma rig so a
+                            // differently-named clip (e.g. Mixamo) still plays.
+                            std::string nameError;
                             if (RetargetAnimationToSkeleton(*clip->second.skeleton,
                                                             *meshEntry->skeleton,
                                                             clip->second.clip, retargetedAnimation,
-                                                            &retargetError)) {
+                                                            &nameError)) {
+                                animation = &retargetedAnimation;
+                            } else if (!clip->second.rigSlots.empty() &&
+                                       !meshEntry->rigSlots.empty() &&
+                                       Rig::RetargetClipThroughRig(
+                                           *clip->second.skeleton, *meshEntry->skeleton,
+                                           clip->second.rigSlots, meshEntry->rigSlots,
+                                           clip->second.clip, retargetedAnimation, &retargetError)) {
                                 animation = &retargetedAnimation;
                             } else {
                                 LUMA_USER_WARN("Animation", "Clip '{}' cannot play on mesh '{}': {}",
-                                               player->clip, meshPath, retargetError);
+                                               player->clip, meshPath,
+                                               retargetError.empty() ? nameError : retargetError);
                             }
                         } else {
                             LUMA_USER_WARN("Animation", "Clip '{}' uses a different skeleton than mesh '{}' and its source rig could not be loaded",
