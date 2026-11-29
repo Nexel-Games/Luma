@@ -516,3 +516,33 @@ TEST_CASE("Depth-tested debug lines hide behind geometry, overlay lines do not",
     CHECK(greenish(r.RenderScene(plate)));
     CHECK(r.f.ValidationErrors().empty());
 }
+
+// Exercises the deferred light storage buffer (Project A/Task 5): a Lit render
+// with punctual lights reads lightBuffer.lights[] in deferred_lighting.frag.
+// Before the SSBO path this was lit from the UBO array; the editor scene (which
+// has lights) is the real stress, so this pins the path in CI.
+TEST_CASE("Deferred lighting reads punctual lights from the storage buffer",
+          "[vulkan][render]") {
+    RenderRig r;
+    const MaterialHandle mat = r.renderer->UpdateMaterial(90, r.Build(TintMaterial({0.8f, 0.8f, 0.8f, 1.0f})).gpu,
+                                                          r.Build(TintMaterial({0.8f, 0.8f, 0.8f, 1.0f})).block);
+    r.view.viewMode = ViewMode::Lit;
+    r.view.sky.enabled = false;
+    r.view.lighting.iblIntensity = 0.0f;
+    r.view.lighting.sunShadows = false;
+    r.view.postProcess.autoExposure = false;
+    r.view.postProcess.bloomEnabled = false;
+    // A bright point light in front of the cube.
+    SceneLight light;
+    light.type = 1;  // point
+    light.position = {0.0f, 0.0f, 3.0f};
+    light.direction = {0.0f, 0.0f, -1.0f};
+    light.range = 20.0f;
+    light.color = {1.0f, 1.0f, 1.0f};
+    light.intensity = 40.0f;
+    r.view.lights = &light;
+    r.view.lightCount = 1;
+    const auto lit = r.RenderCentre(mat);
+    CHECK(Brightness(lit) > 30u);            // the point light reaches the surface
+    CHECK(r.f.ValidationErrors().empty());   // SSBO binding 12 is valid, no crash
+}
