@@ -67,6 +67,13 @@ const TypeInfo<AnimationPlayerComponent>& GetTypeInfo<AnimationPlayerComponent>(
         b.Property("timeSeconds", &AnimationPlayerComponent::timeSeconds)
             .Category("Playback")
             .DisplayName("Time (seconds)");
+        b.Property("rootMotion", &AnimationPlayerComponent::rootMotion)
+            .Category("Root Motion")
+            .DisplayName("Root Motion")
+            .Enum({"None", "In Place", "Drive Actor"})
+            .Tooltip("How the clip's hips locomotion is handled. None plays it as "
+                     "authored (a walk clip slides forward in place). In Place strips the "
+                     "travel so it animates on the spot. Drive Actor moves the character by it.");
         return b.Build();
     }();
     return info;

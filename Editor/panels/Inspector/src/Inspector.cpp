@@ -569,6 +569,11 @@ void DrawAnimationPlayer(InspectorRows& rows) {
     rows.Check("Playing", "insp.anim.playing", player.playing);
     rows.Check("Looping", "insp.anim.looping", player.looping);
     rows.Float("Speed", "insp.anim.speed", player.speed, Opts(0.01, -4.0, 4.0, "x", 2));
+    int rootMotion = static_cast<int>(player.rootMotion);
+    if (rows.Combo("Root Motion", "insp.anim.rootmotion",
+                   {"None", "In Place", "Drive Actor"}, rootMotion)) {
+        player.rootMotion = static_cast<RootMotionMode>(rootMotion);
+    }
 }
 
 void DrawAnimationBlueprint(InspectorRows& rows) {

@@ -810,9 +810,30 @@ void MaterialSceneBridge::BuildInstances(const Scene& scene, Entity selected,
                     poseOverride->localTransforms.size() == meshEntry->skeleton->joints.size()) {
                     localPose = poseOverride->localTransforms;
                 }
-                const bool poseReady = !localPose.empty() ||
+                const bool fromOverride = !localPose.empty();
+                const bool poseReady = fromOverride ||
                     EvaluateSkeletalLocalPose(*meshEntry->skeleton, animation, poseTime, looping,
                                               localPose, &error);
+                // Root motion: keep the hips in place so a "with motion" clip
+                // animates on the spot instead of sliding the character forward.
+                // (Drive also strips here; moving the actor by it comes next.)
+                if (poseReady && !fromOverride && player != nullptr &&
+                    player->rootMotion != RootMotionMode::None) {
+                    // Keep the hips over their rest position so a "with motion"
+                    // clip animates on the spot. The hips are the "pelvis" rig
+                    // slot, or the skeleton's root bone when there is no mapping.
+                    int pelvisJoint = -1;
+                    for (const Rig::BoneMappingSlot& s : meshEntry->rigSlots)
+                        if (s.key == "pelvis") { pelvisJoint = s.jointIndex; break; }
+                    if (pelvisJoint < 0) {
+                        for (usize j = 0; j < meshEntry->skeleton->joints.size(); ++j)
+                            if (meshEntry->skeleton->joints[j].parentIndex < 0) {
+                                pelvisJoint = static_cast<int>(j);
+                                break;
+                            }
+                    }
+                    PinRootMotionInPlace(*meshEntry->skeleton, localPose, pelvisJoint);
+                }
                 if (poseReady) {
                     for (Entity jointEntity : DescendantsOf(scene, e)) {
                         const auto* joint = scene.Registry().try_get<SkeletonJointComponent>(jointEntity);

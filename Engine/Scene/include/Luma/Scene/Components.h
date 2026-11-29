@@ -58,12 +58,22 @@ struct MeshRendererComponent {
     bool UsesMeshAsset() const { return !mesh.empty(); }
 };
 
+// How a clip's root (hips) locomotion is handled:
+//   None     - play as authored; a "with motion" clip slides the character
+//              forward in place (the old behaviour).
+//   InPlace  - strip the hips' horizontal travel so the clip animates on the
+//              spot (for clips driven by a controller or motion matching).
+//   Drive    - strip it from the pose and move the actor by it, so the
+//              animation itself walks the character (root motion).
+enum class RootMotionMode : u8 { None, InPlace, Drive };
+
 struct AnimationPlayerComponent {
     std::string clip;
     bool playing = false;
     bool looping = true;
     f32 speed = 1.0f;
     f64 timeSeconds = 0.0;
+    RootMotionMode rootMotion = RootMotionMode::None;
 };
 
 // Assigns a compiled Animation Blueprint asset to a skeletal mesh actor.  The

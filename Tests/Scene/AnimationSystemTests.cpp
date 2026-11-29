@@ -68,3 +68,45 @@ TEST_CASE("Animation evaluation wraps looping time and rejects mismatched skelet
     CHECK_FALSE(EvaluateSkeletalPose(skeleton, skin, mismatched, 0.0, false, matrices, &error));
     CHECK(error == "Animation and skin binding do not reference the same skeleton");
 }
+
+TEST_CASE("Root motion: travel can be stripped from the pose and sampled as a delta",
+          "[animation][rootmotion]") {
+    const LumaSkeletonData skeleton = MakeSkeleton();
+    const LumaAnimationClipData anim = MakeAnimation(MakeAssetIdFromKey("s"));  // root moves X 0 -> 2
+
+    SECTION("PinRootMotionInPlace returns the pinned joint to its rest position") {
+        std::vector<Math::Mat4> pose;
+        REQUIRE(EvaluateSkeletalLocalPose(skeleton, &anim, 0.5, false, pose));
+        REQUIRE(pose.size() == 2);
+        CHECK(pose[0].m[12] == Approx(1.0f));  // halfway: X = 1
+        PinRootMotionInPlace(skeleton, pose, 0);
+        CHECK(pose[0].m[12] == Approx(0.0f));  // back to bind X
+        CHECK(pose[0].m[14] == Approx(0.0f));  // bind Z
+        CHECK(pose[1].m[13] == Approx(1.0f));  // child untouched
+    }
+
+    SECTION("Pinning the hips cancels travel carried by a parent bone") {
+        // The clip moves the root; pinning the child (hips) must still cancel it
+        // by countering at the chain root -- this is the real locomotion case.
+        std::vector<Math::Mat4> pose;
+        REQUIRE(EvaluateSkeletalLocalPose(skeleton, &anim, 0.5, false, pose));
+        const Math::Mat4 before = pose[0] * pose[1];
+        CHECK(before.m[12] == Approx(1.0f));  // child inherits the root's travel
+        PinRootMotionInPlace(skeleton, pose, 1);
+        const Math::Mat4 after = pose[0] * pose[1];
+        CHECK(after.m[12] == Approx(0.0f));  // child now over its rest position
+        CHECK(after.m[13] == Approx(1.0f));  // height kept
+    }
+
+    SECTION("SampleRootMotionDelta returns horizontal travel between two times") {
+        const Math::Vec3 half = SampleRootMotionDelta(skeleton, anim, 0, 0.0, 0.5, false);
+        CHECK(half.x == Approx(1.0f));
+        CHECK(half.y == Approx(0.0f));
+        CHECK(half.z == Approx(0.0f));
+        CHECK(SampleRootMotionDelta(skeleton, anim, 0, 0.0, 1.0, false).x == Approx(2.0f));
+        // Looping wrap (0.75 -> 0.25) crosses the loop point: ~half a clip of travel.
+        CHECK(SampleRootMotionDelta(skeleton, anim, 0, 0.75, 0.25, true).x == Approx(1.0f));
+        // An out-of-range / untracked joint yields no motion.
+        CHECK(SampleRootMotionDelta(skeleton, anim, 9, 0.0, 1.0, false).x == Approx(0.0f));
+    }
+}
