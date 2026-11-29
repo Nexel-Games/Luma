@@ -143,6 +143,7 @@ add_executable(LumaTests
     Rendering/VelocityTests.cpp
     Rendering/TaaResolveTests.cpp
     Rendering/ColorGradeTests.cpp
+    Rendering/SsaoTests.cpp
     Rendering/MeshGeometryTests.cpp
     Rendering/MeshSimplifyTests.cpp
     Rendering/PerformanceSettingsTests.cpp
