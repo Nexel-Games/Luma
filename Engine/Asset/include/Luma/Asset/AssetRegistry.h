@@ -64,6 +64,11 @@ public:
     // continue to resolve.
     void Scan();
 
+    // Bumped on every Scan(): a cheap signal that the indexed set may have
+    // changed, so callers can cache derived lists (e.g. "all textures") and
+    // rebuild only when it moves.
+    u64 Generation() const noexcept { return m_generation; }
+
     // Clears all indexed entries. Roots are kept.
     void Clear();
 
@@ -123,6 +128,7 @@ public:
     const std::string& Salt() const noexcept { return m_salt; }
 
 private:
+    u64 m_generation = 0;  // bumped by Scan()
     std::string m_salt = "luma";
     std::vector<std::filesystem::path> m_roots;
     std::vector<ContentRoot> m_rootInfos;

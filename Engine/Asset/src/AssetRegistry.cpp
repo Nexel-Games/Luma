@@ -152,6 +152,7 @@ bool AssetRegistry::IsPluginPath(const std::filesystem::path& path) const {
 
 void AssetRegistry::Scan() {
     std::lock_guard<std::mutex> lock(m_mutex);
+    ++m_generation;
     m_byId.clear();
     m_byPath.clear();
     m_children.clear();
