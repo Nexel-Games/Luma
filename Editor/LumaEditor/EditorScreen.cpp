@@ -1893,6 +1893,14 @@ void EditorScreen::OpenRigBuilder() {
                                                    req.showGrid, markers, req.pose,
                                                    kRigBuilderPreviewKey);
     };
+    m_rigBuilder.viewportCamera = [this](Math::Mat4& view, Math::Mat4& proj,
+                                         f32& gizmoScale) -> bool {
+        if (!m_characterPreview) return false;
+        view = m_characterPreview->LastView();
+        proj = m_characterPreview->LastProjection();
+        gizmoScale = m_characterPreview->LastGizmoScale();
+        return true;
+    };
     m_rigBuilder.characterInfo = [this, resolveCharacter]() -> RigBuilderCharacter {
         const RigCharacter c = resolveCharacter();
         RigBuilderCharacter info;
@@ -1961,6 +1969,39 @@ void EditorScreen::OpenRigBuilder() {
         // retargeting in the level and direct playback, not just the Rig Builder.
         m_bridge.OnSkeletonFileChanged();
         return true;
+    };
+    m_rigBuilder.saveAnimation = [this, resolveCharacter](const LumaAnimationClipData& clip)
+        -> std::string {
+        const RigCharacter c = resolveCharacter();
+        if (c.mesh.empty()) return {};
+        std::string name = clip.name.empty() ? (c.name + "_Anim") : clip.name;
+        for (char& ch : name)
+            if (ch == '/' || ch == '\\' || ch == ':' || ch == '*' || ch == '?') ch = '_';
+        // Always inside the project's content, in an Animations/ folder, so it
+        // shows up in the Content Browser and the clip picker.
+        const std::string virtualPath = "/Game/Animations/" + name;
+        const auto outFile = m_assetPaths.MakeFilePath(virtualPath, "lanim");
+        if (!outFile) return {};  // no project game root
+        std::error_code ec;
+        std::filesystem::create_directories(outFile->parent_path(), ec);
+        LumaAnimationClipData toWrite = clip;
+        toWrite.name = name;
+        // Reference the character's own skeleton (optional) so the clip can be
+        // retargeted to other characters later; evalClip resolves it by registry
+        // id after the metadata GUID. Missing ref = plays directly on this rig.
+        const std::string* skeletonVirtual = m_bridge.LoadedSkeletonAssetPath(c.mesh);
+        for (const std::string& part : c.parts) {
+            if (skeletonVirtual) break;
+            skeletonVirtual = m_bridge.LoadedSkeletonAssetPath(part);
+        }
+        if (skeletonVirtual) {
+            if (const auto skFile = m_assetPaths.ToFile(*skeletonVirtual, {"lskeleton"}))
+                if (const AssetData* sa = m_assetRegistry.LookupByPath(*skFile))
+                    toWrite.skeletonAsset = sa->id;
+        }
+        if (!LumaAnimationIO::WriteAnimation(*outFile, toWrite)) return {};
+        m_assetRegistry.Scan();  // pick up the new asset so it lists and plays
+        return m_assetPaths.ToVirtual(*outFile).value_or(outFile->string());
     };
     m_rigBuilder.listClips = [this]() -> std::vector<RigClip> {
         std::vector<RigClip> out;
@@ -2912,7 +2953,10 @@ SceneView EditorScreen::BuildSceneView() {
         SceneLight sl;
         sl.type = static_cast<u32>(lc.type);
         sl.position = tf.position;
-        sl.direction = fwd;
+        // Tube emits along its local X (the capsule axis the gizmo draws); other
+        // lights aim along their forward. Pass the matching axis to the shader.
+        const Vec3 rightAxis = Normalize(Vec3(mtx.m[0], mtx.m[1], mtx.m[2]));
+        sl.direction = (lc.type == LightType::Tube) ? rightAxis : fwd;
         // The Inspector edits attenuationRadius/attenuationPower (the physical
         // falloff controls); those drive the light's reach and falloff curve.
         sl.range = lc.attenuationRadius;
@@ -3110,8 +3154,10 @@ SceneView EditorScreen::BuildSceneView() {
                     dd.Sphere(pos, lc.attenuationRadius, lc.color, Overlay::Overlay);
                     break;
                 case LightType::Tube:
+                    // The emitter is a capsule along local X of radius sourceRadius
+                    // (the physical tube thickness, not the light's reach).
                     dd.Capsule(pos - right * (lc.length * 0.5f), pos + right * (lc.length * 0.5f),
-                               lc.attenuationRadius, lc.color, Overlay::Overlay);
+                               std::max(lc.sourceRadius, 0.01f), lc.color, Overlay::Overlay);
                     break;
                 case LightType::Directional: {
                     // Aim arrow: a shaft plus four angled head lines.

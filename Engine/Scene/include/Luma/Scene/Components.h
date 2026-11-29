@@ -179,10 +179,11 @@ struct LightComponent {
     // --- Attenuation (point/spot/tube; physical inverse-square falloff) ---
     f32 attenuationRadius = 14.0f;  // radius where the light reaches zero
     f32 attenuationPower = 2.0f;    // falloff exponent (2 = inverse square)
-    f32 length = 2.0f;              // tube/rect: emitter length (world units)
+    f32 length = 2.52f;             // tube/rect: emitter length (world units)
 
-    // --- Area shape (LTC). All default to 0 size => behaves as a punctual light ---
-    f32 sourceRadius = 0.0f;        // point/spot: sphere radius; tube: tube radius
+    // --- Area shape (LTC). Small defaults so a tube/area light reads correctly;
+    //     set sourceRadius to 0 for a hard point light. ---
+    f32 sourceRadius = 0.1f;        // point/spot: sphere radius; tube: tube radius
     f32 rectWidth = 1.0f;           // rect area light: width (world units)
     f32 rectHeight = 1.0f;          // rect area light: height (world units)
 

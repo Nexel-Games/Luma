@@ -376,8 +376,18 @@ vec3 LumaSurfaceLighting(vec3 worldPos, vec3 N, vec3 V, vec3 albedo, float metal
             // Directional
             lDir = normalize(light.dirRange.xyz);
         } else {
-            // Point / spot
+            // Point / spot / tube
             vec3 toLight = light.posType.xyz - worldPos;
+            // Tube (type 3): light the surface from the nearest point on the
+            // emitter line, so illumination runs along the whole length.
+            bool isTube = light.posType.w > 2.5 && light.posType.w < 3.5 && light.area.x > 0.0;
+            if (isTube) {
+                vec3 axis = normalize(light.dirRange.xyz);
+                float halfLen = light.area.x * 0.5;
+                vec3 p0 = light.posType.xyz - axis * halfLen;
+                float proj = clamp(dot(worldPos - p0, axis), 0.0, light.area.x);
+                toLight = (p0 + axis * proj) - worldPos;
+            }
             float dist = max(length(toLight), 1e-4);
             lDir = toLight / dist;
             // Physical distance falloff 1/(d^p + 1) (p = 2: inverse square; +1
@@ -404,7 +414,11 @@ vec3 LumaSurfaceLighting(vec3 worldPos, vec3 N, vec3 V, vec3 albedo, float metal
         if (light.posType.w > 0.5) {
             float roughnessBias;
             vec3 repVec = LumaAreaRepresentative(worldPos, N, V, light, roughnessBias);
-            lDir = normalize(repVec);
+            // Sphere/rect steer the direction to the specular representative
+            // point; the tube already points at the nearest line point above, so
+            // keep that and only soften the lobe by its source radius.
+            if (light.posType.w < 2.5 || light.posType.w > 3.5)
+                lDir = normalize(repVec);
             shapedRoughness = min(roughness + roughnessBias, 1.0);
         }
 
