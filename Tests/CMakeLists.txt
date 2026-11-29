@@ -140,6 +140,7 @@ add_executable(LumaTests
     VFS/FileWatcherTests.cpp
     Rendering/PostProcessGraphTests.cpp
     Rendering/TemporalJitterTests.cpp
+    Rendering/VelocityTests.cpp
     Rendering/MeshGeometryTests.cpp
     Rendering/MeshSimplifyTests.cpp
     Rendering/PerformanceSettingsTests.cpp
