@@ -33,6 +33,9 @@ public:
     void SetToolbarIcons(TextureHandle save, TextureHandle browse, TextureHandle compile) {
         m_saveIcon = save; m_browseIcon = browse; m_compileIcon = compile;
     }
+    // The shared "LUMA ___" brand face for the graph's "LUMA ANIMATION" mark, so
+    // it reads at the same size/style as every other editor window.
+    void SetWatermarkFont(const Slate::Font* font) { m_widget.SetWatermark("LUMA ANIMATION", font); }
     void SetContentBrowserIcons(TextureHandle sortUp, TextureHandle sortDown,
                                 TextureHandle searchGlass, TextureHandle folder,
                                 TextureHandle reload, TextureHandle importTex,

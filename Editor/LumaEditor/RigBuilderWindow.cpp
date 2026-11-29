@@ -613,6 +613,17 @@ void RigBuilderWindow::DrawViewportPanel(Slate::Context& ui, const Rect& body) {
         ui.Panel(body, t.surface0);
     }
 
+    // Brand mark, faint, bottom-right over the viewport, matching the Material,
+    // Animation Blueprint, Canvas and other editor windows.
+    if (watermarkFont) {
+        const std::string_view mark = "LUMA RIG";
+        const Slate::Vec2 sz = watermarkFont->Measure(mark);
+        ui.drawList().PushClip(body);
+        ui.drawList().AddText(*watermarkFont, {body.Right() - sz.x - 28.0f, body.Bottom() - sz.y - 18.0f},
+                              mark, Slate::Color::RGBA(255, 255, 255, 30));
+        ui.drawList().PopClip();
+    }
+
     // Overlay toolbar (shared with the level viewport).
     if (Pill::DropPill(ui, camId, camR, 0, Icon::Camera, camLabel, ui.IsMenuOpen(camId))) {
         Slate::MenuBuilder b;

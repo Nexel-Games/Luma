@@ -281,6 +281,17 @@ void CanvasEditor::DrawDesignSurface(Slate::Context& ui, const Slate::Rect& area
     ui.Panel(area, ui.theme().surface0);
     if (area.w < 190 || area.h < 140) return;
     m_stageVisible = true;
+    // Brand mark, faint, bottom-right (behind the stage), matching the other
+    // editor windows.
+    if (m_services.watermarkFont) {
+        const std::string_view mark = "LUMA CANVAS";
+        const Slate::Vec2 sz = m_services.watermarkFont->Measure(mark);
+        ui.drawList().PushClip(area);
+        ui.drawList().AddText(*m_services.watermarkFont,
+                              {area.Right() - sz.x - 28.0f, area.Bottom() - sz.y - 18.0f}, mark,
+                              Slate::Color::RGBA(255, 255, 255, 26));
+        ui.drawList().PopClip();
+    }
     const auto& theme = ui.theme();
     const auto& asset = m_document.Asset();
     const auto id = Slate::Context::ID("canvas.surface");

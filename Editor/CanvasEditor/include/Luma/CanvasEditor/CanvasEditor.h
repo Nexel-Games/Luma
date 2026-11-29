@@ -25,6 +25,9 @@ struct CanvasEditorServices {
     std::function<const UI::FontProvider*()> fonts;
     std::function<std::vector<Resource>(bool font)> resources;
     UI::CanvasRenderer::TextureResolver thumbnail;
+    // The shared "LUMA ___" brand face, drawn faint bottom-right of the design
+    // surface ("LUMA CANVAS") to match the other editor windows; null = none.
+    const Slate::Font* watermarkFont = nullptr;
 };
 
 class CanvasEditor {

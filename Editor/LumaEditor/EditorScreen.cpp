@@ -546,10 +546,6 @@ void EditorScreen::LoadMaterialEditorAssets() {
     // Icons: amber -> deep orange gradient (the editor's icon theme).
     m_materialEditorIcons.Load(*m_renderer, editorRoot, Slate::Color{255, 196, 64, 255},
                                Slate::Color{232, 88, 12, 255});  // (RGB is a Windows macro here)
-    auto watermark = std::make_unique<Slate::Font>();
-    if (watermark->LoadFromFile(*m_renderer, (editorRoot / "Fonts/RubikIso/RubikIso-Regular.ttf").string(), 64.0f)) {
-        m_materialWatermarkFont = std::move(watermark);
-    }
     // Small sizes of the UI font so zoomed-out graph nodes stay legible.
     if (!m_uiFontPath.empty()) {
         for (f32 px : {6.0f, 7.5f, 9.0f, 10.5f, 12.0f, 14.0f}) {
@@ -591,7 +587,7 @@ MaterialEditors::MaterialEditorServices EditorScreen::MakeMaterialEditorServices
     s.pendingCompiles = [this] { return m_bridge.PendingCompiles(); };
     s.thumbnail = [this](const std::string& path) { return AssetThumbnail(path); };
     s.icons = &m_materialEditorIcons;
-    s.watermarkFont = m_materialWatermarkFont.get();
+    s.watermarkFont = BrandFont();  // the one shared "LUMA ___" brand face
     for (const auto& f : m_materialGraphFonts) s.graphFonts.push_back(f.get());
     return s;
 }
@@ -629,6 +625,7 @@ bool EditorScreen::OpenCanvasEditor(const std::filesystem::path& file) {
     if (m_windows.Has(id)) { m_windows.Focus(id); return true; }
     std::string error;
     CanvasEditor::CanvasEditorServices services;
+    services.watermarkFont = BrandFont();  // the shared "LUMA ___" brand face
     services.cameras = [this] {
         std::vector<CanvasEditor::CanvasEditorServices::Camera> cameras;
         const auto& registry = ActiveScene().Registry();
@@ -860,6 +857,7 @@ bool EditorScreen::OpenAnimationBlueprintEditor(const std::string& assetPath) {
     raw->SetToolbarIcons(m_materialEditorIcons.Get(MaterialEditors::EditorIcon::Save),
                          m_materialEditorIcons.Get(MaterialEditors::EditorIcon::Browse),
                          m_materialEditorIcons.Get(MaterialEditors::EditorIcon::Compile));
+    raw->SetWatermarkFont(BrandFont());  // the shared "LUMA ___" brand face
     m_animationBlueprintEditors.push_back(std::move(editor));
     Editor::AssetWindowDesc desc;
     desc.id = id;
@@ -1561,13 +1559,16 @@ void EditorScreen::OpenPluginsWindow() {
 
 const Slate::Font* EditorScreen::BrandFont() {
     if (!m_pluginsBrandFont && m_renderer) {
-        // The branding face the Material Editor uses ("LUMA MATERIAL"), a little smaller.
+        // The single "LUMA ___" brand face, shared by every window (Material,
+        // Plugins, Code, Animation Blueprint, Rig Builder, Canvas) so the mark
+        // reads at one size and style everywhere. RubikIso, 64px (the Material
+        // Editor's original size).
         std::filesystem::path editorRoot =
             std::filesystem::path(m_uiFontPath).parent_path().parent_path().parent_path();
         std::error_code ec;
         if (!std::filesystem::exists(editorRoot / "Fonts/RubikIso", ec)) editorRoot = "Content/Editor";
         auto font = std::make_unique<Slate::Font>();
-        if (font->LoadFromFile(*m_renderer, (editorRoot / "Fonts/RubikIso/RubikIso-Regular.ttf").string(), 52.0f)) {
+        if (font->LoadFromFile(*m_renderer, (editorRoot / "Fonts/RubikIso/RubikIso-Regular.ttf").string(), 64.0f)) {
             m_pluginsBrandFont = std::move(font);
         }
     }
@@ -1974,6 +1975,7 @@ void EditorScreen::OpenRigBuilder() {
         return out;
     };
     m_rigBuilder.assetThumbnail = [this](const std::string& path) { return AssetThumbnail(path); };
+    m_rigBuilder.watermarkFont = BrandFont();  // the shared "LUMA ___" brand face
     m_rigBuilder.evalClip = [this, resolveCharacter](const std::string& clipPath, f64 time,
                                                      bool looping, std::vector<Math::Mat4>& outPose,
                                                      f64& outDuration) -> bool {

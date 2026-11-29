@@ -515,7 +515,6 @@ private:
     std::string m_canvasCreationName = "NewCanvas";
     std::vector<std::unique_ptr<MaterialEditors::MaterialInstanceEditor>> m_instanceEditors;
     MaterialEditors::EditorIconSet m_materialEditorIcons;
-    std::unique_ptr<Slate::Font> m_materialWatermarkFont;
     std::vector<std::unique_ptr<Slate::Font>> m_materialGraphFonts;
     std::string m_uiFontPath;  // the UI font file (Content/Editor/Fonts/...), for the editors' extra sizes
     bool m_materialEditorAssetsLoaded = false;
