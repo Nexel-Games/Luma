@@ -781,6 +781,8 @@ void VulkanDeferredRenderer::Cleanup() {
     DestroyFXAAPass();
     DestroyEnvironmentTexture();
     for (auto& ubo : m_lightingUBOs) DestroyBuffer(m_device, ubo);
+    for (auto& buf : m_lightBuffers)
+        if (buf.buffer) DestroyBuffer(m_device, buf);
     DestroyShadowResources();
 
     if (m_lightingPipeline)
@@ -2199,11 +2201,17 @@ bool VulkanDeferredRenderer::CreateUBOs() {
                            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, true);
         if (!ubo.mapped) return false;
     }
+    for (auto& buf : m_lightBuffers) {
+        buf = CreateBuffer(m_physicalDevice, m_device, sizeof(GpuLight) * kMaxSceneLightsCap,
+                           VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                           VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, true);
+        if (!buf.mapped) return false;
+    }
     return true;
 }
 
 bool VulkanDeferredRenderer::CreateLayouts() {
-    VkDescriptorSetLayoutBinding lb[12]{};
+    VkDescriptorSetLayoutBinding lb[13]{};
     for (u32 i = 0; i < 4; ++i) { lb[i].binding = i; lb[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; lb[i].descriptorCount = 1; lb[i].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT; }
     lb[4].binding = 4; lb[4].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER; lb[4].descriptorCount = 1; lb[4].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
     lb[5].binding = 5; lb[5].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; lb[5].descriptorCount = 1; lb[5].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
@@ -2217,8 +2225,10 @@ bool VulkanDeferredRenderer::CreateLayouts() {
     lb[10].binding = 10; lb[10].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; lb[10].descriptorCount = 1; lb[10].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
     // 11 = screen-space AO (R8); 1.0 when SSAO is off, so lighting is unchanged.
     lb[11].binding = 11; lb[11].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; lb[11].descriptorCount = 1; lb[11].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    // binding 12: the scene-light storage buffer (deferred lighting reads all lights).
+    lb[12].binding = 12; lb[12].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER; lb[12].descriptorCount = 1; lb[12].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
     VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    li.bindingCount = 12; li.pBindings = lb;
+    li.bindingCount = 13; li.pBindings = lb;
     if (vkCreateDescriptorSetLayout(m_device, &li, nullptr, &m_lightingSetLayout) != VK_SUCCESS) return false;
 
     VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
@@ -2229,7 +2239,7 @@ bool VulkanDeferredRenderer::CreateLayouts() {
 bool VulkanDeferredRenderer::CreateDescriptorSets() {
     VkDescriptorPoolSize sizes[3] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 2},
                                      {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 10},  // +1 for SSAO (binding 11)
-                                     {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1}};
+                                     {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2}};  // skySH(8) + lights(12)
     for (auto& size : sizes) size.descriptorCount *= kFrameSlots;
     VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO}; pi.maxSets = kFrameSlots; pi.poolSizeCount = 3; pi.pPoolSizes = sizes;
     if (vkCreateDescriptorPool(m_device, &pi, nullptr, &m_lightingPool) != VK_SUCCESS) return false;
@@ -2279,6 +2289,14 @@ void VulkanDeferredRenderer::UpdateLightingSet(u32 slot) {
     ssaoWrite.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; ssaoWrite.descriptorCount = 1;
     ssaoWrite.pImageInfo = &ssaoInfo;
     vkUpdateDescriptorSets(m_device, 1, &ssaoWrite, 0, nullptr);
+    // Scene-light storage buffer (binding 12).
+    VkDescriptorBufferInfo lightsInfo{m_lightBuffers[slot].buffer, 0,
+                                      sizeof(GpuLight) * kMaxSceneLightsCap};
+    VkWriteDescriptorSet lightsWrite{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+    lightsWrite.dstSet = set; lightsWrite.dstBinding = 12;
+    lightsWrite.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER; lightsWrite.descriptorCount = 1;
+    lightsWrite.pBufferInfo = &lightsInfo;
+    vkUpdateDescriptorSets(m_device, 1, &lightsWrite, 0, nullptr);
 }
 
 bool VulkanDeferredRenderer::CreatePipelines(const std::string& shaderDir) {
@@ -2667,8 +2685,8 @@ void VulkanDeferredRenderer::RenderScene(const Renderer2::DeferredSceneView& sce
     SetVec3(lighting.skyHorizon, params.skyHorizon, params.iblIntensity);
     SetVec3(lighting.groundColor, params.groundColor);
     FillAtmosphereParams(lighting.atmo, source.sky);
-    lighting.params[0] = static_cast<f32>(
-        std::min(source.lightCount, kMaxLights));
+    const u32 activeLightCount = std::min(source.lightCount, kMaxSceneLightsCap);
+    lighting.params[0] = static_cast<f32>(activeLightCount);
 
     // Cascaded sun shadows: fit stable cascades to the camera frustum (capped
     // at the shadow distance). The depth passes are recorded below.
@@ -2732,15 +2750,25 @@ void VulkanDeferredRenderer::RenderScene(const Renderer2::DeferredSceneView& sce
                             (m_ssaoRenderPass != VK_NULL_HANDLE) && !BypassesPostProcess(source.viewMode);
     lighting.skyLight[3] = ssaoActive ? 1.0f : 0.0f;
     m_viewMode = source.viewMode;
-    for (u32 i = 0; i < std::min(source.lightCount, kMaxLights); ++i) {
+    // Fill the deferred light SSBO (all active lights) and mirror the first
+    // kMaxLights into the UBO array the forward/translucent pass still reads.
+    GpuLight* gpuLights = static_cast<GpuLight*>(m_lightBuffers[m_frameSlot].mapped);
+    for (u32 i = 0; i < activeLightCount; ++i) {
         const SceneLight& src = source.lights[i];
-        GpuLight& dst = lighting.lights[i];
+        GpuLight dst{};
         SetVec3(dst.posType, src.position, static_cast<f32>(src.type));
         SetVec3(dst.dirRange, Math::Normalize(src.direction), src.range);
         SetVec3(dst.color, src.color, src.intensity);
         dst.spot[0] = src.cosInner;
         dst.spot[1] = src.cosOuter;
         dst.spot[2] = std::max(src.falloffExponent, 0.0f);
+        dst.spot[3] = std::max(src.sourceRadius, 0.0f);
+        dst.area[0] = std::max(src.sourceLength, 0.0f);
+        dst.area[1] = std::max(src.rectWidth, 0.0f);
+        dst.area[2] = std::max(src.rectHeight, 0.0f);
+        dst.area[3] = 0.0f;
+        gpuLights[i] = dst;
+        if (i < kMaxLights) lighting.lights[i] = dst;
     }
     std::memcpy(m_lightingUBOs[m_frameSlot].mapped, &lighting, sizeof(lighting));
     {

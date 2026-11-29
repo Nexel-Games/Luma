@@ -24,10 +24,11 @@ const int MAX_CASCADES = 4;
 const float PI = 3.14159265359;
 
 struct Light {
-    vec4 posType;   // xyz = position, w = type (0 dir, 1 point, 2 spot)
+    vec4 posType;   // xyz = position, w = type (0 dir,1 point,2 spot,3 tube,4 rect)
     vec4 dirRange;  // xyz = direction, w = range
     vec4 color;     // rgb = color, w = intensity
-    vec4 spot;      // x = cosInner, y = cosOuter
+    vec4 spot;      // x = cosInner, y = cosOuter, z = falloffExp, w = sourceRadius
+    vec4 area;      // x = sourceLength, y = rectWidth, z = rectHeight, w = flags
 };
 
 layout(set = LUMA_LIGHTING_SET, binding = LUMA_LIGHTING_BINDING) uniform LightingUBO {
@@ -52,6 +53,22 @@ layout(set = LUMA_LIGHTING_SET, binding = LUMA_LIGHTING_BINDING) uniform Lightin
     AtmosphereParams atmo;
     Light lights[MAX_LIGHTS];
 } lighting;
+
+// Light source. The deferred pass defines LUMA_USE_LIGHT_SSBO and reads every
+// scene light from a storage buffer (clustered culling in Task 6 narrows the
+// loop); the forward/translucent pass leaves it undefined and uses the UBO
+// array above (capped at MAX_LIGHTS).
+#ifdef LUMA_USE_LIGHT_SSBO
+#ifndef LUMA_LIGHT_BUFFER_BINDING
+#define LUMA_LIGHT_BUFFER_BINDING (LUMA_LIGHTING_BINDING + 8)
+#endif
+layout(std430, set = LUMA_LIGHTING_SET, binding = LUMA_LIGHT_BUFFER_BINDING) readonly buffer LightBuffer {
+    Light lights[];
+} lightBuffer;
+#define LUMA_LIGHT(i) lightBuffer.lights[i]
+#else
+#define LUMA_LIGHT(i) lighting.lights[i]
+#endif
 
 layout(set = LUMA_LIGHTING_SET, binding = LUMA_LIGHTING_BINDING + 1) uniform sampler2DArray shadowMap;
 layout(set = LUMA_LIGHTING_SET, binding = LUMA_LIGHTING_BINDING + 2) uniform sampler2D environmentMap;
@@ -335,8 +352,13 @@ vec3 LumaSurfaceLighting(vec3 worldPos, vec3 N, vec3 V, vec3 albedo, float metal
     // ---- Punctual lights ----
     vec3 punctualContrib = vec3(0.0);
     int lightCount = int(lighting.params.x);
-    for (int i = 0; i < lightCount && i < MAX_LIGHTS; ++i) {
-        Light light = lighting.lights[i];
+#ifdef LUMA_USE_LIGHT_SSBO
+    int lightIterMax = lightCount;                 // SSBO: all scene lights
+#else
+    int lightIterMax = min(lightCount, MAX_LIGHTS);  // forward UBO array cap
+#endif
+    for (int i = 0; i < lightIterMax; ++i) {
+        Light light = LUMA_LIGHT(i);
         vec3 lDir;
         float attenuation = 1.0;
 

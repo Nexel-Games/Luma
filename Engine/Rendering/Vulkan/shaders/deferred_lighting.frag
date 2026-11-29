@@ -22,6 +22,9 @@
 
 #define LUMA_LIGHTING_SET 0
 #define LUMA_LIGHTING_BINDING 4
+// Deferred lighting reads all scene lights from the storage buffer at binding 12.
+#define LUMA_USE_LIGHT_SSBO
+#define LUMA_LIGHT_BUFFER_BINDING 12
 #include "lighting_common.glsl"
 
 layout(set = 0, binding = 0) uniform sampler2D gAlbedo;

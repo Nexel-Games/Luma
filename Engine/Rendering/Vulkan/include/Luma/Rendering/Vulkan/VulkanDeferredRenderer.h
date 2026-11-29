@@ -166,12 +166,17 @@ public:
 
 private:
     struct GpuLight {
-        f32 posType[4];   // xyz position, w type (0 dir, 1 point, 2 spot)
+        f32 posType[4];   // xyz position, w type (0 dir,1 point,2 spot,3 tube,4 rect)
         f32 dirRange[4];  // xyz direction, w range
         f32 color[4];     // rgb color, w intensity
-        f32 spot[4];      // x cosInner, y cosOuter, z falloff exponent
+        f32 spot[4];      // x cosInner, y cosOuter, z falloff exponent, w sourceRadius
+        f32 area[4];      // x sourceLength, y rectWidth, z rectHeight, w flags
     };
-    static constexpr u32 kMaxLights = 16;
+    static_assert(sizeof(GpuLight) == 80, "GpuLight must match std430 Light (5*vec4)");
+    static constexpr u32 kMaxLights = 16;  // forward/translucent pass UBO array cap
+    // Deferred light SSBO capacity (>= the Epic tier's maxLights); the per-frame
+    // light count is clamped to the active RenderQuality.maxSceneLights.
+    static constexpr u32 kMaxSceneLightsCap = 8192;
     static constexpr u32 kCascadesUBO = 4;
     Renderer2::RenderQuality m_quality;
     std::vector<Renderer2::Aabb> m_worldBounds;
@@ -329,6 +334,9 @@ private:
 
     // Uniform buffers
     std::array<GpuBuffer, kFrameSlots> m_lightingUBOs{};
+    // Deferred lighting: all scene lights in a storage buffer (clustered culling
+    // consumes this in Task 6). Forward pass still uses LightingUBO.lights[16].
+    std::array<GpuBuffer, kFrameSlots> m_lightBuffers{};
 
     // Command resources
     VkCommandPool m_commandPool = VK_NULL_HANDLE;
