@@ -141,6 +141,7 @@ add_executable(LumaTests
     Rendering/PostProcessGraphTests.cpp
     Rendering/TemporalJitterTests.cpp
     Rendering/VelocityTests.cpp
+    Rendering/TaaResolveTests.cpp
     Rendering/MeshGeometryTests.cpp
     Rendering/MeshSimplifyTests.cpp
     Rendering/PerformanceSettingsTests.cpp

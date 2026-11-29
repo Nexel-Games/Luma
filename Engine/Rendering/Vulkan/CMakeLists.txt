@@ -25,6 +25,7 @@ add_library(LumaRenderVulkan ${LUMA_LIBRARY_TYPE}
     src/Vulkan/PostProcess/PostProcessGraph.cpp
     src/Vulkan/PostProcess/TemporalJitter.cpp
     src/Vulkan/PostProcess/Velocity.cpp
+    src/Vulkan/PostProcess/TaaResolve.cpp
     src/VulkanDeferredRenderer.cpp)
 
 add_library(Luma::RenderVulkan ALIAS LumaRenderVulkan)
