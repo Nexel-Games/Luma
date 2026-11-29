@@ -109,4 +109,20 @@ TEST_CASE("Root motion: travel can be stripped from the pose and sampled as a de
         // An out-of-range / untracked joint yields no motion.
         CHECK(SampleRootMotionDelta(skeleton, anim, 9, 0.0, 1.0, false).x == Approx(0.0f));
     }
+
+    SECTION("SampleRootMotionModelDelta captures travel carried through the chain") {
+        // The child (joint 1) has no translation track of its own, yet its
+        // model position inherits the root's travel. The own-track delta misses
+        // this; the model delta must not (this is the Drive sampling path).
+        CHECK(SampleRootMotionDelta(skeleton, anim, 1, 0.0, 0.5, false).x == Approx(0.0f));
+        const Math::Vec3 half = SampleRootMotionModelDelta(skeleton, anim, 1, 0.0, 0.5, false);
+        CHECK(half.x == Approx(1.0f));
+        CHECK(half.y == Approx(0.0f));  // vertical travel is dropped
+        CHECK(half.z == Approx(0.0f));
+        CHECK(SampleRootMotionModelDelta(skeleton, anim, 1, 0.0, 1.0, false).x == Approx(2.0f));
+        // Looping wrap (0.75 -> 0.25) crosses the loop point: ~half a clip.
+        CHECK(SampleRootMotionModelDelta(skeleton, anim, 1, 0.75, 0.25, true).x == Approx(1.0f));
+        // An out-of-range joint yields no motion.
+        CHECK(SampleRootMotionModelDelta(skeleton, anim, 9, 0.0, 1.0, false).x == Approx(0.0f));
+    }
 }

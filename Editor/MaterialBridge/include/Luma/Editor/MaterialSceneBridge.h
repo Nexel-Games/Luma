@@ -79,6 +79,17 @@ public:
     void BuildInstances(const Scene& scene, Entity selected,
                         std::vector<SceneInstance>& out) const;
 
+    // Applies the root motion accumulated by the last BuildInstances to the
+    // actors: for each AnimationPlayer in "Drive" mode, moves its Transform by
+    // the clip's per-frame travel (rotated into the actor's facing). Call once
+    // per frame during Play, after BuildInstances, with the live scene.
+    void ApplyRootMotion(Scene& scene);
+
+    // Forgets each actor's last sampled clip time (call when Play starts or
+    // stops) so a replay measures travel from the clip's start, not from a
+    // stale time left over from the previous run.
+    void ResetRootMotion();
+
     // A texture file changed on disk: re-upload it and refresh the materials
     // that sample it on the next Sync.
     void OnTextureFileChanged(std::string_view virtualPath);
@@ -217,6 +228,11 @@ private:
     std::unordered_map<std::string, MeshEntry> m_meshes;  // by virtual path
     std::unordered_map<std::string, AnimationEntry> m_animations;
     std::vector<std::string> m_staleAnimations;
+    // Root motion (Drive): per-frame horizontal travel in clip space, built by
+    // BuildInstances and consumed by ApplyRootMotion. m_rootMotionTime tracks
+    // each actor's last sampled clip time (keyed by entity integral).
+    mutable std::vector<std::pair<Entity, Math::Vec3>> m_rootMotionDeltas;
+    mutable std::unordered_map<u32, f64> m_rootMotionTime;
     struct LodBuild;
     std::vector<std::shared_ptr<LodBuild>> m_lodBuilds;
     Jobs::JobSystem* m_lodJobs = nullptr;

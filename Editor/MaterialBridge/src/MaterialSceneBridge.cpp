@@ -711,6 +711,7 @@ void MaterialSceneBridge::SyncAnimation(const std::string& path,
 void MaterialSceneBridge::BuildInstances(const Scene& scene, Entity selected,
                                          std::vector<SceneInstance>& out) const {
     out.clear();
+    m_rootMotionDeltas.clear();  // rebuilt below for Drive-mode actors
     auto view = scene.Registry().view<const TransformComponent, const MeshRendererComponent>();
     for (Entity e : view) {
         if (scene.Registry().all_of<EditorHiddenComponent>(e)) continue;
@@ -832,6 +833,18 @@ void MaterialSceneBridge::BuildInstances(const Scene& scene, Entity selected,
                                 break;
                             }
                     }
+                    // Drive: record this frame's hips travel so ApplyRootMotion
+                    // can move the actor by it (the pin keeps the hips planted on
+                    // the moving actor).
+                    if (player->rootMotion == RootMotionMode::Drive && animation != nullptr) {
+                        const u32 id = static_cast<u32>(entt::to_integral(e));
+                        const auto prev = m_rootMotionTime.find(id);
+                        const f64 last = prev != m_rootMotionTime.end() ? prev->second : poseTime;
+                        const Math::Vec3 delta = SampleRootMotionModelDelta(
+                            *meshEntry->skeleton, *animation, pelvisJoint, last, poseTime, looping);
+                        m_rootMotionDeltas.emplace_back(e, delta);
+                        m_rootMotionTime[id] = poseTime;
+                    }
                     PinRootMotionInPlace(*meshEntry->skeleton, localPose, pelvisJoint);
                 }
                 if (poseReady) {
@@ -886,6 +899,29 @@ void MaterialSceneBridge::BuildInstances(const Scene& scene, Entity selected,
             out.push_back(inst);
         }
     }
+}
+
+void MaterialSceneBridge::ApplyRootMotion(Scene& scene) {
+    // Each delta is the hips' horizontal travel this frame in the clip's own
+    // space; rotate it into the actor's facing (yaw) and add it to the actor's
+    // position. The pin (PinRootMotionInPlace) keeps the hips planted on the
+    // actor, so the character appears to walk forward rather than slide.
+    for (const auto& [e, delta] : m_rootMotionDeltas) {
+        if (!scene.IsValid(e)) continue;
+        auto* transform = scene.Registry().try_get<TransformComponent>(e);
+        if (transform == nullptr) continue;
+        const f32 yaw = Math::Radians(transform->rotationEuler.y);
+        const f32 c = std::cos(yaw), s = std::sin(yaw);
+        // world = RotateY(yaw) * delta  (matches Math::RotateY, column-major).
+        transform->position.x += delta.x * c + delta.z * s;
+        transform->position.z += -delta.x * s + delta.z * c;
+    }
+    m_rootMotionDeltas.clear();
+}
+
+void MaterialSceneBridge::ResetRootMotion() {
+    m_rootMotionDeltas.clear();
+    m_rootMotionTime.clear();
 }
 
 void MaterialSceneBridge::SetPlacementPreview(std::string meshPath, const Math::Mat4& model) {

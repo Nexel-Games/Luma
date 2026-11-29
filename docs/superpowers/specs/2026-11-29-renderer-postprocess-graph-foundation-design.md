@@ -153,17 +153,38 @@ time and confirming the CMake targets are referenced by nothing live:
 dead modules gone; `git` shows only deletions + CMake edits; the running editor renders
 the same frame as before.
 
+### 5.1a — Per-view temporal state (shared-renderer constraint)
+One `VulkanDeferredRenderer` instance renders **several views per frame** against a
+single set of G-buffer/lighting/bloom resources: the main viewport, plus
+`SetSnapshotTarget`-keyed camera/canvas previews, plus two `MaterialPreview`
+instances that share the renderer. TAA's jitter, color history, motion vectors, and
+previous view-proj are **per-view and persistent**; a single shared history buffer
+would let these same-frame renders clobber each other → ghosting/flicker.
+
+**Decision:** TAA, the motion-vector attachment, and history buffers run for the
+**main viewport only**. Snapshot/preview/thumbnail and MaterialPreview renders use
+the **non-temporal path** (no jitter, FXAA or no AA) — they are static or
+small/transient and gain nothing from TAA. Temporal state (history ping-pong +
+prev view-proj) is keyed by render target/resolution so it survives frame-to-frame
+for the main view and is simply absent for the others. This keeps new persistent-
+resource machinery minimal: the graph owns one main-view temporal set, not one per
+preview.
+
 ### Part 1 — Post-process graph + foundation nodes
 1. **Post-process graph (native).** A lightweight structure inside the Vulkan backend:
    a registry of named HDR resources (views/formats/sizes) and ordered passes, each
    declaring input views + output target; the framework inserts the correct image
    barriers/layout transitions and binds inputs. It reproduces the existing
    GBuffer→lighting→bloom→FXAA→UI result first (baseline parity), then hosts new nodes.
-   Keeps the current MSAA/HDR formats and the UI-pass handoff (`PointFXAAAt` becomes
+   Keeps the current HDR formats (the renderer is **single-sample — no MSAA**, so there
+   is no TAA-vs-MSAA conflict) and the UI-pass handoff (`PointFXAAAt` becomes
    "final node registers its output with the UI pass").
-2. **TAA node.**
-   - **Jitter:** apply a per-frame sub-pixel offset (Halton(2,3)) to the projection
-     matrix at the camera/projection build site; expose current+previous view-proj.
+2. **TAA node.** *(Main-viewport path only — see §5.1a.)*
+   - **Jitter (renderer-internal):** the Vulkan backend applies a per-frame sub-pixel
+     offset (Halton(2,3)) to the *received* projection matrix itself, tracks the previous
+     view-proj per view internally, and un-jitters when computing velocity. Jitter does
+     **not** leak to the editor/interface; `DeferredSceneView.prevViewProj` (today
+     hard-set to the current matrix) becomes a real backend-maintained previous matrix.
    - **Motion vectors:** add an RG16F velocity attachment to the G-buffer pass;
      material G-buffer pipelines write `clip_prev − clip_curr` screen-space motion
      (static geometry from camera motion; dynamic/skinned geometry from previous-frame
@@ -182,16 +203,22 @@ the same frame as before.
    acceptable) producing an AO texture that modulates ambient/indirect in the lighting
    composite; wire `ssaoEnabled` + radius/intensity controls; `QualityTier`-scaled
    sample counts.
-5. **Editor/serialization.** Extend `PostProcessComponent` + its Inspector with the
-   new controls (TAA on/off + strength, SSAO params, grading already has fields);
+5. **Editor/serialization + param plumbing.** The grading/SSAO fields exist on
+   `PostProcessComponent` (`Scene/Components.h`) but are **not yet carried into the
+   renderer's `PostProcessParams`** (`RHI/Renderer.h`) — plumbing them through is
+   expected work, not a gap. Extend `PostProcessComponent` + its Inspector with the
+   new controls (TAA on/off + strength, SSAO params; grading fields already exist);
    reflected and scene-serialized; defaults preserve current look.
 
 ### Verification (evidence required per AGENTS.md)
 - Build + validation-clean after Part 0 and after each node.
 - Focused tests where unit-testable (jitter sequence, motion-vector math, grading
-  math); viewport evidence (screenshots) for TAA stability (no shimmer on the
-  checkerboard/edges in the user's scene), SSAO grounding, and grading response.
-- Baseline-parity check: graph reproduces the pre-refactor frame before new nodes.
+  math); baseline-parity check: graph reproduces the pre-refactor frame before new nodes.
+- **Visual sign-off:** TAA anti-ghosting, SSAO grounding, and grading response are not
+  unit-testable and need iterative visual judgement. Each is implemented to a defensible
+  default, then handed to the **user for viewport sign-off/tuning**. Claude attempts an
+  editor-run screenshot capture to self-check, but the user's eyeball is the completion
+  bar for these three.
 - Report what was actually run/passed; no success claim without evidence.
 
 ## 6. Left to the builder
@@ -206,6 +233,15 @@ the same frame as before.
 - Whether Part 0 lands as one commit or a few (per-module) — builder's call, kept
   independently revertible.
 
-## 7. Open questions for the user
-*(none blocking — resolved in conversation: approach delegated to Claude → B1 + Part 0;
-SSAO folded in; hardware/ray-tracing deferred to the Luminite doc.)*
+## 7. Resolved decisions (calls made — check these while reading)
+*No blocking questions remain. Resolved in conversation or by the builder-check review:*
+- **Approach:** delegated to Claude → **B1 + Part 0** dead-architecture removal.
+- **SSAO:** folded into the foundation.
+- **Hardware / ray tracing:** deferred to the Luminite (Project 2) design doc.
+- **Per-view TAA (§5.1a):** TAA/motion-vectors/history run **main-viewport only**;
+  previews/snapshots/thumbnails use the non-temporal path. *(Claude's call.)*
+- **Jitter ownership (§5, node 2):** **renderer-internal**, not editor-side; no
+  interface churn. *(Claude's call — fixes a contradiction in the first draft.)*
+- **Visual sign-off:** the three perceptual effects are built to defensible defaults
+  then tuned/approved by the user in the viewport. *(Claude's call.)*
+- **No MSAA:** renderer is single-sample; no TAA-vs-MSAA conflict.

@@ -18,11 +18,20 @@ bool EvaluateSkeletalLocalPose(const LumaSkeletonData& skeleton,
 // the caller finds it (e.g. the "pelvis" rig slot, else the skeleton root).
 
 // Horizontal travel of `rootJoint` between two clip times, in the clip's space
-// (x, z); y is ignored. Honours looping. Zero on a bad joint/clip. This is the
-// delta to move the actor by (Drive root motion).
+// (x, z); y is ignored. Honours looping. Zero on a bad joint/clip. Reads the
+// joint's own translation track.
 Math::Vec3 SampleRootMotionDelta(const LumaSkeletonData& skeleton,
                                  const LumaAnimationClipData& animation, int rootJoint,
                                  f64 fromTime, f64 toTime, bool looping);
+
+// Horizontal travel of `motionJoint`'s model-space position between two clip
+// times (x, z; y ignored), honouring looping. Unlike SampleRootMotionDelta this
+// evaluates the whole pose, so it captures travel the clip carries through the
+// bone chain, not just the joint's own track. This is the per-frame delta to
+// move the actor by (Drive root motion). Zero on a bad joint/clip.
+Math::Vec3 SampleRootMotionModelDelta(const LumaSkeletonData& skeleton,
+                                      const LumaAnimationClipData& animation, int motionJoint,
+                                      f64 fromTime, f64 toTime, bool looping);
 
 // Pins `motionJoint`'s (the hips') model-space horizontal position back to its
 // bind position by countering the accumulated travel at the chain's root bone.

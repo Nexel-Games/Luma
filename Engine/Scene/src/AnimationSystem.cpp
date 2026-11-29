@@ -271,6 +271,27 @@ Math::Vec3 ModelPosition(const LumaSkeletonData& skeleton, std::span<const Math:
 }
 }  // namespace
 
+Math::Vec3 SampleRootMotionModelDelta(const LumaSkeletonData& skeleton,
+                                      const LumaAnimationClipData& animation, int motionJoint,
+                                      f64 fromTime, f64 toTime, bool looping) {
+    if (motionJoint < 0 || motionJoint >= static_cast<int>(skeleton.joints.size())) return {};
+    auto modelAt = [&](f64 t) -> Math::Vec3 {
+        std::vector<Math::Mat4> pose;
+        if (!EvaluateSkeletalLocalPose(skeleton, &animation, t, false, pose, nullptr)) return {};
+        return ModelPosition(skeleton, pose, motionJoint);
+    };
+    const f64 duration = animation.durationSeconds;
+    Math::Vec3 delta;
+    if (looping && duration > 0.0 && toTime < fromTime) {
+        // Wrapped past the loop point: travel to the end, then from the start.
+        delta = (modelAt(duration) - modelAt(fromTime)) + (modelAt(toTime) - modelAt(0.0));
+    } else {
+        delta = modelAt(toTime) - modelAt(fromTime);
+    }
+    delta.y = 0.0f;  // horizontal travel only
+    return delta;
+}
+
 void PinRootMotionInPlace(const LumaSkeletonData& skeleton, std::span<Math::Mat4> localTransforms,
                           int motionJoint) {
     if (motionJoint < 0 || motionJoint >= static_cast<int>(localTransforms.size()) ||

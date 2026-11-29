@@ -488,6 +488,7 @@ void ViewportPanel::Draw(Slate::Context& ui, const Slate::Rect& body, PanelConte
         ui.Panel(body, t.surface0);
         ui.LabelIn(body, "3D Viewport", t.textDim, Align::Center);
     }
+    if (ctx.drawViewportCanvas) ctx.drawViewportCanvas(ui, body);
 
     const Slate::Rect leftBar = DrawToolbar(ui, body, ctx);
     const Slate::Rect rightBar = DrawTransformToolbar(ui, body, leftBar, ctx);

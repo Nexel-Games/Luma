@@ -20,6 +20,7 @@
 #include "Luma/Editor/AssetWindows.h"
 #include "Luma/CanvasEditor/CanvasEditor.h"
 #include "Luma/UI/RuntimeFontProvider.h"
+#include "Luma/UI/LayoutEngine.h"
 #include "Luma/Editor/MaterialSceneBridge.h"
 #include "Luma/Editor/PanelRegistry.h"
 #include "Luma/Editor/SettingsPageRegistry.h"
@@ -284,6 +285,7 @@ private:
     bool OpenCanvasEditor(const std::filesystem::path& file);
     CanvasEditor::CanvasEditor* VisibleCanvasEditor();
     TextureHandle CanvasPreviewTexture(std::string_view path);
+    void DrawWorldSpaceCanvases(Slate::Context& ui, const Slate::Rect& viewport);
     bool BuildSceneCameraPreviewView(Entity camera, Renderer2::DeferredSceneView& out,
                                      u32 width, u32 height, std::string* name);
     bool CreateCanvasAsset(const std::filesystem::path& folder, Entity assignTo = kNullEntity,
@@ -509,6 +511,14 @@ private:
     std::vector<std::unique_ptr<CanvasEditor::CanvasEditor>> m_canvasEditors;
     std::unique_ptr<UI::RuntimeFontProvider> m_canvasFonts;
     std::unordered_map<std::string, TextureHandle> m_canvasTextures;
+    struct ViewportCanvas {
+        std::filesystem::file_time_type modified{};
+        std::shared_ptr<UI::CanvasAsset> asset;
+        std::unique_ptr<UI::CanvasInstance> instance;
+        UI::LayoutEngine layout;
+        UI::CanvasRenderer renderer;
+    };
+    std::unordered_map<std::string, ViewportCanvas> m_viewportCanvases;
     std::vector<SceneInstance> m_cameraPreviewInstances;
     bool m_showCanvasCreationDialog = false;
     Entity m_canvasCreationEntity = kNullEntity;

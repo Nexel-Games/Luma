@@ -2886,6 +2886,10 @@ SceneView EditorScreen::BuildSceneView() {
         m_bridge.Sync(ActiveScene(), *sceneRenderer, *m_materials, &m_assetRegistry);
     }
     m_bridge.BuildInstances(ActiveScene(), m_selected, m_instances);
+    // Drive root motion: during Play, advance each driven actor by the hips'
+    // per-frame travel that BuildInstances just measured (the hips are pinned
+    // in place on the actor, so the character walks forward instead of sliding).
+    if (m_runner.PlayScene()) m_bridge.ApplyRootMotion(ActiveScene());
     m_sceneInstanceCount = static_cast<u32>(m_instances.size());
     AppendCameraModels();
 
@@ -3177,6 +3181,7 @@ void EditorScreen::BeginPlay() {
     m_inspectorPanel.ClosePopups();
     m_outlinerPanel.ClearSelection();
     m_bridge.ClearPlacementPreview();
+    m_bridge.ResetRootMotion();
     LUMA_LOG_INFO("Scene", "Started Play in Editor");
 }
 
@@ -3185,6 +3190,7 @@ void EditorScreen::StopPlay() {
     m_inspectorPanel.ClosePopups();
     m_outlinerPanel.ClearSelection();
     m_bridge.ClearPlacementPreview();
+    m_bridge.ResetRootMotion();
     m_runner.End();
     m_selection = std::move(m_authoringSelection);
     std::erase_if(m_selection, [this](Entity e) { return !m_authoringScene.IsValid(e); });

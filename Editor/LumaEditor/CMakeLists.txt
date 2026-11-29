@@ -6,6 +6,7 @@ add_executable(LumaEditor
     SettingsWindow.cpp
     SplashScreen.cpp
     EditorScreen.cpp
+    EditorScreenCanvas.cpp
     RigBuilderWindow.cpp
     AnimationBlueprintEditor.cpp
     AnimationBlueprintPreview.cpp

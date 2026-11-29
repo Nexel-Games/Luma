@@ -68,6 +68,9 @@ struct PanelContext {
 
     // Gizmo (viewport hosts it; selection feeds it).
     GizmoPtr gizmo = nullptr;
+    // Scene-authored UI drawn over the rendered scene but beneath viewport
+    // chrome and gizmos.
+    std::function<void(Slate::Context&, const Slate::Rect&)> drawViewportCanvas;
 
     // EditorScreen hooks (lightweight callbacks so panels don't have to
     // know about the EditorScreen type).

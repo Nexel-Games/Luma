@@ -60,10 +60,17 @@ authored two timeline keys, and saved those fields to the asset. The focused Deb
 Ancient Ruines Development editor held the Canvas Editor DLL.
 
 Next action: continue with the gameplay API, input routing, and runtime playback integration in
-the roadmap.
+the roadmap. World-space display is now present in the editor viewport; runtime/game-view
+composition and world-space pointer hit testing remain separate follow-up work.
 
 Canvas Editor polish: type-specific spawn sizes, contextual Details with numeric controls under
 Advanced Properties, searchable texture and font pickers with previews, and a searchable Canvas
 actor slot. The Development build completed and focused tests passed (994 assertions in 76 cases).
 Verified in a temporary project that Image, Panel, and Text spawn at the expected sizes, and
 texture and font selections appear on the design surface and serialize when saved.
+
+World-space Canvas viewport bridge (2026-11-29): scene Canvas actors in World Space now resolve
+their `.lcanvas`, project it through the actor transform using Pixels Per Unit, render below
+viewport chrome/gizmos, and hot-reload saved assets. Debug `LumaEditor` and `LumaTests` built;
+`[slate][draw],[ui]` passed 854 assertions in 59 cases. An isolated Ancient Ruines smoke project
+visually confirmed the projected canvas in the main viewport while the real project remained open.

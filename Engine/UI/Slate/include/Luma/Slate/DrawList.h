@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <string_view>
 #include <vector>
 
@@ -66,6 +67,11 @@ public:
     void AddText(const Font& font, Vec2 pos, std::string_view text, Color color);
     // Composites another UI surface into this list, preserving its batches and clips.
     void AppendSurface(const UIDrawData& surface, Vec2 origin, f32 scale);
+    // Composites a surface through an arbitrary point transform while
+    // retaining the source texture batches.
+    void AppendSurfaceTransformed(const UIDrawData& surface,
+                                  const std::function<Vec2(Vec2)>& transform,
+                                  Rect clip);
 
     // Layering: commands are independent ranges, so a block of them can be
     // lifted above everything recorded later (modal dialogs draw on top of
