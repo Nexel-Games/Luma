@@ -30,6 +30,7 @@ layout(set = 0, binding = 2) uniform sampler2D gMaterial;
 layout(set = 0, binding = 3) uniform sampler2D gDepth;
 layout(set = 0, binding = 9) uniform sampler2D gEmissive;
 layout(set = 0, binding = 10) uniform sampler2D gCustom;  // RT4: shading-model data
+layout(set = 0, binding = 11) uniform sampler2D gSsao;   // screen-space AO (1 = unoccluded)
 
 const uint kShadingUnlit = 1u;
 
@@ -63,6 +64,9 @@ void main() {
     float metallic  = clamp(matData.r, 0.0, 1.0);
     float specular  = clamp(matData.g, 0.0, 1.0);
     float ao        = clamp(matData.b, 0.0, 1.0);
+    // Modulate ambient by screen-space AO when SSAO is enabled (skyLight.w flag),
+    // combined multiplicatively with the material AO (see Ssao::CombineAmbientOcclusion).
+    if (lighting.skyLight.w > 0.5) ao *= clamp(texture(gSsao, vUV).r, 0.0, 1.0);
 
     // ---- View modes (editor viewport) ----
     // Visualizations output linear values that the composite pass encodes to

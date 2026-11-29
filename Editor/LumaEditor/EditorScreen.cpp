@@ -3018,6 +3018,13 @@ SceneView EditorScreen::BuildSceneView() {
             out.gradingTint = active->colorGradingTint;
             out.gradingTemperature = active->colorGradingTemperature;
             out.gradingTintStrength = active->colorGradingTintStrength;
+            // SSAO (modulates ambient in the lighting pass; off = no change).
+            out.ssaoEnabled = active->ssaoEnabled;
+            out.ssaoRadius = active->ssaoRadius;
+            out.ssaoIntensity = active->ssaoIntensity;
+            out.ssaoPower = active->ssaoPower;
+            out.ssaoBias = active->ssaoBias;
+            out.ssaoSamples = active->ssaoSamples;
         }
     }
 

@@ -412,6 +412,22 @@ private:
     void DestroyTaaResources();
     void RecordTaa(const Renderer2::DeferredSceneView& scene);
 
+    // SSAO — screen-space ambient occlusion, modulates the ambient term in the
+    // lighting pass (binding 11). Active when a PostProcessComponent enables it;
+    // the target is cleared to 1.0 (no occlusion) so lighting is unchanged off.
+    Attachment m_ssaoTarget;  // R8 occlusion
+    VkRenderPass m_ssaoRenderPass = VK_NULL_HANDLE;
+    VkFramebuffer m_ssaoFBO = VK_NULL_HANDLE;
+    VkPipelineLayout m_ssaoLayout = VK_NULL_HANDLE;
+    VkPipeline m_ssaoPipeline = VK_NULL_HANDLE;
+    VkDescriptorSetLayout m_ssaoSetLayout = VK_NULL_HANDLE;
+    VkDescriptorPool m_ssaoPool = VK_NULL_HANDLE;
+    std::array<VkDescriptorSet, kFrameSlots> m_ssaoSets{};
+    std::array<GpuBuffer, kFrameSlots> m_ssaoUBOs{};
+    bool CreateSsaoResources();
+    void DestroySsaoResources();
+    void RecordSsao(const Renderer2::DeferredSceneView& scene);
+
     // Multi-pass bloom resources
     static constexpr u32 kBloomMips = 5;
     struct BloomMip {

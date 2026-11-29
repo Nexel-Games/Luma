@@ -242,6 +242,15 @@ struct PostProcessParams {
     f32 autoExposureMinLuminance = 0.03f;  // clamp on the adapted-to average
     f32 autoExposureMaxLuminance = 16.0f;  //   scene luminance (UE Min/Max Brightness)
 
+    // SSAO (screen-space ambient occlusion). Modulates the ambient/IBL term in
+    // the lighting pass; disabled = no change to lighting.
+    bool ssaoEnabled = false;
+    f32 ssaoRadius = 0.5f;       // world-space sample radius
+    f32 ssaoIntensity = 1.0f;   // occlusion strength
+    f32 ssaoPower = 2.0f;       // falloff exponent
+    f32 ssaoBias = 0.025f;      // self-occlusion guard
+    i32 ssaoSamples = 16;       // hemisphere samples
+
     // Color grading (applied to the exposed linear scene before tone mapping).
     // Neutral values are a no-op; gradingEnabled=false bypasses entirely.
     bool gradingEnabled = false;

@@ -47,6 +47,7 @@ foreach(shader ui.vert ui.frag
                deferred_lighting.vert deferred_lighting.frag
                fxaa.frag
                taa_resolve.frag
+               ssao.frag
                bloom_downsample.frag bloom_upsample.frag bloom_composite.frag
                skylight_capture.comp skylight_downsample.comp
                skylight_filter.comp skylight_sh.comp
