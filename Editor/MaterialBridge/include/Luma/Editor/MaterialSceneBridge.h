@@ -11,6 +11,8 @@
 
 #include "Luma/Asset/AssetId.h"
 #include "Luma/Asset/AssetRegistry.h"
+#include "Luma/Asset/LumaAnimation.h"
+#include "Luma/Asset/LumaSkeletalMesh.h"
 #include "Luma/Editor/MaterialGpuCompile.h"
 #include "Luma/Jobs/JobSystem.h"
 #include "Luma/Material/MaterialLibrary.h"
@@ -67,7 +69,8 @@ public:
 
     // Makes everything `scene` references resident in `renderer`. Call once
     // per frame before BuildInstances.
-    void Sync(const Scene& scene, SceneRenderer& renderer, Material::MaterialLibrary& library);
+    void Sync(const Scene& scene, SceneRenderer& renderer, Material::MaterialLibrary& library,
+              const AssetRegistry* assets = nullptr);
 
     // One SceneInstance per entity with a Transform + Mesh Renderer. Section i
     // uses override slot i; an empty/missing slot uses the mesh's own material
@@ -81,15 +84,25 @@ public:
     // A mesh asset (virtual path) changed on disk, or was renamed/deleted:
     // re-read it on the next Sync.
     void OnMeshFileChanged(std::string_view meshPath);
+    void OnSkeletonFileChanged();
+    void OnAnimationFileChanged(std::string_view animationPath);
 
     // Local-space bounds of a loaded mesh asset (picking, framing, placement).
     const MeshBounds* Bounds(std::string_view meshPath) const;
     // Material sections of a loaded mesh; null when it is not loaded (yet) or
     // failed to load.
     const std::vector<MeshSectionInfo>* Sections(std::string_view meshPath) const;
+    // The reference skeleton bound to a resident skeletal mesh (joints in bind
+    // pose); null when the mesh is not loaded, not skeletal, or its skeleton
+    // failed to resolve.
+    const LumaSkeletonData* LoadedSkeleton(std::string_view meshPath) const;
+    // The virtual path of the skeleton asset a resident skeletal mesh binds to
+    // (e.g. "/Game/.../SKEL_X"); null when the mesh is not loaded or non-skeletal.
+    // Used to locate the skeleton's sidecar files (e.g. its `.lrig`).
+    const std::string* LoadedSkeletonAssetPath(std::string_view meshPath) const;
     // Loads `meshPath` now if it is not resident (e.g. for a drag preview).
     void EnsureMesh(std::string_view meshPath, SceneRenderer& renderer,
-                    const AssetPathResolver& paths);
+                    const AssetPathResolver& paths, const AssetRegistry* assets = nullptr);
 
     // A transient mesh drawn as if placed (the viewport's drag-and-drop
     // preview): synced with its own materials, appended to BuildInstances as a
@@ -162,6 +175,15 @@ private:
         u32 sectionCount = 1;
         MeshBounds bounds;
         std::vector<MeshSectionInfo> sections;
+        std::optional<LumaSkinnedMeshData> skinnedData;
+        std::optional<LumaSkeletonData> skeleton;
+        std::string skeletonAssetPath;
+        bool skeletal = false;
+        bool failed = false;
+    };
+    struct AnimationEntry {
+        LumaAnimationClipData clip;
+        std::optional<LumaSkeletonData> skeleton;
         bool failed = false;
     };
 
@@ -169,7 +191,10 @@ private:
                       Material::MaterialLibrary& library);
     const TextureEntry& SyncTexture(const std::string& path, SceneRenderer& renderer,
                                     const AssetPathResolver& paths);
-    void SyncMesh(const std::string& path, SceneRenderer& renderer, const AssetPathResolver& paths);
+    void SyncMesh(const std::string& path, SceneRenderer& renderer, const AssetPathResolver& paths,
+                  const AssetRegistry* assets, bool skeletal);
+    void SyncAnimation(const std::string& path, const AssetPathResolver& paths,
+                       const AssetRegistry* assets);
     static std::string SlotKey(std::string_view path);
     ShaderCompiler::Compiler& Shaders(const Material::MaterialLibrary& library);
     void ProcessCompiles(SceneRenderer& renderer, Material::MaterialLibrary& library);
@@ -184,6 +209,8 @@ private:
     std::unordered_map<u32, MaterialHandle> m_flatMaterials;     // editor flat colours (0xRRGGBB)
     std::unordered_map<std::string, TextureEntry> m_textures;    // by virtual path
     std::unordered_map<std::string, MeshEntry> m_meshes;  // by virtual path
+    std::unordered_map<std::string, AnimationEntry> m_animations;
+    std::vector<std::string> m_staleAnimations;
     struct LodBuild;
     std::vector<std::shared_ptr<LodBuild>> m_lodBuilds;
     Jobs::JobSystem* m_lodJobs = nullptr;

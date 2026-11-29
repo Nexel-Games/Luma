@@ -439,6 +439,8 @@ int main(int argc, char** argv) {
     ueIcons.pluginCard = loadIcon("Luma_Icons/Plugin/luma_plugin_64x64.png");
     // The Code Editor (Luma_Icons/CodeEditor): its tab and the Tools menu entry.
     ueIcons.tabCode = loadIcon("Luma_Icons/CodeEditor/luma_code_32x32.png");
+    // The Rig Builder (Luma_Icons/RigBuilder): its window tab and Window menu entry.
+    ueIcons.tabRigBuilder = loadIcon("Luma_Icons/RigBuilder/luma_rigbuilder_32x32.png");
     // The Luma logo (window headers, e.g. Plugins): full colour, never tinted.
     ueIcons.brandLogo = loadIcon("luma_icon.png");
     if (ueIcons.brandLogo) Slate::MarkFullColorTexture(ueIcons.brandLogo);
@@ -522,8 +524,10 @@ int main(int argc, char** argv) {
             {"ActorPointLight", olActorPointLight, Slate::Icon::Light},
             {"ActorSpotLight", olActorSpotLight, Slate::Icon::Light},
             {"ActorMesh", olActorMesh, Slate::Icon::Cube},
+            {"ActorBone", 0, Slate::Icon::Skeleton},
             {"Plugins", ueIcons.tabPlugins, Slate::Icon::Gear},  // Edit > Plugins
             {"CodeEditor", ueIcons.tabCode, Slate::Icon::Script},  // Tools > Code Editor
+            {"RigBuilder", ueIcons.tabRigBuilder, Slate::Icon::Skeleton},  // Window > Rig Builder
         };
         for (const NamedImage& image : images) {
             editorImages.Add(Editor::EditorImages().Register(image.name, image.texture,
@@ -553,6 +557,7 @@ int main(int argc, char** argv) {
     std::optional<u64> lastView;
     Profiling::Clock::time_point settleUntil{};
     bool cameraPreviewActive = false;  // a camera preview snapshot is live
+    std::optional<u64> canvasCameraSignature;
     i64 benchmarkFrame = 0;
     int exitCode = 0;
     while (running && !window->ShouldClose()) {
@@ -616,6 +621,13 @@ int main(int argc, char** argv) {
         // Render the 3D scene into the editor viewport (using last frame's rect),
         // before opening the swapchain frame.
         if (editorMode && editor && splashTime >= kSplashDuration) {
+            constexpr int kKeyW = 87, kKeyA = 65, kKeyS = 83, kKeyD = 68;
+            constexpr int kKeyLeft = 263, kKeyRight = 262, kKeyUp = 265, kKeyDown = 264;
+            const f32 forward = (ui.keyHeld(kKeyW) || ui.keyHeld(kKeyUp) ? 1.0f : 0.0f) -
+                                (ui.keyHeld(kKeyS) || ui.keyHeld(kKeyDown) ? 1.0f : 0.0f);
+            const f32 right = (ui.keyHeld(kKeyD) || ui.keyHeld(kKeyRight) ? 1.0f : 0.0f) -
+                              (ui.keyHeld(kKeyA) || ui.keyHeld(kKeyLeft) ? 1.0f : 0.0f);
+            editor->SetPlayMovementInput(forward, right);
             {
                 LUMA_PROFILE_SCOPE("Simulation");
                 editor->TickSimulation(dt.Seconds());
@@ -669,6 +681,27 @@ int main(int argc, char** argv) {
                         vulkanDeferredRenderer->SetSnapshotTarget(EditorScreen::kCameraPreviewKey);
                         vulkanDeferredRenderer->RenderScene(previewScene);
                         vulkanDeferredRenderer->SetSnapshotTarget(0);
+                    }
+
+                    Renderer2::DeferredSceneView canvasCamera;
+                    std::string canvasCameraName;
+                    if (editor->BuildCanvasCameraPreviewView(canvasCamera, viewW, viewH, &canvasCameraName)) {
+                        const auto fingerprint = Renderer2::SceneViewFingerprint(
+                            canvasCamera, vulkanDeferredRenderer->ContentRevision());
+                        if (needsRender || canvasCameraSignature != fingerprint) {
+                            vulkanDeferredRenderer->SetSnapshotTarget(EditorScreen::kCanvasCameraPreviewKey);
+                            vulkanDeferredRenderer->RenderScene(canvasCamera);
+                            vulkanDeferredRenderer->SetSnapshotTarget(0);
+                            canvasCameraSignature = fingerprint;
+                            needsRender = true;
+                        }
+                        editor->SetCanvasCameraPreview(
+                            vulkanDeferredRenderer->SnapshotTexture(EditorScreen::kCanvasCameraPreviewKey),
+                            std::move(canvasCameraName), static_cast<f32>(viewW) / viewH);
+                    } else if (canvasCameraSignature) {
+                        editor->SetCanvasCameraPreview(0, {}, 1.0f);
+                        vulkanDeferredRenderer->ReleaseSnapshot(EditorScreen::kCanvasCameraPreviewKey);
+                        canvasCameraSignature.reset();
                     }
 
                     if (needsRender) vulkanDeferredRenderer->RenderScene(deferredScene);

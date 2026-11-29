@@ -6,6 +6,11 @@ add_executable(LumaEditor
     SettingsWindow.cpp
     SplashScreen.cpp
     EditorScreen.cpp
+    RigBuilderWindow.cpp
+    AnimationBlueprintEditor.cpp
+    AnimationBlueprintPreview.cpp
+    AnimationBlueprintDetails.cpp
+    AnimationBlueprintGraphModel.cpp
     MaterialPreview.cpp)
 
 # Panels live under Editor/panels/ and expose their headers via
@@ -29,7 +34,8 @@ target_link_libraries(LumaEditor
             Luma::PanelProjectSettings Luma::PanelPreferences
             Luma::Material Luma::AssetImport Luma::MaterialBridge Luma::PanelMaterialEditor
             Luma::MaterialEditors Luma::GraphEditor Luma::AssetWindows
-            Luma::Profiling Luma::GraphicsSettings
+            Luma::CanvasEditor
+            Luma::Profiling Luma::GraphicsSettings Luma::Rig
             Vulkan::Vulkan)  # main.cpp drives VulkanDeferredRenderer directly
 
 set_target_properties(LumaEditor PROPERTIES

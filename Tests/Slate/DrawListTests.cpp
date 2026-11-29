@@ -11,6 +11,30 @@ using Luma::Slate::DrawList;
 using Luma::Slate::Rect;
 using Luma::Slate::Vec2;
 
+TEST_CASE("Composited surface preserves clip, index and texture mapping", "[slate][draw]") {
+    DrawList source;
+    source.Begin(100, 100);
+    source.PushClip({10, 0, 50, 80});
+    source.AddImage(42, {10, 5, 40, 40}, {0, 0, 1, 1}, Color::RGB(255, 255, 255));
+    DrawList frame;
+    frame.Begin(400, 300);
+    frame.AddRectFilled({0, 0, 5, 5}, Color::RGB(0, 0, 0));
+    frame.PushClip({40, 15, 70, 75});
+    frame.AppendSurface(source.Build(), {10, 10}, 2);
+    frame.PopClip();
+    const auto& data = frame.Build();
+    REQUIRE(data.commandCount == 2);
+    CHECK(data.commands[1].indexOffset == 6);
+    CHECK(data.commands[1].texture == 42);
+    CHECK(data.commands[1].clipX == 40);
+    CHECK(data.commands[1].clipY == 15);
+    CHECK(data.commands[1].clipW == 70);
+    CHECK(data.commands[1].clipH == 75);
+    CHECK(data.indices[6] == 4);
+    CHECK(data.vertices[4].x == 30);
+    CHECK(data.vertices[4].y == 20);
+}
+
 TEST_CASE("DrawList emits a rect-filled with a single command",
           "[slate][draw]") {
     DrawList dl;

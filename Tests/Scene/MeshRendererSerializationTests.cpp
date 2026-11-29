@@ -14,6 +14,8 @@ TEST_CASE("A mesh renderer's static mesh is saved with the scene", "[scene][mesh
     auto& mr = scene.Registry().emplace<MeshRendererComponent>(rock);
     mr.mesh = "/Game/Props/SM_Rock";
     mr.materials = {"", "/Game/M_Moss"};
+    mr.skeletal = true;
+    mr.additionalSkeletalMeshes = {"/Game/SkeletalMeshes/SK_RockJoints"};
 
     const std::string json = SceneSerializer::SaveToString(scene);
     Scene loaded;
@@ -24,6 +26,9 @@ TEST_CASE("A mesh renderer's static mesh is saved with the scene", "[scene][mesh
         const auto& m = loaded.Registry().get<const MeshRendererComponent>(e);
         CHECK(m.mesh == "/Game/Props/SM_Rock");
         CHECK(m.materials == std::vector<std::string>{"", "/Game/M_Moss"});
+        CHECK(m.skeletal);
+        CHECK(m.additionalSkeletalMeshes ==
+              std::vector<std::string>{"/Game/SkeletalMeshes/SK_RockJoints"});
         CHECK(m.UsesMeshAsset());
         found = true;
     }

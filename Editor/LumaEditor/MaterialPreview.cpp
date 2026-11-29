@@ -1,6 +1,7 @@
 #include "MaterialPreview.h"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 
 #include "Luma/Core/Log.h"
@@ -69,10 +70,13 @@ MaterialPreview::MaterialPreview(Rendering::VulkanDeferredRenderer& renderer,
 }
 
 bool MaterialPreview::RenderFrame(f32 yaw, f32 pitch, u32 width, u32 height,
-                                  f32 deltaSeconds, u64 key, u64 requestHash) {
+                                  f32 deltaSeconds, u64 key, u64 requestHash,
+                                  f32 zoom, f32 panX, f32 panY) {
     width = std::max(width, 1u);
     height = std::max(height, 1u);
-    m_bridge.Sync(m_scene, m_renderer, m_library);  // loads the actor's mesh (bounds)
+    // Skeletal meshes need the registry to resolve their skeleton GUID before
+    // the preview bridge can accept and upload their geometry.
+    m_bridge.Sync(m_scene, m_renderer, m_library, m_assetRegistry);
 
     // Frame the actor's bounding sphere.
     const auto& mr = m_scene.Registry().get<MeshRendererComponent>(m_actor);
@@ -93,7 +97,7 @@ bool MaterialPreview::RenderFrame(f32 yaw, f32 pitch, u32 width, u32 height,
             if (mr.UsesMeshAsset()) {
                 if (const Editor::MeshBounds* b = m_bridge.Bounds(mr.mesh)) bottom = b->min.y;
             }
-            const f32 size = radius * 8.0f, thickness = radius * 0.1f;
+            const f32 size = radius * 14.0f, thickness = radius * 0.1f;
             auto& floorMesh = reg.emplace_or_replace<MeshRendererComponent>(m_floor);
             floorMesh.primitive = MeshPrimitive::Cube;
             floorMesh.materials = {std::string(kFloorMaterial)};
@@ -108,6 +112,11 @@ bool MaterialPreview::RenderFrame(f32 yaw, f32 pitch, u32 width, u32 height,
     m_bridge.Sync(m_scene, m_renderer, m_library);
     m_bridge.FinishCompiles(m_renderer, m_library);  // a preview shows the material, not a placeholder
     m_bridge.BuildInstances(m_scene, kNullEntity, m_instances);
+    if (m_hideActor) {
+        // The actor draws mesh assets; the floor is a primitive (no mesh handle).
+        std::erase_if(m_instances,
+                      [](const SceneInstance& instance) { return instance.mesh != kInvalidHandle; });
+    }
     if (key != 0) {
         // Content is synced now: any material / texture / mesh change bumped
         // the renderer's content revision.
@@ -123,15 +132,18 @@ bool MaterialPreview::RenderFrame(f32 yaw, f32 pitch, u32 width, u32 height,
     }
     const f32 aspect = static_cast<f32>(width) / static_cast<f32>(height);
     const f32 halfFov = std::min(m_fovY, 2.0f * std::atan(std::tan(m_fovY * 0.5f) * aspect)) * 0.5f;
-    const f32 distance = radius / std::sin(halfFov) * 1.08f;
-    const Math::Vec3 eye = center + Math::Vec3(std::cos(pitch) * std::sin(yaw), std::sin(pitch),
-                                               std::cos(pitch) * std::cos(yaw)) * distance;
+    const f32 distance = radius / std::sin(halfFov) * 1.08f * std::clamp(zoom, 0.2f, 8.0f);
+    const Math::Vec3 toEye = Math::Normalize(Math::Vec3(std::cos(pitch) * std::sin(yaw), std::sin(pitch),
+                                                        std::cos(pitch) * std::cos(yaw)));
+    const Math::Vec3 cameraRight = Math::Normalize(Math::Cross(Math::Vec3(0.0f, 1.0f, 0.0f), toEye));
+    const Math::Vec3 cameraUp = Math::Normalize(Math::Cross(toEye, cameraRight));
+    const Math::Vec3 target = center + cameraRight * (panX * radius) + cameraUp * (panY * radius);
+    const Math::Vec3 eye = target + toEye * distance;
 
-    m_view.view = Math::LookAt(eye, center, Math::Vec3(0.0f, 1.0f, 0.0f));
+    m_view.view = Math::LookAt(eye, target, Math::Vec3(0.0f, 1.0f, 0.0f));
     // Studio key light that follows the camera: above and to the left of the
     // view, so the visible side is always lit (the captured sky fills in).
     {
-        const Math::Vec3 toEye = Math::Normalize(eye - center);
         const Math::Vec3 right =
             Math::Normalize(Math::Cross(Math::Vec3(0.0f, 1.0f, 0.0f), toEye));
         const Math::Vec3 keyLight = Math::Normalize(toEye * 0.8f + Math::Vec3(0.0f, 0.9f, 0.0f) -
@@ -146,7 +158,7 @@ bool MaterialPreview::RenderFrame(f32 yaw, f32 pitch, u32 width, u32 height,
 
     Renderer2::DeferredSceneView frame;
     frame.cameraPosition = eye;
-    frame.cameraDirection = Math::Normalize(center - eye);
+    frame.cameraDirection = Math::Normalize(target - eye);
     frame.viewMatrix = m_view.view;
     frame.projectionMatrix = Math::PerspectiveForViewport(m_fovY, static_cast<f32>(width),
                                                           static_cast<f32>(height),
@@ -204,6 +216,159 @@ TextureHandle MaterialPreview::Render(std::string_view materialPath, PreviewShap
     return m_renderer.GetViewportTextureHandle();
 }
 
+TextureHandle MaterialPreview::RenderMesh(std::string_view meshPath, std::string_view animationPath,
+                                          f64 animationTime, f32 yaw, f32 pitch,
+                                          f32 zoom, f32 panX, f32 panY,
+                                          u32 width, u32 height,
+                                          bool showSky, bool showFloor,
+                                          bool postProcessing, int lightingMode, u64 key,
+                                          std::span<const Math::Mat4> localPose) {
+    auto& mr = m_scene.Registry().get<MeshRendererComponent>(m_actor);
+    mr.mesh = std::string(meshPath);
+    mr.materials.clear();
+    auto& registry = m_scene.Registry();
+    if (!localPose.empty()) {
+        registry.remove<AnimationPlayerComponent>(m_actor);
+        auto& overridePose = registry.get_or_emplace<AnimationPoseOverrideComponent>(m_actor);
+        overridePose.localTransforms.assign(localPose.begin(), localPose.end());
+    } else {
+        registry.remove<AnimationPoseOverrideComponent>(m_actor);
+    }
+    if (localPose.empty() && animationPath.empty()) {
+        registry.remove<AnimationPlayerComponent>(m_actor);
+    } else if (localPose.empty()) {
+        auto& player = registry.get_or_emplace<AnimationPlayerComponent>(m_actor);
+        player.clip = std::string(animationPath);
+        player.timeSeconds = animationTime;
+        player.looping = true;
+    }
+    m_view.sky.enabled = showSky;
+    m_showFloor = showFloor;
+    m_view.postProcess.bloomEnabled = postProcessing;
+    m_view.postProcess.autoExposure = postProcessing;
+    m_view.lighting.sunIntensity = lightingMode == 0 ? 3.0f : 5.0f;
+    m_view.lighting.iblIntensity = lightingMode == 0 ? 1.0f : 1.35f;
+    m_fovY = kPreviewFovY;
+    u64 hash = std::hash<std::string_view>{}(meshPath);
+    hash ^= std::hash<std::string_view>{}(animationPath) + 0x9E3779B97F4A7C15ull + (hash << 6) + (hash >> 2);
+    hash ^= std::bit_cast<u64>(animationTime) + 0x9E3779B97F4A7C15ull + (hash << 6) + (hash >> 2);
+    hash ^= std::bit_cast<u32>(yaw) + 0x9E3779B97F4A7C15ull + (hash << 6) + (hash >> 2);
+    hash ^= std::bit_cast<u32>(pitch) + 0x9E3779B97F4A7C15ull + (hash << 6) + (hash >> 2);
+    hash ^= std::bit_cast<u32>(zoom) + 0x9E3779B97F4A7C15ull + (hash << 6) + (hash >> 2);
+    hash ^= std::bit_cast<u32>(panX) + 0x9E3779B97F4A7C15ull + (hash << 6) + (hash >> 2);
+    hash ^= std::bit_cast<u32>(panY) + 0x9E3779B97F4A7C15ull + (hash << 6) + (hash >> 2);
+    for (const Math::Mat4& transform : localPose)
+        for (f32 value : transform.m)
+            hash ^= std::bit_cast<u32>(value) + 0x9E3779B97F4A7C15ull + (hash << 6) + (hash >> 2);
+    hash ^= static_cast<u64>(showSky) << 1;
+    hash ^= static_cast<u64>(showFloor) << 2;
+    hash ^= static_cast<u64>(postProcessing) << 3;
+    hash ^= static_cast<u64>(lightingMode) << 4;
+    hash ^= (static_cast<u64>(width) << 32) | height;
+    RenderFrame(yaw, pitch, width, height, 1.0f / 60.0f, key, hash, zoom, panX, panY);
+    if (key != 0) {
+        if (const TextureHandle snapshot = m_renderer.SnapshotTexture(key)) return snapshot;
+    }
+    return m_renderer.GetViewportTextureHandle();
+}
+
+TextureHandle MaterialPreview::RenderCharacter(std::string_view meshPath,
+                                               std::span<const std::string> additionalMeshes,
+                                               f32 yaw, f32 pitch, f32 zoom, f32 panX, f32 panY,
+                                               u32 width, u32 height, bool showMesh,
+                                               bool showSkeleton, bool showGrid,
+                                               std::span<const PreviewControlMarker> controls,
+                                               std::span<const Math::Mat4> localPose, u64 key) {
+    auto& registry = m_scene.Registry();
+    auto& mr = registry.get<MeshRendererComponent>(m_actor);
+    mr.mesh = std::string(meshPath);
+    mr.skeletal = true;
+    mr.materials.clear();
+    // Render the whole assembly: a character imported as split parts (e.g.
+    // joints + surface) carries the rest here, sharing this actor's transform.
+    mr.additionalSkeletalMeshes.assign(additionalMeshes.begin(), additionalMeshes.end());
+    // A supplied pose (a retargeted animation frame) overrides the skeleton's
+    // local transforms; otherwise the reference (bind) pose, with no clip.
+    registry.remove<AnimationPlayerComponent>(m_actor);
+    if (!localPose.empty()) {
+        auto& override = registry.get_or_emplace<AnimationPoseOverrideComponent>(m_actor);
+        override.localTransforms.assign(localPose.begin(), localPose.end());
+    } else {
+        registry.remove<AnimationPoseOverrideComponent>(m_actor);
+    }
+
+    m_view.sky.enabled = false;  // dark studio, matching the shell viewport
+    m_showFloor = showGrid;
+    m_view.postProcess.bloomEnabled = true;
+    m_view.postProcess.autoExposure = true;
+    m_view.lighting.sunIntensity = 3.0f;
+    m_view.lighting.iblIntensity = 1.0f;
+    m_fovY = kPreviewFovY;
+
+    // Make the mesh (and its skeleton GUID) resident so the bridge resolves the
+    // skeleton, then build the overlay from it. Sync is idempotent; RenderFrame
+    // syncs again before drawing.
+    m_bridge.Sync(m_scene, m_renderer, m_library, m_assetRegistry);
+    m_skeletonLines.clear();
+    m_view.overlayLines = nullptr;
+    m_view.overlayLineVertexCount = 0;
+    bool haveSkeleton = false;
+    if (showSkeleton) {
+        // The parts share one rig; use whichever part resolved its skeleton.
+        const LumaSkeletonData* skeleton = m_bridge.LoadedSkeleton(meshPath);
+        for (const std::string& part : additionalMeshes) {
+            if (skeleton) break;
+            skeleton = m_bridge.LoadedSkeleton(part);
+        }
+        if (skeleton) haveSkeleton = AppendSkeletonLines(*skeleton, localPose);
+    }
+    const bool haveControls = !controls.empty();
+    if (haveControls) AppendControlLines(controls);
+    if (!m_skeletonLines.empty()) {
+        m_view.overlayLines = m_skeletonLines.data();
+        m_view.overlayLineVertexCount = static_cast<u32>(m_skeletonLines.size());
+    }
+
+    u64 hash = std::hash<std::string_view>{}(meshPath);
+    auto mix = [&hash](u64 v) { hash ^= v + 0x9E3779B97F4A7C15ull + (hash << 6) + (hash >> 2); };
+    for (const std::string& part : additionalMeshes) mix(std::hash<std::string>{}(part));
+    mix(std::bit_cast<u32>(yaw));
+    mix(std::bit_cast<u32>(pitch));
+    mix(std::bit_cast<u32>(zoom));
+    mix(std::bit_cast<u32>(panX));
+    mix(std::bit_cast<u32>(panY));
+    mix((static_cast<u64>(width) << 32) | height);
+    mix((showSkeleton ? 1u : 0u) | (haveSkeleton ? 2u : 0u) | (showGrid ? 4u : 0u) |
+        (showMesh ? 8u : 0u));
+    // Controls change the overlay: fold their count and each marker into the hash.
+    mix(static_cast<u64>(controls.size()) << 1 | (haveControls ? 1u : 0u));
+    for (const PreviewControlMarker& m : controls) {
+        mix(std::bit_cast<u32>(m.position.x) ^ (std::bit_cast<u64>(static_cast<f64>(m.position.y)) << 1));
+        mix(std::bit_cast<u32>(m.position.z) ^ (static_cast<u64>(m.shape) << 8) ^
+            std::bit_cast<u32>(m.size));
+    }
+    // The pose changes every animation frame: fold it in so the snapshot re-renders.
+    mix(static_cast<u64>(localPose.size()));
+    for (const Math::Mat4& m : localPose) {
+        mix(std::bit_cast<u32>(m.m[12]) ^ (static_cast<u64>(std::bit_cast<u32>(m.m[13])) << 20) ^
+            (static_cast<u64>(std::bit_cast<u32>(m.m[14])) << 40));
+        mix(std::bit_cast<u32>(m.m[0]) ^ (static_cast<u64>(std::bit_cast<u32>(m.m[5])) << 16) ^
+            (static_cast<u64>(std::bit_cast<u32>(m.m[1])) << 32));
+    }
+    m_hideActor = !showMesh;
+    RenderFrame(yaw, pitch, width, height, 1.0f / 60.0f, key, hash, zoom, panX, panY);
+    m_hideActor = false;
+
+    // Drop the overlay pointer so it cannot dangle into a later preview.
+    m_view.overlayLines = nullptr;
+    m_view.overlayLineVertexCount = 0;
+
+    if (key != 0) {
+        if (const TextureHandle snapshot = m_renderer.SnapshotTexture(key)) return snapshot;
+    }
+    return m_renderer.GetViewportTextureHandle();
+}
+
 void MaterialPreview::CaptureExtent(u32& width, u32& height) const {
     width = m_renderer.ViewportWidth() > 0 ? static_cast<u32>(m_renderer.ViewportWidth()) : 256u;
     height = m_renderer.ViewportHeight() > 0 ? static_cast<u32>(m_renderer.ViewportHeight()) : 256u;
@@ -249,7 +414,11 @@ bool MaterialPreview::CaptureMaterial(std::string_view materialPath, u32 size,
     auto& mr = m_scene.Registry().get<MeshRendererComponent>(m_actor);
     mr.mesh.clear();
     mr.primitive = MeshPrimitive::Sphere;
+    mr.skeletal = false;
     mr.materials = {OrPreviewDefault(materialPath)};
+    m_skeletonLines.clear();
+    m_view.overlayLines = nullptr;
+    m_view.overlayLineVertexCount = 0;
     u32 w = 0, h = 0;
     CaptureExtent(w, h);
     // Two frames: the first captures the sky light; exposure snaps (dt 0).
@@ -262,12 +431,175 @@ bool MaterialPreview::CaptureMesh(std::string_view meshPath, u32 size, std::vect
     auto& mr = m_scene.Registry().get<MeshRendererComponent>(m_actor);
     mr.mesh = std::string(meshPath);
     mr.materials.clear();
+    mr.skeletal = meshPath.ends_with(".lskmesh");
+    m_skeletonLines.clear();
+    m_view.overlayLines = nullptr;
+    m_view.overlayLineVertexCount = 0;
     u32 w = 0, h = 0;
     CaptureExtent(w, h);
     RenderFrame(kThumbnailYaw, kThumbnailPitch, w, h, 0.0f);
     if (!m_bridge.Bounds(meshPath)) return false;  // mesh failed to load
     RenderFrame(kThumbnailYaw, kThumbnailPitch, w, h, 0.0f);
     return CaptureSquare(size, outRgba);
+}
+
+bool MaterialPreview::AppendSkeletonLines(const LumaSkeletonData& skeleton,
+                                          std::span<const Math::Mat4> localOverride) {
+    if (skeleton.joints.empty()) return false;
+    const bool posed = localOverride.size() == skeleton.joints.size();
+
+    // Joint positions = origin of each joint's component-space transform (bind,
+    // or the posed local transform when `localOverride` is supplied).
+    std::vector<Math::Mat4> componentTransforms(skeleton.joints.size(), Math::Mat4::Identity());
+    std::vector<Math::Vec3> jointPositions(skeleton.joints.size());
+    for (usize i = 0; i < skeleton.joints.size(); ++i) {
+        const LumaJoint& joint = skeleton.joints[i];
+        const Math::Mat4& local = posed ? localOverride[i] : joint.localBindTransform;
+        if (joint.parentIndex >= 0) {
+            const usize parent = static_cast<usize>(joint.parentIndex);
+            if (parent >= i) return false;  // joints must precede their children
+            componentTransforms[i] = componentTransforms[parent] * local;
+        } else {
+            componentTransforms[i] = local;
+        }
+        const Math::Mat4& transform = componentTransforms[i];
+        jointPositions[i] = {transform.m[12], transform.m[13], transform.m[14]};
+    }
+
+    const usize before = m_skeletonLines.size();
+    m_skeletonLines.reserve(before + skeleton.joints.size() * 2);
+    const Math::Vec3 boneColor{0.12f, 0.92f, 1.0f};
+    for (usize i = 0; i < skeleton.joints.size(); ++i) {
+        const i32 parent = skeleton.joints[i].parentIndex;
+        if (parent < 0) continue;
+        m_skeletonLines.push_back({jointPositions[static_cast<usize>(parent)], boneColor});
+        m_skeletonLines.push_back({jointPositions[i], boneColor});
+    }
+    return m_skeletonLines.size() > before;
+}
+
+bool MaterialPreview::BuildSkeletonOverlay(const LumaSkeletonData& skeleton) {
+    m_skeletonLines.clear();
+    m_view.overlayLines = nullptr;
+    m_view.overlayLineVertexCount = 0;
+    if (!AppendSkeletonLines(skeleton)) return false;
+    m_view.overlayLines = m_skeletonLines.data();
+    m_view.overlayLineVertexCount = static_cast<u32>(m_skeletonLines.size());
+    return true;
+}
+
+void MaterialPreview::AppendControlLines(std::span<const PreviewControlMarker> controls) {
+    auto seg = [this](const Math::Vec3& a, const Math::Vec3& b, const Math::Vec3& c) {
+        m_skeletonLines.push_back({a, c});
+        m_skeletonLines.push_back({b, c});
+    };
+    auto cross = [](const Math::Vec3& a, const Math::Vec3& b) {
+        return Math::Vec3{a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
+    };
+    auto norm = [](const Math::Vec3& v) {
+        const f32 l = std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
+        return l > 1e-6f ? Math::Vec3{v.x / l, v.y / l, v.z / l} : Math::Vec3{0, 1, 0};
+    };
+    // A ring of `kRingSegments` segments in the plane spanned by u,v, centered p.
+    constexpr int kRingSegments = 18;
+    auto ring = [&](const Math::Vec3& p, const Math::Vec3& u, const Math::Vec3& v, f32 r,
+                    const Math::Vec3& c) {
+        Math::Vec3 prev = p + u * r;
+        for (int s = 1; s <= kRingSegments; ++s) {
+            const f32 a = static_cast<f32>(s) / kRingSegments * 6.2831853f;
+            const Math::Vec3 next = p + u * (std::cos(a) * r) + v * (std::sin(a) * r);
+            seg(prev, next, c);
+            prev = next;
+        }
+    };
+    for (const PreviewControlMarker& m : controls) {
+        const Math::Vec3 p = m.position;
+        const Math::Vec3 c = m.color;
+        const f32 r = std::max(m.size, 0.01f);
+        // An orthonormal basis with `n` as the ring axis (the bone direction):
+        // u,v span the plane the ring lives in, so it encircles the limb.
+        const Math::Vec3 n = norm(m.normal);
+        const Math::Vec3 ref = std::abs(n.y) < 0.95f ? Math::Vec3{0, 1, 0} : Math::Vec3{1, 0, 0};
+        const Math::Vec3 u = norm(cross(ref, n));
+        const Math::Vec3 v = cross(n, u);
+        switch (m.shape) {
+            case 1: {  // Box: a wire cube aligned to the bone (hands / feet)
+                const Math::Vec3 ax[3] = {u, n, v};
+                Math::Vec3 k[8];
+                for (int i = 0; i < 8; ++i) {
+                    const f32 su = (i & 1) ? r : -r, sn = (i & 2) ? r : -r, sv = (i & 4) ? r : -r;
+                    k[i] = p + ax[0] * su + ax[1] * sn + ax[2] * sv;
+                }
+                const int edges[12][2] = {{0, 1}, {1, 3}, {3, 2}, {2, 0}, {4, 5}, {5, 7},
+                                          {7, 6}, {6, 4}, {0, 4}, {1, 5}, {2, 6}, {3, 7}};
+                for (const auto& e : edges) seg(k[e[0]], k[e[1]], c);
+                break;
+            }
+            case 3: {  // Diamond: a small octahedron (pole vectors)
+                const Math::Vec3 t = p + n * r, b = p - n * r;
+                const Math::Vec3 pts[4] = {p + u * r, p + v * r, p - u * r, p - v * r};
+                for (int i = 0; i < 4; ++i) {
+                    seg(pts[i], pts[(i + 1) % 4], c);
+                    seg(t, pts[i], c);
+                    seg(b, pts[i], c);
+                }
+                break;
+            }
+            case 4: {  // Arrow: a ground ring with an up arrow (root control)
+                ring(p, u, v, r, c);
+                const Math::Vec3 up{0, 1, 0};
+                const Math::Vec3 side{1, 0, 0};
+                const Math::Vec3 tip = p + up * (r * 1.6f);
+                seg(p, tip, c);
+                seg(tip, tip - up * (r * 0.5f) + side * (r * 0.35f), c);
+                seg(tip, tip - up * (r * 0.5f) - side * (r * 0.35f), c);
+                break;
+            }
+            case 5:  // Locator: a 3-axis cross
+                seg(p - u * r, p + u * r, c);
+                seg(p - n * r, p + n * r, c);
+                seg(p - v * r, p + v * r, c);
+                break;
+            case 2:  // Sphere: two perpendicular rings (head / neck)
+                ring(p, u, v, r, c);
+                ring(p, u, n, r, c);
+                break;
+            default:  // Circle: one ring encircling the bone (FK control)
+                ring(p, u, v, r, c);
+                break;
+        }
+    }
+}
+
+bool MaterialPreview::CaptureSkeleton(std::string_view skeletalMeshPath,
+                                      const std::filesystem::path& skeletonFile, u32 size,
+                                      std::vector<u8>& outRgba) {
+    const auto skeleton = LumaSkeletonIO::ReadSkeleton(skeletonFile);
+    if (!skeleton || skeleton->joints.empty()) return false;
+    std::string validationError;
+    if (!skeleton->IsValid(&validationError)) return false;
+
+    auto& mr = m_scene.Registry().get<MeshRendererComponent>(m_actor);
+    mr.mesh = std::string(skeletalMeshPath);
+    mr.skeletal = true;
+    mr.materials.clear();
+    mr.additionalSkeletalMeshes.clear();
+
+    if (!BuildSkeletonOverlay(*skeleton)) return false;
+
+    u32 width = 0, height = 0;
+    CaptureExtent(width, height);
+    RenderFrame(kThumbnailYaw, kThumbnailPitch, width, height, 0.0f);
+    if (!m_bridge.Bounds(skeletalMeshPath)) {
+        m_view.overlayLines = nullptr;
+        m_view.overlayLineVertexCount = 0;
+        return false;
+    }
+    RenderFrame(kThumbnailYaw, kThumbnailPitch, width, height, 0.0f);
+    const bool captured = CaptureSquare(size, outRgba);
+    m_view.overlayLines = nullptr;
+    m_view.overlayLineVertexCount = 0;
+    return captured;
 }
 
 bool MaterialPreview::Capture(std::string_view materialPath, const std::filesystem::path& png,

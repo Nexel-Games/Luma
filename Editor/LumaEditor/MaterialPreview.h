@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <unordered_map>
 #include <string_view>
+#include <span>
 #include <vector>
 
 #include "Luma/Asset/AssetId.h"
@@ -17,8 +18,20 @@ namespace Luma {
 namespace Rendering {
 class VulkanDeferredRenderer;
 }
+struct LumaSkeletonData;
 
 enum class PreviewShape { Sphere, Cube, Plane, Cylinder };
+
+// A rig control drawn as a world-space wireframe gizmo over the character
+// (Rig Builder). `shape`: 0 circle, 1 box, 2 sphere, 3 diamond, 4 arrow,
+// 5 locator (matches Rig::RigControlShape). `size` is the control radius.
+struct PreviewControlMarker {
+    Math::Vec3 position{};
+    Math::Vec3 color{0.96f, 0.55f, 0.14f};
+    Math::Vec3 normal{0, 1, 0};  // ring axis (the bone direction)
+    f32 size = 0.1f;
+    int shape = 0;
+};
 
 // The editor's preview scene: one actor in a studio setup (sky light plus a
 // key sun, no grid) rendered by a dedicated deferred renderer, so material
@@ -43,6 +56,30 @@ public:
     // key 0 renders every call into the shared viewport texture.
     TextureHandle Render(std::string_view materialPath, PreviewShape shape, f32 yaw, f32 pitch,
                          u32 width, u32 height, bool sky = true, bool floor = true, u64 key = 0);
+    // Renders a mesh asset in the interactive studio scene, including skinned
+    // meshes in their imported reference pose.
+    TextureHandle RenderMesh(std::string_view meshPath, std::string_view animationPath,
+                             f64 animationTime, f32 yaw, f32 pitch,
+                             f32 zoom, f32 panX, f32 panY,
+                             u32 width, u32 height, bool showSky = true,
+                             bool showFloor = true, bool postProcessing = true,
+                             int lightingMode = 0, u64 key = 0,
+                             std::span<const Math::Mat4> localPose = {});
+    // Renders a character in its reference (bind) pose for the Rig Builder, with
+    // an optional cyan bone overlay built from its skeleton. `additionalMeshes`
+    // are the actor's extra skeletal parts (a split joints/surface import renders
+    // whole). `showMesh` false hides the character's surfaces (the camera still
+    // frames them), leaving the bone overlay and floor. A non-skeletal or
+    // unresolved mesh renders just the studio. Keyed and interactive like
+    // RenderMesh.
+    // `localPose` (optional) poses the character to those per-joint local
+    // transforms (e.g. a retargeted animation frame); empty = reference pose.
+    TextureHandle RenderCharacter(std::string_view meshPath,
+                                  std::span<const std::string> additionalMeshes, f32 yaw, f32 pitch,
+                                  f32 zoom, f32 panX, f32 panY, u32 width, u32 height,
+                                  bool showMesh, bool showSkeleton, bool showGrid,
+                                  std::span<const PreviewControlMarker> controls = {},
+                                  std::span<const Math::Mat4> localPose = {}, u64 key = 0);
     // Frees a keyed preview's snapshot (its editor closed).
     void Release(u64 key);
     // GPU frames rendered by Render (tests: idle previews render nothing).
@@ -52,6 +89,10 @@ public:
     // Square RGBA8 captures (top row first) for thumbnails.
     bool CaptureMaterial(std::string_view materialPath, u32 size, std::vector<u8>& outRgba);
     bool CaptureMesh(std::string_view meshPath, u32 size, std::vector<u8>& outRgba);
+    bool CaptureSkeleton(std::string_view skeletalMeshPath,
+                         const std::filesystem::path& skeletonFile, u32 size,
+                         std::vector<u8>& outRgba);
+    void SetAssetRegistry(const AssetRegistry* assets) noexcept { m_assetRegistry = assets; }
     // External file changes (the preview has its own GPU copies).
     void OnTextureFileChanged(std::string_view virtualPath) {
         m_bridge.OnTextureFileChanged(virtualPath);
@@ -67,21 +108,36 @@ private:
     // Returns false when `key`'s inputs are unchanged and settled (nothing
     // rendered; its snapshot is current).
     bool RenderFrame(f32 yaw, f32 pitch, u32 width, u32 height, f32 deltaSeconds, u64 key = 0,
-                     u64 requestHash = 0);
+                     u64 requestHash = 0, f32 zoom = 1.0f,
+                     f32 panX = 0.0f, f32 panY = 0.0f);
     bool CaptureSquare(u32 size, std::vector<u8>& outRgba);
+    // Fills m_skeletonLines with the skeleton's bone segments (bind pose) and
+    // points m_view.overlayLines at them; clears the overlay and returns false
+    // for an empty or malformed skeleton.
+    bool BuildSkeletonOverlay(const LumaSkeletonData& skeleton);
+    // Appends the skeleton's bone segments to m_skeletonLines (without touching
+    // m_view). `localOverride` (optional, one per joint) poses the bones instead
+    // of the bind pose. Returns whether any segment was added.
+    bool AppendSkeletonLines(const LumaSkeletonData& skeleton,
+                             std::span<const Math::Mat4> localOverride = {});
+    // Appends each control's wireframe gizmo (shape/size/color) to m_skeletonLines.
+    void AppendControlLines(std::span<const PreviewControlMarker> controls);
     // Capture size: the renderer's current size (no G-buffer rebuild when
     // the Material Editor is showing), 256 x 256 before its first frame.
     void CaptureExtent(u32& width, u32& height) const;
 
     Rendering::VulkanDeferredRenderer& m_renderer;
     Material::MaterialLibrary& m_library;
+    const AssetRegistry* m_assetRegistry = nullptr;
     Editor::MaterialSceneBridge m_bridge;
     Scene m_scene;
     Entity m_actor = kNullEntity;
     Entity m_floor = kNullEntity;  // M_GridBox cube under the actor (interactive previews only)
     bool m_showFloor = false;
+    bool m_hideActor = false;  // RenderCharacter with showMesh off: drop the actor's draws
     f32 m_fovY = 0.5f;  // vertical FOV of the next frame (Render: wide; captures: narrow)
     std::vector<SceneInstance> m_instances;
+    std::vector<LineVertex> m_skeletonLines;
     SceneView m_view;
     struct KeyState {
         u64 hash = 0;    // request + content revision of the last render

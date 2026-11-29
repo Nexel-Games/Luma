@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="470" viewBox="0 0 1080 470" role="img" aria-labelledby="title desc">
+  <title id="title">Luma material instance override precedence</title>
+  <desc id="desc">Legacy instances resolve from a root material through parent and child instances, with child overrides applied last. Graph instances resolve leaf to root, with the nearest named parameter and setting override winning. The graph scene bridge accepts chains up to sixteen links and uses the Default Material for missing roots or excessive depth.</desc>
+  <defs>
+    <marker id="arrow" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto"><path d="M0,0 L10,4 L0,8 Z" fill="#64748b"/></marker>
+    <style>
+      .box { fill:#202938; stroke:#64748b; stroke-width:2; rx:10 }
+      .amber { fill:#3b2b1d; stroke:#f59e0b }
+      .blue { fill:#17324b; stroke:#38bdf8 }
+      .warn { fill:#3b2028; stroke:#fb7185 }
+      .text { fill:#f8fafc; font:16px Arial,sans-serif; text-anchor:middle }
+      .small { fill:#cbd5e1; font:13px Arial,sans-serif; text-anchor:middle }
+      .edge { stroke:#64748b; stroke-width:2; fill:none; marker-end:url(#arrow) }
+    </style>
+  </defs>
+  <rect width="1080" height="380" fill="#111827"/>
+  <text x="540" y="30" class="text" font-weight="bold">Instance models are distinct</text>
+  <text x="540" y="68" class="text">Legacy fixed-input resolution</text>
+  <rect x="35" y="90" width="190" height="72" class="box amber"/>
+  <text x="130" y="119" class="text">Root Material</text><text x="130" y="143" class="small">defaults</text>
+  <rect x="285" y="90" width="190" height="72" class="box amber"/>
+  <text x="380" y="119" class="text">Parent Instance</text><text x="380" y="143" class="small">overrides A</text>
+  <rect x="535" y="90" width="190" height="72" class="box amber"/>
+  <text x="630" y="119" class="text">Child Instance</text><text x="630" y="143" class="small">overrides B wins</text>
+  <rect x="820" y="90" width="220" height="72" class="box"/>
+  <text x="930" y="119" class="text">Resolved values</text><text x="930" y="143" class="small">root → parent → child</text>
+  <path d="M225 126 H285" class="edge"/><path d="M475 126 H535" class="edge"/><path d="M725 126 H820" class="edge"/>
+  <rect x="230" y="190" width="465" height="58" class="box warn"/>
+  <text x="462" y="216" class="text">Cycle / missing parent / depth &gt; 16</text><text x="462" y="238" class="small">warn and use engine Default Material</text>
+  <path d="M630 162 V190" class="edge"/>
+  <text x="540" y="285" class="text">Graph instance runtime: leaf to root (maximum 16 links)</text>
+  <rect x="35" y="305" width="220" height="70" class="box blue"/>
+  <text x="145" y="333" class="text">Leaf Instance</text><text x="145" y="357" class="small">own values win first</text>
+  <rect x="300" y="305" width="220" height="70" class="box blue"/>
+  <text x="410" y="333" class="text">Parent Instances</text><text x="410" y="357" class="small">nearest value wins</text>
+  <rect x="565" y="305" width="220" height="70" class="box blue"/>
+  <text x="675" y="333" class="text">Root Graph</text><text x="675" y="357" class="small">or engine Default Material</text>
+  <rect x="830" y="305" width="215" height="70" class="box"/>
+  <text x="937" y="333" class="text">Resolved Material</text><text x="937" y="357" class="small">shader + parameter block</text>
+  <path d="M255 340 H300" class="edge"/><path d="M520 340 H565" class="edge"/><path d="M785 340 H830" class="edge"/>
+  <rect x="180" y="405" width="330" height="48" class="box warn"/>
+  <text x="345" y="426" class="small">Missing root or depth &gt; 16: Default Material handle</text>
+  <rect x="570" y="405" width="330" height="48" class="box"/>
+  <text x="735" y="426" class="small">Editor rejects known cycles and invalid parents</text>
+</svg>

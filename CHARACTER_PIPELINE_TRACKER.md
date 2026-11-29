@@ -155,6 +155,28 @@ non-scalar param as a color swatch. `Base Color Tiling`/`Normal Tiling` (`Vec2`)
 - **DoD:** the current *"source rig could not be loaded"* case shows an actionable
   message telling the user retargeting is needed (bridges into W2).
 
+### W1.5 Combine split skeletal meshes on import · ✅ DONE · *(verified in editor)*
+Root cause of the "character comes in as separate meshes" bug: the importer wrote
+**one `.lskmesh` per source mesh node** (e.g. `SK_Alpha_Joints` + `SK_Alpha_Surface`),
+so a character looked right only where something re-assembled the parts (main
+viewport); `MaterialPreview`/Rig Builder, and the asset itself, were fragmented.
+- [x] `ModelTranslator::BuildSkinnedMeshes` now **merges** all mesh nodes sharing a
+      skeleton into one `LumaSkinnedMeshData` — a submesh (section) per part, skin
+      influence ranges kept parallel to the merged vertex buffer, shared joints'
+      inverse-binds verified consistent (was previously *"combining not supported"*).
+- [x] `SkeletalFactory` writes the merged result; `MeshPipeline` plans **one asset
+      per skeleton** (named `SK_<skeleton>`) when combining.
+- [x] New **`combineSkeletalMeshes`** mesh setting, **default ON** (separate from the
+      static `combineMeshes`, which stays off so static-mesh import is unchanged);
+      opt out in the Import dialog to keep parts split.
+- [x] Tests: 2-part glTF fixture + translator-merge / pipeline-plan / factory-write
+      tests; full `[import]` suite green (915 assertions). Import-dialog layout test
+      updated for the new settings row.
+- **DoD:** ✅ re-imported a character → one `SK_<skeleton>` skeletal mesh, a section
+  per part, bound to one skeleton; renders whole, no "Skeletal Assembly / Total Parts"
+  split. Verified in-editor 2026-11-28 (screenshot). *(Changes uncommitted — layered
+  on in-progress skeletal-import WIP.)*
+
 ---
 ---
 
@@ -214,27 +236,54 @@ on Erika (skeleton Y) after both are migrated to Luma rigs — no distortion, no
   bridge (tested), in-engine smoke of LRB auto-mapper, and the Rig Builder window
   shell as an editor plugin. 4 commits on `dev` (549f6899 → a1f4138c)._
 
-### W2.1c Rig Builder window content — panels + viewport (from LRB roadmap) · 🔲 TODO
+### W2.1c Rig Builder window content — panels + viewport (from LRB roadmap) · 🟡 IN PROGRESS
 The window hosts its **own** workspace (no Home panels), per LRB spec §5/§19. Panels
 to build in Slate, driven by the vendored LRB cores (Phases 1–8 logic already exists):
-- [ ] **Character Viewport** (Vulkan) — rebuild LRB's OpenGL viewport on Luma's RHI:
-      orbit/pan/zoom, grid + axes, bone/joint viz, x-ray, picking, gizmos, wireframe/shaded,
-      skin-weight heatmap, rig-control viz. *(roadmap-independent — can start now)*
-- [ ] **Skeleton Hierarchy** — bone tree, select/create/delete/reparent/mirror (Phase 3).
-- [ ] **Rig Inspector** — bone transforms, joint limits, control properties.
-- [ ] **Bone Mapping** — humanoid/quadruped/bird/mechanical/custom templates + auto-map +
-      review/edit + validation (Phase 4).
+- [~] **Character Viewport** (Vulkan) — rebuild LRB's OpenGL viewport on Luma's RHI.
+      **Done:** renders the *selected* character (full multi-part assembly) in bind
+      pose via the shared `MaterialPreview` renderer, **drag-to-orbit**, cyan
+      **skeleton/bone overlay** with a **Show Skeleton** toggle, grid/floor + sky,
+      "select a character" empty state (verified 2026-11-28). Wheel zoom, F/R,
+      Show Mesh/Skeleton/Grid, shared level-viewport pill toolbar. **Pending:** pan,
+      x-ray, picking, gizmos, wireframe, skin-weight heatmap, rig-control viz.
+- [x] **Window shell** — rebuilt on the editor's `Slate::DockSpace` (drag-to-redock,
+      splitters, Reset Layout), level-editor menu bar/toolbar, Inspector-style Details.
+- [~] **Skeleton Hierarchy** — outliner-style bone tree, search, select, expand/collapse,
+      mapped-slot tags. **Pending:** create/delete/reparent/mirror (Phase 3 editing).
+- [~] **Rig Inspector (Details)** — character, selected bone (parent, children, bind
+      location, rig slot), camera. **Pending:** joint limits, control properties.
+- [~] **Bone Mapping** — `Luma::Rig` API (`BoneMapping.h`: templates, `AutoMapBones`,
+      `ValidateBoneMapping` over the vendored LRB mapper/validator, `[bonemapping]`
+      tests); panel with template picker, auto-map on open, per-slot searchable bone
+      picker, assign-selected/clear, required-coverage bar, validation → Console.
+      **Pending:** custom template slots, persisting the mapping (W2.2).
+- [~] **Luma Rig (control rig)** — `Luma::Rig::BuildControlRig` over the vendored
+      `RigGenerator` (control per mapped slot + root + limb pole vectors, driven
+      bone, parent chain, shape/color/size, world rest pos; `[rigbuild]` tests).
+      **Rig panel** lists controls grouped by category, selectable (reveals the
+      driven bone in the Skeleton tree); **Build Rig** in the Rig menu + toolbar;
+      Details shows the rig. **Viewport control gizmos**: bone-oriented wireframe
+      rings/boxes/diamonds/arrows in control colors, Show > Rig Controls toggle,
+      drawn through the overlay-line path. **Pending:** editing/posing controls.
 - [ ] **Skin Weight Editor** — influence viz, paint, normalize, smooth, mirror (Phase 8).
 - [ ] **Rig Asset Browser**, **Console**, **Rig Validation** panels.
 - [ ] **Control Rig Graph** (Phase 9), **Animation Timeline / Pose testing** (Phase 10).
 - **DoD:** open the Rig Builder window, import/select a character, and author a rig —
   skeleton + rig + skin-weight heatmap render and respond, matching standalone LRB.
 
-### W2.2 Migrate-on-import: source rig → Luma rig · 🔲 TODO
-- [ ] On skeletal import, run LRB bone-mapping (Humanoid template + auto-mapper +
-      validator) against the source skeleton to produce the canonical mapping.
-- [ ] Generate/attach the Luma-native rig and re-express skin weights onto it.
-- [ ] Persist the mapping so re-imports and clip imports are consistent.
+### W2.2 Migrate-on-import: source rig → Luma rig · 🟡 IN PROGRESS
+- [x] On skeletal import, auto-map the source skeleton onto the Luma humanoid rig +
+      validate (`Luma::Rig::MigrateSkeleton`), in `CreateSkeletonAsset`. Always-on.
+- [x] Generate the Luma control rig at import (shared `BuildControlRig`). NOTE: the
+      control rig drives the character's OWN bones (semantic slots), so skin weights
+      do NOT need re-expressing — compatibility is at the control/slot level.
+- [x] Persist mapping + rig as a `.lrig` JSON sidecar beside the `.lskeleton`
+      (`WriteRigDocument`/`ReadRigDocument`; `[migration]` round-trip tests). Skips
+      non-humanoid skeletons (<60% required coverage); logs result to the console.
+- [x] Load the persisted `.lrig` in the Rig Builder on open (shows the imported rig
+      + mapping, marked "imported"; bridge `LoadedSkeletonAssetPath` + `loadRig` hook).
+      Any manual edit (Auto-Map, assign, Build Rig) drops the "imported" marker.
+- [ ] Consume the rig at runtime / for animation (bind clips to the control rig).
 - **DoD:** importing Erika yields a Luma rig + validated bone map; importing the
   bot yields its own; both logged and inspectable.
 
@@ -328,3 +377,31 @@ Remaining phases (done in-engine against the vendored cores, or ported from LRB)
 - _2026-11-27 — Tracker created. W1 chosen as first increment. Diagnosed:
   engine skinning correct; retarget is the deformation root cause; Inspector
   Vec2-as-color confirmed; LRB has no retarget phase yet._
+- _2026-11-28 — **W1.5 done**: skeletal import now merges split parts sharing a
+  skeleton into one `.lskmesh` (section per part); new `combineSkeletalMeshes`
+  setting default ON; `[import]` suite green (915 assertions); verified in-editor.
+  **W2.1c Character Viewport** partially done: selected character (whole assembly)
+  + skeleton overlay + orbit render in the Rig Builder window. All uncommitted
+  (layered on in-progress skeletal-import WIP)._
+- _2026-11-28 — Rig Builder window rebuilt on `Slate::DockSpace` with level-editor
+  chrome (viewport pill widgets moved to `Slate/ViewportToolbar.h`, shared with the
+  level viewport). **Bone Mapping** built: `Luma::Rig` mapping API + panel; `[rig]`
+  suite green (8 cases / 61 assertions). Mapping is per-session (not persisted yet).
+  Uncommitted._
+- _2026-11-28 — **Luma Rig generation** wired: `BuildControlRig` exposes the
+  vendored `RigGenerator` in plain engine types; Rig Builder gets a Rig panel +
+  Build Rig action (validates the mapping first, reports to Console). `[rig]`
+  suite green (9 cases / 84 assertions). Next: run mapping+rig at skeletal import
+  and persist them (W2.2 import-time); viewport control gizmos. Uncommitted._
+- _2026-11-28 — Viewport control gizmos added (oriented single-ring FK controls,
+  sized down to limb scale). Rig Builder now renders through its OWN preview scene
+  (`m_characterPreview`), separate from the material/thumbnail preview, per review.
+  `[rig]` green (9/84). Uncommitted._
+- _2026-11-28 — **W2.2 import-time done**: skeletal import now auto-maps + validates +
+  builds the Luma control rig and writes a `.lrig` sidecar next to the skeleton
+  (`Engine/Rig/Migration.*`; hook in `SkeletalFactory::CreateSkeletonAsset`;
+  AssetImport now links Luma::Rig). Non-humanoid skeletons skipped. `[rig]` green
+  (12 cases / 111 assertions). Next: load the `.lrig` in the Rig Builder on open.
+  Uncommitted._
+- _2026-11-28 — Rig Builder now loads the persisted `.lrig` on character open
+  (falls back to live auto-map when none). `[rig]` green (12/111). Uncommitted._

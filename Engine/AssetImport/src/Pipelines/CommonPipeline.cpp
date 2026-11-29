@@ -16,6 +16,7 @@ void DefineCommonPipeline(SettingsBlock& block) {
     add("prefixMaterial", "Material Prefix", FieldType::String, "M_");
     add("prefixTexture", "Texture Prefix", FieldType::String, "T_");
     add("prefixSound", "Sound Prefix", FieldType::String, "S_");
+    add("prefixAnimation", "Animation Prefix", FieldType::String, "A_");
 
     SettingField conflict;
     conflict.key = "conflict";
@@ -28,7 +29,8 @@ void DefineCommonPipeline(SettingsBlock& block) {
     SettingField subfolders;
     subfolders.key = "subfolders";
     subfolders.label = "Create Sub-folders";
-    subfolders.tooltip = "Put imported assets in Meshes/, Materials/, Textures/ and Sounds/ sub-folders.";
+    subfolders.tooltip =
+        "Put imported assets in Meshes/, Materials/, Textures/, Sounds/ and Animations/ sub-folders.";
     subfolders.category = "Common";
     subfolders.type = FieldType::Bool;
     block.Define(std::move(subfolders), false);
@@ -41,7 +43,8 @@ void DefineCommonPipeline(SettingsBlock& block) {
     } folders[] = {{"folderMeshes", "Meshes Folder", "Meshes"},
                    {"folderMaterials", "Materials Folder", "Materials"},
                    {"folderTextures", "Textures Folder", "Textures"},
-                   {"folderSounds", "Sounds Folder", "Sounds"}};
+                   {"folderSounds", "Sounds Folder", "Sounds"},
+                   {"folderAnimations", "Animations Folder", "Animations"}};
     for (const auto& folder : folders) {
         SettingField field;
         field.key = folder.key;

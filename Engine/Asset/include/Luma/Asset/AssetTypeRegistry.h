@@ -11,6 +11,7 @@ namespace Luma {
 class ThumbnailRenderer;
 struct AssetOpenContext {
     std::function<void(const std::filesystem::path&)> openMaterial;
+    std::function<void(const std::filesystem::path&)> openCanvas;
 };
 
 struct AssetTypeDesc {

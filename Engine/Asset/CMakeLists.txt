@@ -26,11 +26,15 @@ add_library(LumaAsset ${LUMA_LIBRARY_TYPE}
     src/AssetMetadata.cpp
     src/TextureColorSpace.cpp
     src/AssetDependencyManager.cpp
+    src/LumaAnimation.cpp
+    src/LumaSkeletalMesh.cpp
     src/ThumbnailRenderingInfo.cpp
     src/ThumbnailRenderer.cpp
     src/TextureThumbnailRenderer.cpp
     src/SoundThumbnailRenderer.cpp
     src/MeshThumbnailRenderer.cpp
+    src/SkeletonThumbnailRenderer.cpp
+    src/SkeletalMeshThumbnailRenderer.cpp
     src/MaterialThumbnailRenderer.cpp
     src/ImageDecode.cpp
 )

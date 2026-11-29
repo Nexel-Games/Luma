@@ -2,6 +2,8 @@
 
 #include <filesystem>
 #include <functional>
+#include <span>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -101,6 +103,8 @@ struct PanelContext {
     std::function<void(Entity)> onDuplicateEntity;
     std::function<void(Entity)> onDeleteEntity;
     std::function<void(Entity)> onFocusEntity;
+    // Double-click an actor to open its dedicated asset editor, when one exists.
+    std::function<void(Entity)> onOpenEntity;
     std::function<void(Entity)> onCutEntities;
     std::function<void(Entity)> onCopyEntities;
     // `asChild` pastes under the actor; otherwise as a sibling (or at the root
@@ -135,14 +139,35 @@ struct PanelContext {
     // Material slots of an actor's static mesh (name + the mesh's own
     // material per section); empty for primitives or a mesh not loaded yet.
     std::function<std::vector<MeshSlotInfo>(Entity)> meshSections;
-    // Virtual paths of every static mesh (.lmesh) asset.
+    // Virtual paths of every static and skeletal mesh asset.
     std::function<std::vector<std::string>()> listMeshes;
+    std::function<bool(const std::string&)> isSkeletalMesh;
+    std::function<std::vector<std::string>()> listAnimations;
+    std::function<std::vector<std::string>()> listAnimationBlueprints;
+    // Resolves a skeleton virtual path to its associated preview skeletal mesh.
+    std::function<std::string(const std::string& skeletonPath)> previewMeshForSkeleton;
+    // Resolves a virtual asset path to its on-disk package file.
+    std::function<std::optional<std::filesystem::path>(const std::string&)> resolveAssetFile;
     // Renders a material on a preview shape (0 sphere, 1 cube, 2 plane,
     // 3 cylinder) orbiting by yaw/pitch at width x height; `sky` shows the sky
     // backdrop (else a dark studio). Returns the UI texture (0 = unavailable).
     std::function<TextureHandle(const std::string& materialPath, int shape, f32 yaw,
                                 f32 pitch, u32 width, u32 height, bool sky)>
         renderMaterialPreview;
+    // Renders a skeletal mesh asset in the shared studio preview scene.
+    std::function<TextureHandle(const std::string& skeletonPath, const std::string& previewMeshPath,
+                                const std::string& animationPath,
+                                f64 animationTime, f32 yaw, f32 pitch,
+                                f32 zoom, f32 panX, f32 panY, u32 width, u32 height,
+                                bool showSky, bool showFloor,
+                                bool postProcessing, int lightingMode)>
+        renderSkeletalMeshPreview;
+    std::function<TextureHandle(const std::string& skeletonPath, const std::string& previewMeshPath,
+                                std::span<const Math::Mat4> localPose,
+                                f32 yaw, f32 pitch, f32 zoom, f32 panX, f32 panY,
+                                u32 width, u32 height, bool showSky, bool showFloor,
+                                bool postProcessing, int lightingMode)>
+        renderSkeletalPosePreview;
     // Thumbnail texture for an asset virtual path (0 while unavailable).
     std::function<TextureHandle(const std::string& assetPath)> assetThumbnail;
     // Virtual paths of every texture / material (+ instance) asset.
@@ -150,6 +175,7 @@ struct PanelContext {
     std::function<std::vector<std::string>()> listMaterials;
     // Opens an asset's editor (e.g. a Material Editor tab).
     std::function<void(const std::string& assetPath)> onOpenAsset;
+    std::function<void(const std::filesystem::path&)> onOpenCanvas;
     // Opens an asset in a named editor ("instance" = Material Instance
     // Editor, "material" = node-graph Material Editor): Open With.
     std::function<void(const std::string& assetPath, const std::string& editor)> onOpenAssetWith;
@@ -180,6 +206,8 @@ struct PanelContext {
     std::function<std::string(const std::filesystem::path& file)> virtualPathOf;
     // Content Browser material workflows (each saves the asset and opens it).
     std::function<void(const std::filesystem::path& folder)> onCreateMaterial;
+    std::function<void(const std::filesystem::path& folder)> onCreateCanvas;
+    std::function<void(const std::filesystem::path& folder)> onCreateAnimationBlueprint;
     std::function<void(const std::string& parent, const std::filesystem::path& folder)>
         onCreateMaterialInstance;
     // Builds a material from the texture set `texture` belongs to.

@@ -64,6 +64,8 @@ public:
                         f32 rotationRad, Color color,
                         const Rect& uv = Rect{0.0f, 0.0f, 1.0f, 1.0f});
     void AddText(const Font& font, Vec2 pos, std::string_view text, Color color);
+    // Composites another UI surface into this list, preserving its batches and clips.
+    void AppendSurface(const UIDrawData& surface, Vec2 origin, f32 scale);
 
     // Layering: commands are independent ranges, so a block of them can be
     // lifted above everything recorded later (modal dialogs draw on top of

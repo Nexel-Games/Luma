@@ -2,6 +2,7 @@
 
 #include "Luma/AssetImport/Translators/AxisConversion.h"
 #include "Luma/Core/Log.h"
+#include "Luma/Math/Transform.h"
 
 #include <assimp/Importer.hpp>
 #include <assimp/config.h>
@@ -20,6 +21,7 @@
 #include <cmath>
 #include <cstring>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 namespace Luma::Import {
@@ -69,9 +71,10 @@ void CollectMeshNodes(const aiNode* node, const aiMatrix4x4& parent, std::vector
         item.name = CleanNodeName(node->mName.C_Str());
         item.world = world;
         item.meshes.assign(node->mMeshes, node->mMeshes + node->mNumMeshes);
-        if (!item.name.empty()) {
-            out.push_back(std::move(item));
+        if (item.name.empty()) {
+            item.name = "Mesh_" + std::to_string(item.meshes.front());
         }
+        out.push_back(std::move(item));
     }
     for (unsigned i = 0; i < node->mNumChildren; ++i) {
         CollectMeshNodes(node->mChildren[i], world, out);
@@ -155,6 +158,69 @@ Math::Vec3 TransformNormal(const Math::Mat4& m, Math::Vec3 n) {
                             c20 * n.x + c21 * n.y + c22 * n.z});
 }
 
+Math::Mat4 ToMathMatrix(const aiMatrix4x4& source) {
+    Math::Mat4 result;
+    result.m[0] = source.a1;
+    result.m[1] = source.b1;
+    result.m[2] = source.c1;
+    result.m[3] = source.d1;
+    result.m[4] = source.a2;
+    result.m[5] = source.b2;
+    result.m[6] = source.c2;
+    result.m[7] = source.d2;
+    result.m[8] = source.a3;
+    result.m[9] = source.b3;
+    result.m[10] = source.c3;
+    result.m[11] = source.d3;
+    result.m[12] = source.a4;
+    result.m[13] = source.b4;
+    result.m[14] = source.c4;
+    result.m[15] = source.d4;
+    return result;
+}
+
+bool TryInverse(const Math::Mat4& matrix, Math::Mat4& inverse) {
+    inverse = Math::Inverse(matrix);
+    const Math::Mat4 product = matrix * inverse;
+    const Math::Mat4 identity = Math::Mat4::Identity();
+    for (usize i = 0; i < 16; ++i) {
+        if (!std::isfinite(product.m[i]) || std::fabs(product.m[i] - identity.m[i]) > 1.0e-3f) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool MatricesNearlyEqual(const Math::Mat4& left, const Math::Mat4& right) {
+    for (usize i = 0; i < 16; ++i) {
+        if (std::fabs(left.m[i] - right.m[i]) > 1.0e-4f) {
+            return false;
+        }
+    }
+    return true;
+}
+
+aiMatrix4x4 NodeWorldTransform(const aiNode* node) {
+    if (node->mParent == nullptr) {
+        return node->mTransformation;
+    }
+    return NodeWorldTransform(node->mParent) * node->mTransformation;
+}
+
+void CollectNodesByName(const aiNode* node,
+                        std::unordered_map<std::string, std::vector<const aiNode*>>& nodesByName) {
+    if (node == nullptr) {
+        return;
+    }
+    const std::string name = CleanNodeName(node->mName.C_Str());
+    if (!name.empty()) {
+        nodesByName[name].push_back(node);
+    }
+    for (unsigned i = 0; i < node->mNumChildren; ++i) {
+        CollectNodesByName(node->mChildren[i], nodesByName);
+    }
+}
+
 SourceAxes AxesFor(const aiScene& scene, ModelPayloadOptions::AxisOverride overrideAxis) {
     SourceAxes axes = AxesFromAssimpMetadata(scene);
     if (overrideAxis == ModelPayloadOptions::AxisOverride::YUp) {
@@ -196,6 +262,26 @@ void ApplyPivot(Luma::LumaMeshData& mesh, ModelPayloadOptions::Pivot pivot) {
         vertex.position = vertex.position - shift;
     }
     mesh.ComputeBounds();
+}
+
+void ApplySkinPivot(Luma::LumaSkinnedMeshData& mesh, ModelPayloadOptions::Pivot pivot) {
+    if (pivot == ModelPayloadOptions::Pivot::Source || mesh.mesh.vertices.empty()) {
+        mesh.mesh.ComputeBounds();
+        return;
+    }
+    mesh.mesh.ComputeBounds();
+    const Math::Vec3 shift =
+        pivot == ModelPayloadOptions::Pivot::BoundsCenter
+            ? mesh.mesh.bounds.center
+            : Math::Vec3{mesh.mesh.bounds.center.x, mesh.mesh.bounds.min.y, mesh.mesh.bounds.center.z};
+    for (Luma::LumaVertex& vertex : mesh.mesh.vertices) {
+        vertex.position = vertex.position - shift;
+    }
+    const Math::Mat4 undoPivot = Math::Translate(shift);
+    for (Math::Mat4& inverseBind : mesh.skin.inverseBindMatrices) {
+        inverseBind = inverseBind * undoPivot;
+    }
+    mesh.mesh.ComputeBounds();
 }
 
 std::string FormatHint(const aiTexture& tex) {
@@ -567,12 +653,35 @@ bool ModelTranslator::Translate(const std::filesystem::path& file, ImportScene& 
 
     std::vector<MeshNode> meshes;
     CollectMeshNodes(scene->mRootNode, aiMatrix4x4(), meshes);
+    bool hasSkinnedMeshes = false;
+    for (const MeshNode& meshNode : meshes) {
+        for (unsigned index : meshNode.meshes) {
+            const aiMesh* mesh = scene->mMeshes[index];
+            hasSkinnedMeshes = hasSkinnedMeshes || (mesh != nullptr && mesh->mNumBones > 0);
+        }
+    }
+
+    NodeId skeletonId = kNone;
+    if (hasSkinnedMeshes) {
+        ImportNode skeleton;
+        skeleton.kind = NodeKind::Skeleton;
+        skeleton.name = file.stem().string() + "_Skeleton";
+        skeleton.sourceFile = file;
+        skeleton.parent = fileId;
+        skeletonId = out.AddNode(std::move(skeleton));
+    }
     for (const MeshNode& meshNode : meshes) {
         ImportNode node;
-        node.kind = NodeKind::Mesh;
+        bool isSkinned = false;
+        for (unsigned index : meshNode.meshes) {
+            const aiMesh* mesh = scene->mMeshes[index];
+            isSkinned = isSkinned || (mesh != nullptr && mesh->mNumBones > 0);
+        }
+        node.kind = isSkinned ? NodeKind::SkeletalMesh : NodeKind::Mesh;
         node.name = meshNode.name;
         node.sourceFile = file;
         node.parent = fileId;
+        node.skeleton = isSkinned ? skeletonId : kNone;
         for (unsigned index : meshNode.meshes) {
             const aiMesh* mesh = scene->mMeshes[index];
             if (mesh == nullptr) {
@@ -588,6 +697,24 @@ bool ModelTranslator::Translate(const std::filesystem::path& file, ImportScene& 
                 node.meshMaterials.push_back(materialIds[mesh->mMaterialIndex]);
             }
         }
+        out.AddNode(std::move(node));
+    }
+
+    for (unsigned index = 0; index < scene->mNumAnimations; ++index) {
+        const aiAnimation* animation = scene->mAnimations[index];
+        if (animation == nullptr) {
+            continue;
+        }
+        ImportNode node;
+        node.kind = NodeKind::AnimationClip;
+        node.name = CleanNodeName(animation->mName.C_Str());
+        if (node.name.empty()) {
+            node.name = "Animation_" + std::to_string(index);
+        }
+        node.sourceFile = file;
+        node.parent = fileId;
+        node.skeleton = skeletonId;
+        node.sourceIndex = index;
         out.AddNode(std::move(node));
     }
 
@@ -692,6 +819,539 @@ std::vector<Luma::LumaMeshData> ModelTranslator::BuildMeshes(const std::filesyst
         }
         ApplyPivot(mesh, options.pivot);
         result.push_back(std::move(mesh));
+    }
+    return result;
+}
+
+std::vector<Luma::LumaSkinnedMeshData> ModelTranslator::BuildSkinnedMeshes(
+    const std::filesystem::path& file, const std::vector<std::string>& meshNodeNames,
+    const ModelPayloadOptions& options, Luma::LumaSkeletonData& skeleton, std::string* error,
+    ModelPayloadCache* cache) {
+    if (error != nullptr) {
+        error->clear();
+    }
+    skeleton = {};
+
+    Assimp::Importer importer;
+    const aiScene* scene = nullptr;
+    if (cache != nullptr) {
+        const std::string key = file.lexically_normal().generic_string();
+        if (cache->m_entry == nullptr || !cache->m_entry->Matches(key, options)) {
+            cache->m_entry.reset();
+            auto entry = std::make_unique<ModelPayloadCache::Entry>();
+            entry->scene = ReadForPayload(entry->importer, file, options, error);
+            if (entry->scene == nullptr) {
+                return {};
+            }
+            entry->path = key;
+            entry->importNormals = options.importNormals;
+            entry->smoothingAngleDeg = options.smoothingAngleDeg;
+            entry->computeTangents = options.computeTangents;
+            ++cache->m_reads;
+            cache->m_entry = std::move(entry);
+        }
+        scene = cache->m_entry->scene;
+    } else {
+        scene = ReadForPayload(importer, file, options, error);
+    }
+    if (scene == nullptr || scene->mRootNode == nullptr) {
+        return {};
+    }
+
+    std::vector<MeshNode> meshNodes;
+    CollectMeshNodes(scene->mRootNode, aiMatrix4x4(), meshNodes);
+    std::unordered_map<std::string, usize> meshNodeByName;
+    for (usize i = 0; i < meshNodes.size(); ++i) {
+        meshNodeByName.emplace(meshNodes[i].name, i);
+    }
+
+    std::vector<const MeshNode*> selected;
+    if (meshNodeNames.empty()) {
+        for (const MeshNode& node : meshNodes) {
+            const bool hasBones = std::any_of(node.meshes.begin(), node.meshes.end(), [&](unsigned index) {
+                const aiMesh* mesh = scene->mMeshes[index];
+                return mesh != nullptr && mesh->mNumBones > 0;
+            });
+            if (hasBones) {
+                selected.push_back(&node);
+            }
+        }
+    } else {
+        selected.reserve(meshNodeNames.size());
+        for (const std::string& name : meshNodeNames) {
+            const auto found = meshNodeByName.find(name);
+            if (found == meshNodeByName.end()) {
+                Fail(error, "Mesh node '" + name + "' was not found in " + file.filename().string());
+                return {};
+            }
+            selected.push_back(&meshNodes[found->second]);
+        }
+    }
+    if (selected.empty()) {
+        Fail(error, "No skinned mesh nodes were found in " + file.filename().string());
+        return {};
+    }
+
+    std::unordered_map<std::string, std::vector<const aiNode*>> nodesByName;
+    CollectNodesByName(scene->mRootNode, nodesByName);
+    std::unordered_set<const aiNode*> includedNodes;
+    for (const MeshNode* node : selected) {
+        for (unsigned meshIndex : node->meshes) {
+            const aiMesh* mesh = scene->mMeshes[meshIndex];
+            if (mesh == nullptr || mesh->mNumBones == 0) {
+                Fail(error, "Selected skeletal mesh node contains a mesh without skin weights");
+                return {};
+            }
+            for (unsigned boneIndex = 0; boneIndex < mesh->mNumBones; ++boneIndex) {
+                const aiBone* bone = mesh->mBones[boneIndex];
+                if (bone == nullptr) {
+                    Fail(error, "Source mesh contains a null bone");
+                    return {};
+                }
+                const std::string boneName = CleanNodeName(bone->mName.C_Str());
+                const auto found = nodesByName.find(boneName);
+                if (found == nodesByName.end()) {
+                    Fail(error, "Bone '" + boneName + "' has no matching scene node");
+                    return {};
+                }
+                if (found->second.size() != 1) {
+                    Fail(error, "Bone '" + boneName + "' matches multiple scene nodes");
+                    return {};
+                }
+                for (const aiNode* parent = found->second.front(); parent != nullptr;
+                     parent = parent->mParent) {
+                    includedNodes.insert(parent);
+                }
+            }
+        }
+    }
+
+    const Math::Mat4 sourceToLuma =
+        UserTransform(options) * SourceToLuma(AxesFor(*scene, options.axis));
+    Math::Mat4 inverseSourceToLuma;
+    if (!TryInverse(sourceToLuma, inverseSourceToLuma)) {
+        Fail(error, "Skeletal import transform is not invertible");
+        return {};
+    }
+
+    skeleton.name = file.stem().string() + "_Skeleton";
+    std::unordered_map<const aiNode*, u32> jointIndices;
+    auto appendSkeletonNodes = [&](auto&& self, const aiNode* node, i32 parentIndex) -> void {
+        i32 childParent = parentIndex;
+        if (includedNodes.find(node) != includedNodes.end()) {
+            Luma::LumaJoint joint;
+            joint.name = CleanNodeName(node->mName.C_Str());
+            if (joint.name.empty()) {
+                joint.name = "Joint_" + std::to_string(skeleton.joints.size());
+            }
+            joint.parentIndex = parentIndex;
+            joint.localBindTransform =
+                sourceToLuma * ToMathMatrix(node->mTransformation) * inverseSourceToLuma;
+            childParent = static_cast<i32>(skeleton.joints.size());
+            jointIndices.emplace(node, static_cast<u32>(childParent));
+            skeleton.joints.push_back(std::move(joint));
+        }
+        for (unsigned i = 0; i < node->mNumChildren; ++i) {
+            self(self, node->mChildren[i], childParent);
+        }
+    };
+    appendSkeletonNodes(appendSkeletonNodes, scene->mRootNode, -1);
+    if (!skeleton.IsValid(error)) {
+        return {};
+    }
+
+    std::vector<Math::Mat4> defaultInverseBind(skeleton.joints.size());
+    std::vector<const aiNode*> jointNodes(skeleton.joints.size(), nullptr);
+    auto collectJointNodes = [&](auto&& self, const aiNode* node) -> void {
+        const auto found = jointIndices.find(node);
+        if (found != jointIndices.end()) {
+            jointNodes[found->second] = node;
+        }
+        for (unsigned i = 0; i < node->mNumChildren; ++i) {
+            self(self, node->mChildren[i]);
+        }
+    };
+    collectJointNodes(collectJointNodes, scene->mRootNode);
+    for (usize i = 0; i < jointNodes.size(); ++i) {
+        Math::Mat4 inverseJointWorld;
+        const Math::Mat4 jointWorld = ToMathMatrix(NodeWorldTransform(jointNodes[i]));
+        if (!TryInverse(jointWorld, inverseJointWorld)) {
+            Fail(error, "Skeleton contains a non-invertible joint transform");
+            return {};
+        }
+        defaultInverseBind[i] = sourceToLuma * inverseJointWorld * inverseSourceToLuma;
+    }
+
+    const AssetId skeletonAsset =
+        MakeAssetIdFromKey(file.lexically_normal().generic_string() + "#skeleton");
+
+    // Appends one mesh node's geometry (as new submeshes) and skin weights onto
+    // `skinned`, keeping the skin arrays parallel to the growing vertex buffer.
+    // Works for a single mesh and for accumulating several nodes into one mesh
+    // (Combine Meshes). `hasImportedInverseBind` tracks which joints already got
+    // an inverse-bind so shared joints stay consistent across parts.
+    auto appendNode = [&](Luma::LumaSkinnedMeshData& skinned,
+                          std::vector<bool>& hasImportedInverseBind, const MeshNode* node) -> bool {
+        const Math::Mat4 meshWorld = ToMathMatrix(node->world);
+        Math::Mat4 inverseMeshWorld;
+        if (!TryInverse(meshWorld, inverseMeshWorld)) {
+            Fail(error, "Skinned mesh node '" + node->name + "' has a non-invertible transform");
+            return false;
+        }
+
+        for (unsigned meshIndex : node->meshes) {
+            const aiMesh* sourceMesh = scene->mMeshes[meshIndex];
+            AppendMesh(*scene, *node, meshIndex, sourceToLuma, options.flipUVs, skinned.mesh);
+
+            std::vector<std::unordered_map<u32, f32>> vertexWeights(sourceMesh->mNumVertices);
+            for (unsigned boneIndex = 0; boneIndex < sourceMesh->mNumBones; ++boneIndex) {
+                const aiBone* bone = sourceMesh->mBones[boneIndex];
+                const std::string boneName = CleanNodeName(bone->mName.C_Str());
+                const aiNode* boneNode = nodesByName[boneName].front();
+                const auto jointFound = jointIndices.find(boneNode);
+                if (jointFound == jointIndices.end()) {
+                    Fail(error, "Bone '" + boneName + "' was omitted from the skeleton");
+                    return false;
+                }
+                const u32 jointIndex = jointFound->second;
+                const Math::Mat4 inverseBind =
+                    sourceToLuma * ToMathMatrix(bone->mOffsetMatrix) * inverseMeshWorld *
+                    inverseSourceToLuma;
+                if (hasImportedInverseBind[jointIndex] &&
+                    !MatricesNearlyEqual(skinned.skin.inverseBindMatrices[jointIndex], inverseBind)) {
+                    Fail(error, "Bone '" + boneName + "' has inconsistent inverse-bind matrices");
+                    return false;
+                }
+                skinned.skin.inverseBindMatrices[jointIndex] = inverseBind;
+                hasImportedInverseBind[jointIndex] = true;
+
+                for (unsigned weightIndex = 0; weightIndex < bone->mNumWeights; ++weightIndex) {
+                    const aiVertexWeight& sourceWeight = bone->mWeights[weightIndex];
+                    if (sourceWeight.mVertexId >= sourceMesh->mNumVertices ||
+                        !std::isfinite(sourceWeight.mWeight) || sourceWeight.mWeight < 0.0f) {
+                        Fail(error, "Source mesh contains an invalid skin influence");
+                        return false;
+                    }
+                    if (sourceWeight.mWeight > 0.0f) {
+                        f32& weight = vertexWeights[sourceWeight.mVertexId][jointIndex];
+                        weight += sourceWeight.mWeight;
+                        if (!std::isfinite(weight)) {
+                            Fail(error, "Source skin weights overflowed during import");
+                            return false;
+                        }
+                    }
+                }
+            }
+
+            for (unsigned vertexIndex = 0; vertexIndex < sourceMesh->mNumVertices; ++vertexIndex) {
+                std::vector<Luma::LumaBoneInfluence> influences;
+                influences.reserve(vertexWeights[vertexIndex].size());
+                f32 totalWeight = 0.0f;
+                for (const auto& [jointIndex, weight] : vertexWeights[vertexIndex]) {
+                    if (weight > 0.0f) {
+                        influences.push_back({jointIndex, weight});
+                        totalWeight += weight;
+                    }
+                }
+                if (!std::isfinite(totalWeight) || totalWeight <= 0.0f) {
+                    Fail(error, "Source mesh contains a vertex with no positive skin weights");
+                    return false;
+                }
+                std::sort(influences.begin(), influences.end(),
+                          [](const Luma::LumaBoneInfluence& left, const Luma::LumaBoneInfluence& right) {
+                              if (left.weight != right.weight) {
+                                  return left.weight > right.weight;
+                              }
+                              return left.jointIndex < right.jointIndex;
+                          });
+
+                Luma::LumaVertexInfluenceRange range;
+                range.offset = static_cast<u32>(skinned.skin.influences.size());
+                for (Luma::LumaBoneInfluence& influence : influences) {
+                    influence.weight /= totalWeight;
+                    skinned.skin.influences.push_back(influence);
+                }
+                range.count = static_cast<u32>(influences.size());
+                skinned.skin.vertexInfluenceRanges.push_back(range);
+            }
+        }
+        return true;
+    };
+
+    std::vector<Luma::LumaSkinnedMeshData> result;
+    if (options.combineMeshes) {
+        // One skinned mesh: every part sharing this skeleton becomes a section,
+        // so a character exported as split meshes (e.g. body + accessories) is a
+        // single asset bound to one rig.
+        Luma::LumaSkinnedMeshData skinned;
+        skinned.mesh.name =
+            selected.size() == 1 ? selected.front()->name : file.stem().string();
+        skinned.mesh.sourceFile = file.string();
+        skinned.skin.skeletonAsset = skeletonAsset;
+        skinned.skin.inverseBindMatrices = defaultInverseBind;
+        std::vector<bool> hasImportedInverseBind(skeleton.joints.size(), false);
+        for (const MeshNode* node : selected) {
+            if (!appendNode(skinned, hasImportedInverseBind, node)) {
+                return {};
+            }
+        }
+        ApplySkinPivot(skinned, options.pivot);
+        if (!skinned.IsValid(skeleton, error)) {
+            return {};
+        }
+        result.push_back(std::move(skinned));
+        return result;
+    }
+
+    result.reserve(selected.size());
+    for (const MeshNode* node : selected) {
+        Luma::LumaSkinnedMeshData skinned;
+        skinned.mesh.name = node->name;
+        skinned.mesh.sourceFile = file.string();
+        skinned.skin.skeletonAsset = skeletonAsset;
+        skinned.skin.inverseBindMatrices = defaultInverseBind;
+        std::vector<bool> hasImportedInverseBind(skeleton.joints.size(), false);
+        if (!appendNode(skinned, hasImportedInverseBind, node)) {
+            return {};
+        }
+        ApplySkinPivot(skinned, options.pivot);
+        if (!skinned.IsValid(skeleton, error)) {
+            return {};
+        }
+        result.push_back(std::move(skinned));
+    }
+    return result;
+}
+
+namespace {
+
+Math::Mat4 AnimationKeyTransform(const aiVector3D& position, const aiQuaternion& rotation,
+                                 const aiVector3D& scale) {
+    return Math::Translate({position.x, position.y, position.z}) *
+           Math::Quat{rotation.x, rotation.y, rotation.z, rotation.w}.ToMat4() *
+           Math::Scale({scale.x, scale.y, scale.z});
+}
+
+aiVector3D SampleVectorKeys(const aiVectorKey* keys, unsigned count, f64 ticks,
+                            const aiVector3D& fallback) {
+    if (count == 0) {
+        return fallback;
+    }
+    const aiVectorKey* end = keys + count;
+    const auto upper = std::upper_bound(keys, end, ticks,
+                                        [](f64 time, const aiVectorKey& key) {
+                                            return time < key.mTime;
+                                        });
+    if (upper == keys) {
+        return keys[0].mValue;
+    }
+    if (upper == end) {
+        return keys[count - 1].mValue;
+    }
+    const aiVectorKey& right = *upper;
+    const aiVectorKey& left = *(upper - 1);
+    const f32 amount = static_cast<f32>((ticks - left.mTime) / (right.mTime - left.mTime));
+    return left.mValue + (right.mValue - left.mValue) * amount;
+}
+
+aiQuaternion SampleRotationKeys(const aiQuatKey* keys, unsigned count, f64 ticks,
+                                const aiQuaternion& fallback) {
+    if (count == 0) {
+        return fallback;
+    }
+    const aiQuatKey* end = keys + count;
+    const auto upper = std::upper_bound(keys, end, ticks,
+                                        [](f64 time, const aiQuatKey& key) {
+                                            return time < key.mTime;
+                                        });
+    if (upper == keys) {
+        return keys[0].mValue;
+    }
+    if (upper == end) {
+        return keys[count - 1].mValue;
+    }
+    const aiQuatKey& right = *upper;
+    const aiQuatKey& left = *(upper - 1);
+    const f32 amount = static_cast<f32>((ticks - left.mTime) / (right.mTime - left.mTime));
+    const Math::Quat interpolated = Math::Slerp(
+        {left.mValue.x, left.mValue.y, left.mValue.z, left.mValue.w},
+        {right.mValue.x, right.mValue.y, right.mValue.z, right.mValue.w}, amount);
+    return {interpolated.w, interpolated.x, interpolated.y, interpolated.z};
+}
+
+}  // namespace
+
+std::vector<Luma::LumaAnimationClipData> ModelTranslator::BuildAnimations(
+    const std::filesystem::path& file, const Luma::LumaSkeletonData& skeleton,
+    const Luma::AssetId& skeletonAsset, const ModelPayloadOptions& options,
+    std::string* error, ModelPayloadCache* cache) {
+    if (error != nullptr) {
+        error->clear();
+    }
+    if (!skeleton.IsValid(error) || !skeletonAsset.IsValid()) {
+        if (error != nullptr && error->empty()) {
+            *error = "Animation import has no valid skeleton asset reference";
+        }
+        return {};
+    }
+
+    Assimp::Importer importer;
+    const aiScene* scene = nullptr;
+    if (cache != nullptr) {
+        const std::string key = file.lexically_normal().generic_string();
+        if (cache->m_entry == nullptr || !cache->m_entry->Matches(key, options)) {
+            cache->m_entry.reset();
+            auto entry = std::make_unique<ModelPayloadCache::Entry>();
+            entry->scene = ReadForPayload(entry->importer, file, options, error);
+            if (entry->scene == nullptr) {
+                return {};
+            }
+            entry->path = key;
+            entry->importNormals = options.importNormals;
+            entry->smoothingAngleDeg = options.smoothingAngleDeg;
+            entry->computeTangents = options.computeTangents;
+            ++cache->m_reads;
+            cache->m_entry = std::move(entry);
+        }
+        scene = cache->m_entry->scene;
+    } else {
+        scene = ReadForPayload(importer, file, options, error);
+    }
+    if (scene == nullptr || scene->mRootNode == nullptr || scene->mNumAnimations == 0) {
+        Fail(error, "No animation clips were found in " + file.filename().string());
+        return {};
+    }
+
+    std::unordered_map<std::string, std::vector<u32>> jointsByName;
+    for (u32 i = 0; i < skeleton.joints.size(); ++i) {
+        jointsByName[skeleton.joints[i].name].push_back(i);
+    }
+    const Math::Mat4 sourceToLuma =
+        UserTransform(options) * SourceToLuma(AxesFor(*scene, options.axis));
+    Math::Mat4 inverseSourceToLuma;
+    if (!TryInverse(sourceToLuma, inverseSourceToLuma)) {
+        Fail(error, "Animation import transform is not invertible");
+        return {};
+    }
+
+    std::vector<Luma::LumaAnimationClipData> result;
+    result.reserve(scene->mNumAnimations);
+    for (unsigned animationIndex = 0; animationIndex < scene->mNumAnimations; ++animationIndex) {
+        const aiAnimation* source = scene->mAnimations[animationIndex];
+        if (source == nullptr) {
+            Fail(error, "Source model contains a null animation clip");
+            return {};
+        }
+        Luma::LumaAnimationClipData animation;
+        animation.name = CleanNodeName(source->mName.C_Str());
+        if (animation.name.empty()) {
+            animation.name = "Animation_" + std::to_string(animationIndex);
+        }
+        animation.skeletonAsset = skeletonAsset;
+        const f64 ticksPerSecond =
+            std::isfinite(source->mTicksPerSecond) && source->mTicksPerSecond > 0.0
+                ? source->mTicksPerSecond
+                : 25.0;
+        animation.durationSeconds = std::max(0.0, source->mDuration / ticksPerSecond);
+
+        std::unordered_set<u32> animatedJoints;
+        for (unsigned channelIndex = 0; channelIndex < source->mNumChannels; ++channelIndex) {
+            const aiNodeAnim* channel = source->mChannels[channelIndex];
+            if (channel == nullptr) {
+                continue;
+            }
+            const std::string name = CleanNodeName(channel->mNodeName.C_Str());
+            const auto joint = jointsByName.find(name);
+            if (joint == jointsByName.end()) {
+                continue;
+            }
+            if (joint->second.size() != 1) {
+                Fail(error, "Animation channel '" + name + "' matches multiple skeleton joints");
+                return {};
+            }
+            const u32 jointIndex = joint->second.front();
+            if (!animatedJoints.insert(jointIndex).second) {
+                Fail(error, "Animation contains duplicate channels for joint '" + name + "'");
+                return {};
+            }
+
+            Math::Vec3 bindPosition;
+            Math::Quat bindRotation;
+            Math::Vec3 bindScale;
+            const Math::Mat4 sourceBind = inverseSourceToLuma *
+                                          skeleton.joints[jointIndex].localBindTransform *
+                                          sourceToLuma;
+            if (!Math::DecomposeTRS(sourceBind, bindPosition, bindRotation, bindScale)) {
+                Fail(error, "Skeleton bind transform cannot be decomposed for animation channel '" +
+                                name + "'");
+                return {};
+            }
+            const aiVector3D fallbackPosition(bindPosition.x, bindPosition.y, bindPosition.z);
+            const aiQuaternion fallbackRotation(bindRotation.w, bindRotation.x, bindRotation.y,
+                                                bindRotation.z);
+            const aiVector3D fallbackScale(bindScale.x, bindScale.y, bindScale.z);
+
+            Luma::LumaAnimationTrack track;
+            track.jointIndex = jointIndex;
+            const auto appendKey = [&](f64 ticks, Luma::LumaAnimationTrack& output) -> bool {
+                const f64 seconds = ticks / ticksPerSecond;
+                if (!std::isfinite(seconds) || seconds < 0.0) {
+                    return false;
+                }
+                animation.durationSeconds = std::max(animation.durationSeconds, seconds);
+                const aiVector3D position =
+                    SampleVectorKeys(channel->mPositionKeys, channel->mNumPositionKeys, ticks,
+                                     fallbackPosition);
+                const aiQuaternion rotation =
+                    SampleRotationKeys(channel->mRotationKeys, channel->mNumRotationKeys, ticks,
+                                       fallbackRotation);
+                const aiVector3D scale =
+                    SampleVectorKeys(channel->mScalingKeys, channel->mNumScalingKeys, ticks,
+                                     fallbackScale);
+                Math::Vec3 lumaPosition, lumaScale;
+                Math::Quat lumaRotation;
+                const Math::Mat4 converted =
+                    sourceToLuma * AnimationKeyTransform(position, rotation, scale) *
+                    inverseSourceToLuma;
+                if (!Math::DecomposeTRS(converted, lumaPosition, lumaRotation, lumaScale)) {
+                    return false;
+                }
+                output.translations.push_back({seconds, lumaPosition});
+                output.rotations.push_back({seconds, lumaRotation});
+                output.scales.push_back({seconds, lumaScale});
+                return true;
+            };
+
+            std::vector<f64> keyTimes;
+            keyTimes.reserve(channel->mNumPositionKeys + channel->mNumRotationKeys +
+                             channel->mNumScalingKeys);
+            for (unsigned i = 0; i < channel->mNumPositionKeys; ++i) {
+                keyTimes.push_back(channel->mPositionKeys[i].mTime);
+            }
+            for (unsigned i = 0; i < channel->mNumRotationKeys; ++i) {
+                keyTimes.push_back(channel->mRotationKeys[i].mTime);
+            }
+            for (unsigned i = 0; i < channel->mNumScalingKeys; ++i) {
+                keyTimes.push_back(channel->mScalingKeys[i].mTime);
+            }
+            std::sort(keyTimes.begin(), keyTimes.end());
+            keyTimes.erase(std::unique(keyTimes.begin(), keyTimes.end()), keyTimes.end());
+            for (f64 ticks : keyTimes) {
+                if (!appendKey(ticks, track)) {
+                    Fail(error, "Animation contains an invalid key for joint '" + name + "'");
+                    return {};
+                }
+            }
+            animation.tracks.push_back(std::move(track));
+        }
+        if (!animation.IsValidForJointCount(skeleton.joints.size(), error)) {
+            if (animation.tracks.empty()) {
+                Fail(error, "Animation clip '" + animation.name +
+                                "' has no channels matching the target skeleton");
+            }
+            return {};
+        }
+        result.push_back(std::move(animation));
     }
     return result;
 }

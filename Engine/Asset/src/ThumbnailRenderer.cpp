@@ -130,14 +130,15 @@ void ThumbnailManager::SetupCheckerboardTexture() {
 }
 
 void ThumbnailManager::DirtyThumbnail(const AssetId& assetId) {
-    // Remove the cached thumbnail for this asset
-    std::string thumbnailFilename = ToString(assetId) + "_thumb.png";
-    auto thumbnailPath = GetCacheDirectory() / thumbnailFilename;
-    
-    std::error_code ec;
-    if (std::filesystem::exists(thumbnailPath, ec)) {
-        std::filesystem::remove(thumbnailPath, ec);
-        LUMA_LOG_DEBUG("ThumbnailManager", "Dirtied thumbnail for asset: {}", ToString(assetId));
+    // Remove both formats so explicit invalidation clears legacy as well as
+    // renderer-specific thumbnails.
+    for (const char* suffix : {"_thumb.png", "_skeletalmesh_thumb.png"}) {
+        const auto thumbnailPath = GetCacheDirectory() / (ToString(assetId) + suffix);
+        std::error_code ec;
+        if (std::filesystem::exists(thumbnailPath, ec)) {
+            std::filesystem::remove(thumbnailPath, ec);
+            LUMA_LOG_DEBUG("ThumbnailManager", "Dirtied thumbnail for asset: {}", ToString(assetId));
+        }
     }
 }
 
@@ -156,8 +157,7 @@ void ThumbnailManager::RequestThumbnail(const AssetId& assetId, const std::files
     settings.height = 128;
     settings.autoRegenerate = true;
     
-    std::string thumbnailFilename = ToString(assetId) + "_thumb.png";
-    auto thumbnailPath = GetCacheDirectory() / thumbnailFilename;
+    const auto thumbnailPath = ThumbnailPathFor(assetId, nativePath);
     
     GenerateThumbnail(assetId, nativePath, thumbnailPath, settings);
 }
@@ -195,14 +195,11 @@ std::optional<ThumbnailData> ThumbnailManager::GetThumbnail(const AssetId& asset
         return std::nullopt;
     }
 
-    std::string thumbnailFilename = ToString(assetId) + "_thumb.png";
-
     // Thumbnails live exclusively in the project-scoped cache
     // (<project>/Intermediate/Thumbnails) — never inside the content folder
     // beside the source asset. The manager routes m_cacheDirectory there via
     // SetProjectRoot once a project is open.
-    std::filesystem::path thumbnailPath =
-        m_cacheDirectory / thumbnailFilename;
+    const std::filesystem::path thumbnailPath = ThumbnailPathFor(assetId, nativePath);
 
     // Fast path: a valid, up-to-date cached thumbnail on disk.
     if (std::filesystem::exists(thumbnailPath)) {
@@ -234,7 +231,7 @@ std::optional<ThumbnailData> ThumbnailManager::LoadCachedThumbnail(const AssetId
                                                                    const ThumbnailSettings& settings) {
     std::error_code ec;
     if (!std::filesystem::exists(nativePath, ec)) return std::nullopt;
-    const std::filesystem::path thumbnailPath = m_cacheDirectory / (ToString(assetId) + "_thumb.png");
+    const std::filesystem::path thumbnailPath = ThumbnailPathFor(assetId, nativePath);
     if (!std::filesystem::exists(thumbnailPath, ec)) return std::nullopt;
     if (settings.autoRegenerate && NeedsRegeneration(assetId, nativePath, thumbnailPath)) return std::nullopt;
     auto thumbnail = LoadThumbnail(thumbnailPath);
@@ -248,7 +245,8 @@ bool ThumbnailManager::GeneratesOnMainThread(const std::filesystem::path& native
     if (desc->thumbnail) return true;
     AssetType type = desc->builtin;
     if (desc->thumbnailSource != AssetType::Unknown) type = desc->thumbnailSource;
-    return type == AssetType::Material || type == AssetType::MaterialInstance || type == AssetType::Mesh;
+    return type == AssetType::Material || type == AssetType::MaterialInstance ||
+           type == AssetType::Mesh || type == AssetType::SkeletalMesh || type == AssetType::Skeleton;
 }
 
 const AssetMetadata* ThumbnailManager::ResolveMetadata(const AssetId& id) const {
@@ -499,6 +497,15 @@ void ThumbnailManager::ClearCache() {
 
 std::filesystem::path ThumbnailManager::GetCacheDirectory() const {
     return m_cacheDirectory;
+}
+
+std::filesystem::path ThumbnailManager::ThumbnailPathFor(
+    const AssetId& assetId, const std::filesystem::path& nativePath) const {
+    const auto desc = AssetTypes().FindByExtension(nativePath.extension().string());
+    const char* suffix = desc && desc->builtin == AssetType::SkeletalMesh
+        ? "_skeletalmesh_thumb.png"
+        : "_thumb.png";
+    return m_cacheDirectory / (ToString(assetId) + suffix);
 }
 
 } // namespace Luma

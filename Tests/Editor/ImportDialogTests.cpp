@@ -53,7 +53,7 @@ Hit UniformScale() {
     const f32 leftW = 936.0f * 0.38f;
     const f32 rightX = contentX + leftW + 8.0f;
     const f32 bodyY = contentY + 32.0f;
-    const f32 fieldY = bodyY + 24.0f + 6.0f * 26.0f + 24.0f + 2.0f * 26.0f;
+    const f32 fieldY = bodyY + 24.0f + 7.0f * 26.0f + 24.0f + 3.0f * 26.0f;
     const f32 fieldX = rightX + 160.0f + 8.0f;
     return {fieldX + 40.0f, fieldY + 2.0f + 11.0f};
 }

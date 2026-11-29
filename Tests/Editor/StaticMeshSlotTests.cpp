@@ -89,10 +89,12 @@ struct InspectorHarness {
 TEST_CASE("Assigning a static mesh keeps the material overrides", "[inspector][mesh]") {
     MeshRendererComponent mr;
     mr.materials = {"/Game/M_A", "", "/Game/M_C"};
+    mr.additionalSkeletalMeshes = {"/Game/Characters/HeroJoints"};
     AssignStaticMesh(mr, "/Game/Props/SM_Rock");
     CHECK(mr.mesh == "/Game/Props/SM_Rock");
     CHECK(mr.UsesMeshAsset());
     CHECK(mr.materials.size() == 3);
+    CHECK(mr.additionalSkeletalMeshes.empty());
     AssignStaticMesh(mr, "");
     CHECK_FALSE(mr.UsesMeshAsset());
     CHECK(mr.materials.size() == 3);

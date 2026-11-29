@@ -11,6 +11,7 @@ add_library(LumaSlate ${LUMA_LIBRARY_TYPE}
     src/DragDrop.cpp
     src/Menu.cpp
     src/DockSpace.cpp
+    src/ViewportToolbar.cpp
     src/TextEditState.cpp
     src/NumericText.cpp
     src/ColorPicker.cpp

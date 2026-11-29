@@ -16,7 +16,15 @@ const ImportNode* FindMaterial(const ImportScene& scene, const std::filesystem::
     return nullptr;
 }
 
-ModelPayloadOptions OptionsFrom(const SettingsBlock& meshes) {
+FactoryResult Failed(std::string error) {
+    FactoryResult result;
+    result.error = std::move(error);
+    return result;
+}
+
+}  // namespace
+
+ModelPayloadOptions ModelOptionsFrom(const SettingsBlock& meshes) {
     ModelPayloadOptions options;
     options.uniformScale = static_cast<f32>(meshes.GetFloat("uniformScale"));
     options.offsetTranslation = meshes.GetVec3("offsetTranslation");
@@ -41,14 +49,6 @@ ModelPayloadOptions OptionsFrom(const SettingsBlock& meshes) {
     return options;
 }
 
-FactoryResult Failed(std::string error) {
-    FactoryResult result;
-    result.error = std::move(error);
-    return result;
-}
-
-}  // namespace
-
 FactoryResult CreateMeshAsset(const AssetRequest& request, const FactoryContext& context) {
     if (request.sources.empty() || request.sources.front() >= context.scene.nodes.size()) {
         return Failed("Mesh request has no source node");
@@ -66,7 +66,7 @@ FactoryResult CreateMeshAsset(const AssetRequest& request, const FactoryContext&
     std::string error;
     ModelTranslator translator;
     std::vector<Luma::LumaMeshData> built =
-        translator.BuildMeshes(primary.sourceFile, names, OptionsFrom(context.settings.Meshes()), &error,
+        translator.BuildMeshes(primary.sourceFile, names, ModelOptionsFrom(context.settings.Meshes()), &error,
                                context.modelCache);
     if (built.empty()) {
         return Failed(error.empty() ? "The mesh could not be built" : error);

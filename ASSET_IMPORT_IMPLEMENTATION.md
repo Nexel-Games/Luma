@@ -52,22 +52,31 @@ This document summarizes the implementation of the Luma Engine's asset import pi
   - Extension-based factory matching
   - Validation and versioning support
 
-### 6. Luma Native Mesh Format (.lmesh)
+### 6. Luma Native Static Mesh Format (.lmesh)
 - **Files**: `Engine/Asset/include/Luma/Asset/LumaMesh.h`, `Engine/Asset/src/LumaMesh.cpp`
 - **Purpose**: Engine-native binary mesh format for efficient runtime loading
 - **Format Specification**:
   - File Header: Magic "LMESH", version, flags
-  - Mesh Header: Name, vertex/index/submesh/node counts, bounds
+  - Mesh Header: Name, vertex/index/submesh counts, bounds
   - Vertex Data: Position, normal, tangent, bitangent, UV, color
   - Index Data: 32-bit indices
   - Submesh Data: Offset, count, material reference, local bounds
-  - Node Data: Hierarchy for skeletal animation (future)
 - **Features**:
   - Binary serialization for fast loading
   - Version compatibility checking
   - Bounds computation
   - Submesh support for multi-material meshes
-  - Node hierarchy for skeletal animation
+
+### Skeletal character assets and placement
+- Skeletal imports produce separate `.lskeleton`, `.lskmesh`, and `.lanim` assets.
+  Each skinned source mesh remains its own `.lskmesh` and references the imported
+  skeleton by its stable metadata GUID.
+- Dragging any one of those skeletal mesh parts into the level creates one actor
+  containing every registered skeletal mesh part that references the same skeleton.
+  The parts remain separate Content Browser assets, but render with the actor's
+  shared transform and animation player.
+- The actor is created with an Animation Player component. Choose an imported
+  `.lanim` clip in the Inspector and enable playback to animate all parts together.
 
 ### 7. Luma Native Texture Format (.ltex)
 - **Files**: Implemented in TextureImporter
@@ -560,7 +569,6 @@ target_link_libraries(YourTarget
 - Shader importer
 - Advanced mesh optimization (meshoptimizer library)
 - Proper tangent generation (mikktspace)
-- Skeletal animation support
 - LOD generation
 - Import progress reporting with detailed percentage
 - Cancellation support for individual imports

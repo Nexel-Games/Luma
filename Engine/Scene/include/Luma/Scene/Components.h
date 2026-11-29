@@ -42,6 +42,7 @@ struct MeshRendererComponent {
     // Static mesh asset as a virtual path ("/Game/.../SM_Rock"); empty draws
     // `primitive`. Saved with the scene, like the material slots.
     std::string mesh;
+    bool skeletal = false;
 
     // Material overrides, one per mesh section, as virtual asset paths
     // (/Game/...). An empty or missing slot uses the mesh's own material for
@@ -49,8 +50,76 @@ struct MeshRendererComponent {
     // mesh's section count are kept (a mesh swap may need them) but unused.
     std::vector<std::string> materials;
 
+    // Extra skeletal mesh assets rendered as parts of the same actor. They
+    // share this entity's transform and animation player.
+    std::vector<std::string> additionalSkeletalMeshes;
+
     // Check if using mesh asset or primitive
     bool UsesMeshAsset() const { return !mesh.empty(); }
+};
+
+struct AnimationPlayerComponent {
+    std::string clip;
+    bool playing = false;
+    bool looping = true;
+    f32 speed = 1.0f;
+    f64 timeSeconds = 0.0;
+};
+
+// Assigns a compiled Animation Blueprint asset to a skeletal mesh actor.  The
+// editor owns the preview instance; only stable authoring settings are saved
+// with the scene.
+struct AnimationBlueprintComponent {
+    std::string blueprint;
+    bool playing = true;
+    f32 speed = 1.0f;
+};
+
+// Minimal player-driven locomotion for a skeletal actor. Input is supplied by
+// the active platform/game layer; the transient axes are deliberately not
+// serialized with a scene.
+struct CharacterControllerComponent {
+    bool playerControlled = true;
+    f32 moveSpeed = 3.5f;
+    std::string speedParameter = "Speed";
+    std::string movingParameter = "IsMoving";
+    f32 inputForward = 0.0f;
+    f32 inputRight = 0.0f;
+};
+
+// A transient editor/runtime pose supplied by an AnimationInstance. It is
+// consumed by the skeletal scene bridge and is not serialized with scenes.
+struct AnimationPoseOverrideComponent {
+    std::vector<Math::Mat4> localTransforms;
+};
+
+// Editor-visible node in an imported skeletal hierarchy. The joint index maps
+// this scene node back to the immutable skeleton asset used by skinning.
+struct SkeletonJointComponent {
+    std::string skeletonAsset;
+    u32 jointIndex = 0;
+    bool overrideAnimation = false;
+};
+
+enum class CanvasRenderMode : u8 { ScreenSpaceOverlay, ScreenSpaceCamera, WorldSpace };
+enum class CanvasScaleMode : u8 { ConstantPixelSize, ScaleWithScreenSize, ConstantPhysicalSize };
+enum class CanvasLifetime : u8 { Scene, Owner, Persistent };
+enum class CanvasInputPolicy : u8 { PassThrough, Receive, BlockGameplay };
+
+// Serialized scene configuration for a Canvas. The live Canvas Instance handle
+// is owned by the runtime UI scene service and is intentionally not stored here.
+struct CanvasComponent {
+    std::string asset;        // virtual path to a .lcanvas asset; empty = unsaved document
+    CanvasRenderMode renderMode = CanvasRenderMode::ScreenSpaceOverlay;
+    CanvasScaleMode scaleMode = CanvasScaleMode::ScaleWithScreenSize;
+    CanvasLifetime lifetime = CanvasLifetime::Scene;
+    CanvasInputPolicy inputPolicy = CanvasInputPolicy::Receive;
+    std::string targetCamera; // stable scene reference boundary; resolved by the runtime service
+    i32 sortOrder = 0;
+    bool instantiateOnStart = true;
+    bool visibleOnStart = true;
+    bool updateWhilePaused = false;
+    f32 pixelsPerUnit = 100.0f;
 };
 
 // A camera. Its position/orientation come from the entity's Transform; this

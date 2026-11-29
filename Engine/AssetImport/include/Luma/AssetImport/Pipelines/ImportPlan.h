@@ -5,6 +5,7 @@
 #include <string_view>
 #include <vector>
 
+#include "Luma/Asset/AssetId.h"
 #include "Luma/Asset/AssetType.h"
 #include "Luma/AssetImport/ImportScene.h"
 #include "Luma/AssetImport/ImportSettings.h"
@@ -20,6 +21,9 @@ struct AssetRequest {
     std::string typeId;
     std::filesystem::path destFile;
     std::vector<NodeId> sources;
+    AssetId skeletonAsset;
+    std::filesystem::path skeletonFile;
+    std::string skeletonVirtualPath;
     bool exists = false;
     ConflictPolicy policy = ConflictPolicy::KeepBoth;
 };
@@ -63,11 +67,13 @@ public:
     SettingsBlock& Materials();
     SettingsBlock& Textures();
     SettingsBlock& Audio();
+    SettingsBlock& Animations();
     const SettingsBlock& Common() const;
     const SettingsBlock& Meshes() const;
     const SettingsBlock& Materials() const;
     const SettingsBlock& Textures() const;
     const SettingsBlock& Audio() const;
+    const SettingsBlock& Animations() const;
     std::vector<SettingsBlock*> Blocks();
 
     ImportPlan BuildPlan(const ImportScene& scene, const std::filesystem::path& destFolder) const;
@@ -80,6 +86,7 @@ private:
     SettingsBlock m_materials;
     SettingsBlock m_textures;
     SettingsBlock m_audio;
+    SettingsBlock m_animations;
 };
 
 }  // namespace Luma::Import

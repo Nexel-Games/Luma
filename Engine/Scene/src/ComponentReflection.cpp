@@ -36,11 +36,124 @@ const TypeInfo<MeshRendererComponent>& GetTypeInfo<MeshRendererComponent>() {
             .Enum({"Cube", "Plane", "Sphere", "Cylinder"});
         b.Property("mesh", &MeshRendererComponent::mesh)
             .Category("Mesh")
-            .Tooltip("Static mesh asset (virtual path). Empty draws the primitive shape.");
+            .Tooltip("Mesh asset virtual path. Empty draws the primitive shape.");
+        b.Property("skeletal", &MeshRendererComponent::skeletal)
+            .Category("Mesh")
+            .DisplayName("Skeletal Mesh")
+            .Tooltip("Enable for a skeletal mesh asset so animation playback and skinning are applied.");
+        b.Property("additionalSkeletalMeshes", &MeshRendererComponent::additionalSkeletalMeshes)
+            .Category("Mesh")
+            .DisplayName("Additional Skeletal Meshes")
+            .Tooltip("Other skeletal mesh assets rendered on this actor with the same transform and animation.");
         b.Property("materials", &MeshRendererComponent::materials)
             .Category("Materials")
             .Tooltip("Material overrides, one per mesh section (virtual asset paths; empty = "
                      "the mesh's own material)");
+        return b.Build();
+    }();
+    return info;
+}
+
+template <>
+const TypeInfo<AnimationPlayerComponent>& GetTypeInfo<AnimationPlayerComponent>() {
+    static const TypeInfo<AnimationPlayerComponent> info = [] {
+        TypeBuilder<AnimationPlayerComponent> b("AnimationPlayer");
+        b.Property("clip", &AnimationPlayerComponent::clip)
+            .Category("Animation")
+            .Tooltip("Animation clip asset virtual path.");
+        b.Property("playing", &AnimationPlayerComponent::playing).Category("Playback");
+        b.Property("looping", &AnimationPlayerComponent::looping).Category("Playback");
+        b.Property("speed", &AnimationPlayerComponent::speed).Category("Playback").Range(-4.0, 4.0);
+        b.Property("timeSeconds", &AnimationPlayerComponent::timeSeconds)
+            .Category("Playback")
+            .DisplayName("Time (seconds)");
+        return b.Build();
+    }();
+    return info;
+}
+
+template <>
+const TypeInfo<AnimationBlueprintComponent>& GetTypeInfo<AnimationBlueprintComponent>() {
+    static const TypeInfo<AnimationBlueprintComponent> info = [] {
+        TypeBuilder<AnimationBlueprintComponent> b("AnimationBlueprint");
+        b.Property("blueprint", &AnimationBlueprintComponent::blueprint)
+            .Category("Animation")
+            .DisplayName("Animation Blueprint")
+            .Tooltip("Animation Blueprint asset virtual path.");
+        b.Property("playing", &AnimationBlueprintComponent::playing).Category("Playback");
+        b.Property("speed", &AnimationBlueprintComponent::speed).Category("Playback").Range(-4.0, 4.0);
+        return b.Build();
+    }();
+    return info;
+}
+
+template <>
+const TypeInfo<CharacterControllerComponent>& GetTypeInfo<CharacterControllerComponent>() {
+    static const TypeInfo<CharacterControllerComponent> info = [] {
+        TypeBuilder<CharacterControllerComponent> b("CharacterController");
+        b.Property("playerControlled", &CharacterControllerComponent::playerControlled)
+            .Category("Input").DisplayName("Player Controlled");
+        b.Property("moveSpeed", &CharacterControllerComponent::moveSpeed)
+            .Category("Movement").DisplayName("Move Speed").Range(0.0, 30.0);
+        b.Property("speedParameter", &CharacterControllerComponent::speedParameter)
+            .Category("Animation").DisplayName("Speed Parameter");
+        b.Property("movingParameter", &CharacterControllerComponent::movingParameter)
+            .Category("Animation").DisplayName("Moving Parameter");
+        return b.Build();
+    }();
+    return info;
+}
+
+template <>
+const TypeInfo<SkeletonJointComponent>& GetTypeInfo<SkeletonJointComponent>() {
+    static const TypeInfo<SkeletonJointComponent> info = [] {
+        TypeBuilder<SkeletonJointComponent> b("SkeletonJoint");
+        b.Property("skeletonAsset", &SkeletonJointComponent::skeletonAsset)
+            .Category("Skeleton")
+            .DisplayName("Skeleton Asset");
+        b.Property("jointIndex", &SkeletonJointComponent::jointIndex)
+            .Category("Skeleton")
+            .DisplayName("Joint Index");
+        b.Property("overrideAnimation", &SkeletonJointComponent::overrideAnimation)
+            .Category("Skeleton")
+            .DisplayName("Override Animation")
+            .Tooltip("Use this joint's Transform instead of its sampled animation pose.");
+        return b.Build();
+    }();
+    return info;
+}
+
+template <>
+const TypeInfo<CanvasComponent>& GetTypeInfo<CanvasComponent>() {
+    static const TypeInfo<CanvasComponent> info = [] {
+        TypeBuilder<CanvasComponent> b("Canvas");
+        b.Property("asset", &CanvasComponent::asset)
+            .Category("Canvas")
+            .DisplayName("Canvas Asset")
+            .Tooltip("Virtual path to the .lcanvas asset. Empty keeps an unsaved authoring document.");
+        b.Property("renderMode", &CanvasComponent::renderMode)
+            .Category("Rendering")
+            .DisplayName("Render Mode")
+            .Enum({"Screen Space Overlay", "Screen Space Camera", "World Space"});
+        b.Property("targetCamera", &CanvasComponent::targetCamera)
+            .Category("Rendering")
+            .DisplayName("Target Camera");
+        b.Property("scaleMode", &CanvasComponent::scaleMode)
+            .Category("Rendering")
+            .DisplayName("Scale Mode")
+            .Enum({"Constant Pixel Size", "Scale With Screen Size", "Constant Physical Size"});
+        b.Property("sortOrder", &CanvasComponent::sortOrder).Category("Rendering");
+        b.Property("pixelsPerUnit", &CanvasComponent::pixelsPerUnit)
+            .Category("Rendering").DisplayName("Pixels Per Unit").Range(0.01, 10000.0);
+        b.Property("lifetime", &CanvasComponent::lifetime)
+            .Category("Lifecycle")
+            .Enum({"Scene", "Owner", "Persistent"});
+        b.Property("instantiateOnStart", &CanvasComponent::instantiateOnStart).Category("Lifecycle");
+        b.Property("visibleOnStart", &CanvasComponent::visibleOnStart).Category("Lifecycle");
+        b.Property("updateWhilePaused", &CanvasComponent::updateWhilePaused).Category("Lifecycle");
+        b.Property("inputPolicy", &CanvasComponent::inputPolicy)
+            .Category("Input")
+            .Enum({"Pass Through", "Receive", "Block Gameplay"});
         return b.Build();
     }();
     return info;

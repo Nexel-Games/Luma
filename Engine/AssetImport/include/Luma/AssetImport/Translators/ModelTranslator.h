@@ -7,7 +7,9 @@
 #include <vector>
 
 #include "Luma/AssetImport/ImportScene.h"
+#include "Luma/Asset/LumaAnimation.h"
 #include "Luma/Asset/LumaMesh.h"
+#include "Luma/Asset/LumaSkeletalMesh.h"
 #include "Luma/Math/Math.h"
 
 namespace Luma::Import {
@@ -71,6 +73,18 @@ public:
                                                 const ModelPayloadOptions& options,
                                                 std::string* error,
                                                 ModelPayloadCache* cache = nullptr);
+
+    // Imports selected skinned mesh nodes and their shared skeleton. An empty
+    // name list selects every skinned mesh node in the source.
+    std::vector<Luma::LumaSkinnedMeshData> BuildSkinnedMeshes(
+        const std::filesystem::path& file, const std::vector<std::string>& meshNodeNames,
+        const ModelPayloadOptions& options, Luma::LumaSkeletonData& skeleton,
+        std::string* error, ModelPayloadCache* cache = nullptr);
+
+    std::vector<Luma::LumaAnimationClipData> BuildAnimations(
+        const std::filesystem::path& file, const Luma::LumaSkeletonData& skeleton,
+        const Luma::AssetId& skeletonAsset, const ModelPayloadOptions& options,
+        std::string* error, ModelPayloadCache* cache = nullptr);
 };
 
 }  // namespace Luma::Import

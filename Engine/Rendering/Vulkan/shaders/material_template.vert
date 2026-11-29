@@ -58,11 +58,31 @@ void main() {
         mat3(lumaPush.normalMatrix[0].xyz, lumaPush.normalMatrix[1].xyz, lumaPush.normalMatrix[2].xyz);
     const LumaObject object = lumaObjects[lumaPush.objectId];
 
-    vec3 worldPos = (model * vec4(inPosition, 1.0)).xyz;
+    vec4 localPosition = vec4(inPosition, 1.0);
+    vec3 localNormal = inNormal;
+    vec3 localTangent = inTangent.xyz;
+    if (object.skinInfo.w > 0u) {
+        const LumaSkinRange range = lumaSkinRanges[object.skinInfo.x + uint(gl_VertexIndex)];
+        mat4 skin = mat4(0.0);
+        for (uint i = 0u; i < range.count; ++i) {
+            const LumaSkinInfluence influence =
+                lumaSkinInfluences[object.skinInfo.y + range.offset + i];
+            if (influence.jointIndex < object.skinInfo.w) {
+                skin += lumaSkinMatrices[object.skinInfo.z + influence.jointIndex] *
+                        influence.weight;
+            }
+        }
+        localPosition = skin * localPosition;
+        const mat3 skinNormal = transpose(inverse(mat3(skin)));
+        localNormal = skinNormal * localNormal;
+        localTangent = mat3(skin) * localTangent;
+    }
+
+    vec3 worldPos = (model * localPosition).xyz;
     // Normals use the inverse-transpose (correct under non-uniform scale);
     // tangents lie in the surface and transform with the model matrix.
-    vec3 N = normalize(normalMatrix * inNormal);
-    vec3 T = normalize(mat3(model) * inTangent.xyz);
+    vec3 N = normalize(normalMatrix * localNormal);
+    vec3 T = normalize(mat3(model) * localTangent);
     T = normalize(T - N * dot(N, T));
 
     P.worldPos = worldPos;  // World Position Offset sees the undisplaced position

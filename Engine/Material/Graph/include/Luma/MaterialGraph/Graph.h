@@ -90,6 +90,8 @@ public:
     NodeId AddNode(std::string type, Math::Vec2 position);
     // Adds a node with a specific id (deserialization); fails if taken.
     bool AddNodeWithId(NodeId id, std::string type, Math::Vec2 position);
+    // Restores the graph's unique output node, whose type may be domain-specific.
+    bool AddOutputNodeWithId(NodeId id, std::string type, Math::Vec2 position);
     bool RemoveNode(NodeId id);  // the output node can't be removed
     Node* Find(NodeId id);
     const Node* Find(NodeId id) const;
@@ -98,6 +100,13 @@ public:
     // Fails for unknown nodes or a node linked to itself (pin indices are
     // validated against the expression catalogue by the compiler/editor).
     bool Connect(PinRef from, PinRef to, std::string* error);
+    // Adds an additional link into `to` without replacing its existing source.
+    // Multi-input is reserved for graph domains such as animation state
+    // machines; material expression inputs should continue to use Connect().
+    bool ConnectAdditional(PinRef from, PinRef to, std::string* error);
+    // Moves one existing edge without replacing the other edges entering its
+    // old target. Used by domain-specific graph migrations.
+    bool RetargetLink(PinRef from, PinRef oldTo, PinRef newTo);
     void Disconnect(PinRef to);
     std::optional<PinRef> Source(PinRef to) const;
 

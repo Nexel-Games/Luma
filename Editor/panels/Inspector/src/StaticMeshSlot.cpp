@@ -2,8 +2,10 @@
 
 namespace Luma::Editor::Panels {
 
-void AssignStaticMesh(MeshRendererComponent& mesh, std::string_view meshPath) {
+void AssignStaticMesh(MeshRendererComponent& mesh, std::string_view meshPath, bool skeletal) {
     mesh.mesh = std::string(meshPath);
+    mesh.skeletal = !meshPath.empty() && skeletal;
+    mesh.additionalSkeletalMeshes.clear();
 }
 
 bool UseSelectedAssetForMesh(MeshRendererComponent& mesh, const std::string& selectedPath,

@@ -24,9 +24,24 @@ u32 RetargetAssetReferences(Scene& scene, std::string_view from, std::string_vie
     for (Entity e : scene.Registry().view<MeshRendererComponent>()) {
         auto& mr = scene.Registry().get<MeshRendererComponent>(e);
         if (Retarget(mr.mesh, from, to)) ++changed;
+        for (std::string& part : mr.additionalSkeletalMeshes) {
+            if (Retarget(part, from, to)) ++changed;
+        }
         for (std::string& slot : mr.materials) {
             if (Retarget(slot, from, to)) ++changed;
         }
+    }
+    for (Entity e : scene.Registry().view<AnimationPlayerComponent>()) {
+        auto& player = scene.Registry().get<AnimationPlayerComponent>(e);
+        if (Retarget(player.clip, from, to)) ++changed;
+    }
+    for (Entity e : scene.Registry().view<AnimationBlueprintComponent>()) {
+        auto& blueprint = scene.Registry().get<AnimationBlueprintComponent>(e);
+        if (Retarget(blueprint.blueprint, from, to)) ++changed;
+    }
+    for (Entity e : scene.Registry().view<SkeletonJointComponent>()) {
+        auto& joint = scene.Registry().get<SkeletonJointComponent>(e);
+        if (Retarget(joint.skeletonAsset, from, to)) ++changed;
     }
     return changed;
 }

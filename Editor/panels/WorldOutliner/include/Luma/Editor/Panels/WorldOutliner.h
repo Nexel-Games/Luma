@@ -38,6 +38,7 @@ public:
         m_renaming = kNullEntity;
         m_renameFocusPending = false;
         m_collapsed.clear();
+        m_autoCollapsedSkeletonRoots.clear();
     }
 
     // Unreal "Place Actors" menu: one submenu per EntityTemplates() category;
@@ -55,6 +56,7 @@ private:
     u64 m_pressedRow = 0;       // row/button id currently mouse-held
     // Inline rename (F2 / context menu "Rename").
     std::unordered_set<Entity> m_collapsed;
+    std::unordered_set<Entity> m_autoCollapsedSkeletonRoots;
     Entity m_renaming = kNullEntity;
     std::string m_renameBuf;
     bool m_renameFocusPending = false;

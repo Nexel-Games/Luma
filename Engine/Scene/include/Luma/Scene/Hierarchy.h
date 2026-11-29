@@ -2,6 +2,7 @@
 
 #include <vector>
 
+#include "Luma/Math/Math.h"
 #include "Luma/Scene/Scene.h"
 
 namespace Luma {
@@ -27,6 +28,11 @@ bool IsDescendantOf(const Scene& scene, Entity ancestor, Entity entity);
 // Rejects a missing child, a missing parent, self-parenting, and cycles.
 // `parent == kNullEntity` makes `child` a root. Transforms are left unchanged.
 bool SetParent(Scene& scene, Entity child, Entity parent);
+
+// Imported skeleton joints store local bind transforms, unlike ordinary
+// Outliner parents whose transforms remain world-space.
+Math::Mat4 SkeletonJointWorldMatrix(const Scene& scene, Entity joint);
+bool SetSkeletonJointWorldMatrix(Scene& scene, Entity joint, const Math::Mat4& worldMatrix);
 
 void DestroySubtree(Scene& scene, Entity root);
 

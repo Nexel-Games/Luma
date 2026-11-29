@@ -3,7 +3,10 @@
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <string>
+#include <string_view>
 #include <unordered_set>
+#include <utility>
 #include <functional>
 #include <vector>
 #include "PanelContext.h"
@@ -19,6 +22,7 @@ namespace Luma::Editor::Panels {
 
 class FileSystemTreePanel {
 public:
+    explicit FileSystemTreePanel(std::string idPrefix = "fs") : m_idPrefix(std::move(idPrefix)) {}
     void SetFolderTexture(TextureHandle tex);
     void SetOpenFolderTexture(TextureHandle tex);
     void SetExpandTexture(TextureHandle tex);
@@ -45,6 +49,8 @@ public:
     std::function<void(const std::filesystem::path&)> OnFolderSelected;
 
 private:
+    u64 WidgetId(std::string_view key) const { return Slate::Context::ID(m_idPrefix + "." + std::string(key)); }
+    std::string m_idPrefix;
     TextureHandle m_folderTex = 0;
     TextureHandle m_openFolderTex = 0;
     TextureHandle m_expandTex = 0;

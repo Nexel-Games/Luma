@@ -1,3 +1,4 @@
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
 #include <filesystem>
@@ -7,7 +8,9 @@
 
 #include "Luma/Asset/AssetPath.h"
 #include "Luma/Asset/AssetRegistry.h"
+#include "Luma/Asset/LumaAnimation.h"
 #include "Luma/Asset/LumaMesh.h"
+#include "Luma/Asset/LumaSkeletalMesh.h"
 #include "Luma/Editor/MaterialSceneBridge.h"
 #include "Luma/MaterialEditors/InstanceParameters.h"
 #include "Luma/Material/MaterialLibrary.h"
@@ -162,7 +165,7 @@ struct BridgeFixture {
 
     // Syncs, then (by default) waits for every shader compile to land.
     std::vector<SceneInstance> Build(MaterialLibrary& lib, Entity selected = kNullEntity, bool finish = true) {
-        bridge.Sync(scene, renderer, lib);
+        bridge.Sync(scene, renderer, lib, &registry);
         if (finish) bridge.FinishCompiles(renderer, lib);
         std::vector<SceneInstance> out;
         bridge.BuildInstances(scene, selected, out);
@@ -232,6 +235,90 @@ TEST_CASE("Bridge keeps extra slots on the component", "[bridge]") {
     CHECK(instances[0].sectionMaterials[0] != kDefaultMaterialHandle);
     CHECK_FALSE(instances[0].selected);
     CHECK(f.scene.Registry().get<MeshRendererComponent>(e).materials.size() == 5);
+}
+
+TEST_CASE("Bridge resolves skeletal assets and builds animated instance skin data", "[bridge][animation]") {
+    BridgeFixture f;
+    MaterialLibrary lib(f.paths);
+    LumaSkeletonData skeleton;
+    skeleton.name = "Hero";
+    skeleton.joints.push_back({"Root", -1, Math::Mat4::Identity()});
+    const fs::path skeletonFile = f.root / "Assets" / "Meshes" / "Hero_Skeleton.lskeleton";
+    REQUIRE(LumaSkeletonIO::WriteSkeleton(skeletonFile, skeleton));
+    AssetMetadata skeletonMetadata;
+    skeletonMetadata.guid =
+        MakeAssetIdFromKey(std::filesystem::absolute(skeletonFile).string());
+    skeletonMetadata.type = AssetType::Skeleton;
+    REQUIRE(AssetMetadataIO::Write(AssetMetadataIO::MetaPathForSource(skeletonFile),
+                                   skeletonMetadata));
+
+    f.registry.AddRoot(f.root / "Assets");
+    f.registry.Scan();
+    const AssetData* skeletonAsset = f.registry.LookupByMetadataGuid(skeletonMetadata.guid);
+    REQUIRE(skeletonAsset != nullptr);
+
+    LumaSkinnedMeshData skinned;
+    skinned.mesh.name = "Hero";
+    LumaSubmesh section{};
+    section.indexCount = 3;
+    section.vertexCount = 3;
+    section.materialName = "Body";
+    skinned.mesh.submeshes.push_back(section);
+    for (u32 i = 0; i < 3; ++i) {
+        LumaVertex vertex{};
+        vertex.position = {static_cast<f32>(i == 1), static_cast<f32>(i == 2), 0.0f};
+        vertex.normal = {0.0f, 0.0f, 1.0f};
+        skinned.mesh.vertices.push_back(vertex);
+        skinned.skin.vertexInfluenceRanges.push_back({i, 1});
+        skinned.skin.influences.push_back({0, 1.0f});
+    }
+    skinned.mesh.indices = {0, 1, 2};
+    skinned.mesh.ComputeBounds();
+    skinned.skin.skeletonAsset = skeletonMetadata.guid;
+    skinned.skin.inverseBindMatrices.push_back(Math::Mat4::Identity());
+    const fs::path meshFile = f.root / "Assets" / "Meshes" / "Hero.lskmesh";
+    REQUIRE(LumaSkinnedMeshIO::WriteSkinnedMesh(meshFile, skinned, skeleton));
+    LumaSkinnedMeshData joints = skinned;
+    joints.mesh.name = "HeroJoints";
+    const fs::path jointsFile = f.root / "Assets" / "Meshes" / "HeroJoints.lskmesh";
+    REQUIRE(LumaSkinnedMeshIO::WriteSkinnedMesh(jointsFile, joints, skeleton));
+
+    LumaAnimationClipData animation;
+    animation.name = "Walk";
+    animation.durationSeconds = 1.0;
+    animation.skeletonAsset = skeletonMetadata.guid;
+    LumaAnimationTrack rootTrack;
+    rootTrack.jointIndex = 0;
+    rootTrack.translations = {{0.0, {0.0f, 0.0f, 0.0f}}, {1.0, {1.0f, 0.0f, 0.0f}}};
+    animation.tracks.push_back(rootTrack);
+    REQUIRE(LumaAnimationIO::WriteAnimation(
+        f.root / "Assets" / "Meshes" / "Walk.lanim", animation));
+    f.registry.Scan();
+
+    MeshRendererComponent mesh;
+    mesh.mesh = "/Game/Meshes/Hero";
+    mesh.skeletal = false;
+    mesh.additionalSkeletalMeshes = {"/Game/Meshes/HeroJoints"};
+    const Entity entity = f.Spawn(mesh);
+    f.scene.Registry().get<TransformComponent>(entity).position = {3.0f, 4.0f, 5.0f};
+    AnimationPlayerComponent& player =
+        f.scene.Registry().emplace<AnimationPlayerComponent>(entity);
+    player.clip = "/Game/Meshes/Walk";
+    player.timeSeconds = 0.5;
+
+    const auto instances = f.Build(lib, entity);
+    REQUIRE(instances.size() == 2);
+    CHECK(instances[0].skinInfluenceRanges.size() == 3);
+    CHECK(instances[0].skinInfluences.size() == 3);
+    REQUIRE(instances[0].skinMatrices.size() == 1);
+    CHECK(instances[0].skinMatrices[0].m[12] == Catch::Approx(0.5f));
+    CHECK(instances[1].skinInfluenceRanges.size() == 3);
+    REQUIRE(instances[1].skinMatrices.size() == 1);
+    CHECK(instances[1].skinMatrices[0].m[12] == Catch::Approx(0.5f));
+    CHECK(instances[0].model.m[12] == Catch::Approx(3.0f));
+    CHECK(instances[1].model.m[12] == Catch::Approx(3.0f));
+    CHECK(instances[0].selected);
+    CHECK(instances[1].selected);
 }
 
 TEST_CASE("Bridge uploads a material once per version", "[bridge]") {

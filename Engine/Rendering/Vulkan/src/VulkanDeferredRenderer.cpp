@@ -1936,6 +1936,11 @@ void VulkanDeferredRenderer::RenderScene(const Renderer2::DeferredSceneView& sce
         const SceneInstance& inst = source.instances[i];
         VulkanMaterialLayout::ObjectData object{};
         object.worldToLocal = Math::Inverse(inst.model);
+        if (!inst.skinMatrices.empty()) {
+            // Animated vertices may leave their bind-pose AABB; keep them out
+            // of static frustum and shadow-caster culling.
+            m_staticBounds[i] = false;
+        }
         if (const GpuMesh* mesh = ResolveMesh(inst)) {
             const Math::Vec3 center = (mesh->boundsMin + mesh->boundsMax) * 0.5f;
             const Math::Vec3 extent = (mesh->boundsMax - mesh->boundsMin) * 0.5f;
@@ -1974,7 +1979,9 @@ void VulkanDeferredRenderer::RenderScene(const Renderer2::DeferredSceneView& sce
             m_instanceCenters[i] = worldCenter;
             SetVec3(object.boundsExtent, extent, 0.0f);
         }
-        m_instanceObjects[i] = m_materialLayout->AddObject(object);
+        m_instanceObjects[i] =
+            m_materialLayout->AddObject(object, inst.skinInfluenceRanges,
+                                        inst.skinInfluences, inst.skinMatrices);
     }
     const f32 width = static_cast<f32>(std::max(m_gBuffer.width, 1));
     const f32 height = static_cast<f32>(std::max(m_gBuffer.height, 1));

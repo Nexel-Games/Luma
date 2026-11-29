@@ -14,6 +14,7 @@
 #include "Luma/Asset/AssetRegistry.h"
 #include "Luma/Asset/AssetTypeRegistry.h"
 #include "Luma/Asset/ImageDecode.h"
+#include "Luma/Asset/LumaAnimation.h"
 #include "Luma/Asset/LumaMesh.h"
 #include "Luma/AssetImport/Pipelines/ImportPlan.h"
 #include "Luma/Audio/AudioDecode.h"
@@ -210,7 +211,10 @@ void DrawImportSettings(InspectorRows& rows, const AssetData& asset) {
     if (!meta) return;  // not imported (no source): nothing to re-run
     Import::PipelineStack stack;
     stack.FromJson(meta->settings);
-    Import::SettingsBlock* block = asset.type == AssetType::Mesh      ? &stack.Meshes()
+    Import::SettingsBlock* block = (asset.type == AssetType::Mesh || asset.type == AssetType::SkeletalMesh ||
+                                    asset.type == AssetType::Skeleton)
+                                       ? &stack.Meshes()
+                                   : asset.type == AssetType::AnimationClip ? &stack.Animations()
                                    : asset.type == AssetType::Texture ? &stack.Textures()
                                    : asset.type == AssetType::Sound   ? &stack.Audio()
                                                                       : nullptr;
@@ -251,7 +255,8 @@ const std::vector<std::string> kShadingModels{"Default Lit", "Unlit", "Subsurfac
                                               "Two-Sided Foliage"};
 
 bool Importable(AssetType type) {
-    return type == AssetType::Mesh || type == AssetType::Texture || type == AssetType::Sound;
+    return type == AssetType::Mesh || type == AssetType::SkeletalMesh || type == AssetType::Skeleton ||
+           type == AssetType::AnimationClip || type == AssetType::Texture || type == AssetType::Sound;
 }
 
 }  // namespace
@@ -386,6 +391,28 @@ void InspectorPanel::DrawMeshAsset(InspectorRows& rows, const AssetData& asset) 
                 cache.mtime = -1;  // re-read the new file
             }
         }
+    }
+    DrawImportSettings(rows, asset);
+}
+
+void DrawSkeletalAsset(InspectorRows& rows, const AssetData& asset) {
+    rows.SubHeading(asset.type == AssetType::Skeleton ? "Skeleton" : "Skeletal Mesh");
+    rows.Note("Skeletal asset preview is not available in the inspector yet.", rows.ui.theme().textDim);
+    DrawImportSettings(rows, asset);
+}
+
+void DrawAnimationAsset(InspectorRows& rows, const AssetData& asset) {
+    static FileCache<LumaAnimationClipData> cache;
+    const auto& animation = cache.Get(asset, [](const std::filesystem::path& file) {
+        return LumaAnimationIO::ReadAnimation(file);
+    });
+    rows.SubHeading("Animation Clip");
+    if (!animation) {
+        rows.Note("This animation clip could not be read.", rows.ui.theme().error);
+    } else {
+        rows.ReadOnly("Duration", FormatDuration(animation->durationSeconds));
+        rows.ReadOnly("Joint Tracks", std::to_string(animation->tracks.size()));
+        rows.ReadOnly("Skeleton Asset ID", ToString(animation->skeletonAsset));
     }
     DrawImportSettings(rows, asset);
 }
@@ -644,6 +671,13 @@ void InspectorPanel::DrawAsset(Slate::Context& ui, const Slate::Rect& body, Pane
             break;
         case AssetType::Mesh:
             DrawMeshAsset(rows, asset);
+            break;
+        case AssetType::Skeleton:
+        case AssetType::SkeletalMesh:
+            DrawSkeletalAsset(rows, asset);
+            break;
+        case AssetType::AnimationClip:
+            DrawAnimationAsset(rows, asset);
             break;
         case AssetType::Texture:
             DrawTextureAsset(rows, asset);

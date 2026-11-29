@@ -76,6 +76,23 @@ TEST_CASE("ImportScene Append remaps mesh and texture ids", "[import][scene]") {
     REQUIRE(batch.nodes[matId].material.normalTex.texture == kNone);
 }
 
+TEST_CASE("ImportScene Append remaps skeletal mesh skeleton ids", "[import][scene][skeletal]") {
+    ImportScene batch;
+    batch.AddNode(MakeNode(NodeKind::File, "existing.gltf"));
+    ImportScene extra;
+    const NodeId file = extra.AddNode(MakeNode(NodeKind::File, "skin.gltf"));
+    ImportNode skeleton = MakeNode(NodeKind::Skeleton, "skin_Skeleton", file);
+    const NodeId skeletonId = extra.AddNode(std::move(skeleton));
+    ImportNode mesh = MakeNode(NodeKind::SkeletalMesh, "Skin", file);
+    mesh.skeleton = skeletonId;
+    const NodeId meshId = extra.AddNode(std::move(mesh));
+
+    const NodeId base = static_cast<NodeId>(batch.nodes.size());
+    batch.Append(extra);
+    REQUIRE(batch.nodes[base + meshId].skeleton == base + skeletonId);
+    REQUIRE(batch.nodes[base + meshId].parent == base + file);
+}
+
 TEST_CASE("SettingsBlock defaults, clamp, type check, and JSON", "[import][scene]") {
     SettingsBlock block;
     SettingField scale;

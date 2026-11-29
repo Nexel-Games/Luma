@@ -294,7 +294,7 @@ int Context::Combo(u64 id, const Rect& rect,
         m_active = 0;
     }
     const f32 hoverT = Animate(id ^ 0xC0B0B0ull, hovered || open, m_theme.motion.hover);
-    Color fill = Mix(m_theme.button, m_theme.buttonHover, hoverT * 0.6f);
+    Color fill = Mix(m_theme.fieldBg, m_theme.recessed, hoverT * 0.6f);
     m_draw.AddRectFilledRounded(rect, open ? m_theme.focusRing : m_theme.outline,
                                 m_theme.radius.sm);
     m_draw.AddRectFilledRounded(rect.Inset(1.0f, 1.0f), fill,
@@ -429,14 +429,19 @@ const UIDrawData& Context::EndFrame() {
 
 bool Context::BeginDrag(u64 sourceId, const Rect& source, const DragPayload& payload) {
     if (m_menus.IsOpen()) return false;
-    const bool dragging = m_drag.Offer(sourceId, source, payload);
+    const bool dragging = m_drag.Offer(sourceId, source, payload, m_dragDropScope);
     if (dragging) m_requestedCursor = CursorShape::Arrow;
     return dragging;
 }
 
 const DragPayload* Context::AcceptDrop(const Rect& target, std::string_view type) {
+    // A floating window, modal, or popup can hide pointer clicks from the UI
+    // beneath it, but the drag state machine keeps its own real pointer. Do
+    // not let a covered drop target accept that global drag while its UI pass
+    // is input-blocked.
+    if (m_inputBlocked) return nullptr;
     bool hovered = false;
-    const DragPayload* payload = m_drag.Accept(target, type, hovered);
+    const DragPayload* payload = m_drag.Accept(target, type, hovered, m_dragDropScope);
     if (hovered) {
         // Unreal-style drop highlight: accent outline on the hovered target.
         m_draw.AddRectOutline(target, m_theme.accent, 2.0f);
@@ -1647,7 +1652,7 @@ bool Context::TreeNode(u64 id, const Rect& rect, std::string_view label,
 }
 
 Rect Context::PropertyRow(const Rect& rect, std::string_view label,
-                          f32 labelWidth) {
+                          f32 labelWidth, f32 controlHeight) {
     // Subtle hairline divider between rows; the caller paints the field
     // control in the returned rect. Label sits left, vertically centered.
     m_draw.AddRectFilled({rect.x, rect.Bottom() - 1.0f, rect.w, 1.0f},
@@ -1660,8 +1665,9 @@ Rect Context::PropertyRow(const Rect& rect, std::string_view label,
                    label, m_theme.textDim);
     m_draw.PopClip();
     f32 fieldX = rect.x + labelWidth + m_theme.space.md;
-    return Rect{fieldX, rect.y + (rect.h - 22.0f) * 0.5f,
-                std::max(0.0f, rect.Right() - fieldX - m_theme.space.md), 22.0f};
+    const f32 fieldHeight = std::clamp(controlHeight, 0.0f, rect.h);
+    return Rect{fieldX, rect.y + (rect.h - fieldHeight) * 0.5f,
+                std::max(0.0f, rect.Right() - fieldX - m_theme.space.md), fieldHeight};
 }
 
 bool Context::SearchBox(u64 id, const Rect& rect, std::string& text,
@@ -1943,7 +1949,7 @@ void Context::DrawTooltip() {
 }
 
 Rect Context::BeginModal(u64 id, std::string_view title, const Vec2& size, TextureHandle icon,
-                         bool closable) {
+                         bool closable, bool accentRule) {
     if (m_openModal != id) {
         m_openModal = id;
         m_modalOk[id] = false;
@@ -1991,8 +1997,10 @@ Rect Context::BeginModal(u64 id, std::string_view title, const Vec2& size, Textu
                                  Mix(m_theme.surface1, m_theme.accent, 0.10f + 0.12f * flash), m_theme.surface1);
     m_draw.AddRectFilledGradientH({header.x + 1, header.y + 3, header.w * 0.6f, header.h - 3},
                                   m_theme.accent.WithAlpha(40), m_theme.accent.WithAlpha(0));
-    m_draw.AddRectFilledRounded({panel.x, panel.y, panel.w, 4.0f},
-                                Mix(m_theme.accent, white, 0.35f * flash), 2.0f);
+    if (accentRule) {
+        m_draw.AddRectFilledRounded({panel.x, panel.y, panel.w, 4.0f},
+                                    Mix(m_theme.accent, white, 0.35f * flash), 2.0f);
+    }
     m_draw.AddRectFilledGradientH({panel.x, header.Bottom() - 1.0f, panel.w, 1.0f},
                                   m_theme.accent.WithAlpha(150), m_theme.separator);
     // Icon tile + title.

@@ -45,4 +45,17 @@ struct MeshData {
     std::vector<MeshSection> sections;  // primitives: exactly one
 };
 
+struct SkinInfluenceRange {
+    u32 offset = 0;
+    u32 count = 0;
+};
+
+struct SkinInfluence {
+    u32 jointIndex = 0;
+    f32 weight = 0.0f;
+};
+
+static_assert(sizeof(SkinInfluenceRange) == sizeof(u32) * 2);
+static_assert(sizeof(SkinInfluence) == sizeof(u32) * 2);
+
 }  // namespace Luma

@@ -28,6 +28,7 @@ struct LumaObject {
     mat4 worldToLocal;
     vec4 boundsCenterRadius;  // xyz = world-space bounds centre, w = bounding-sphere radius
     vec4 boundsExtent;        // xyz = local-space bounds half extent
+    uvec4 skinInfo;           // range base, influence base, palette base, joint count
 };
 
 layout(std430, set = 0, binding = 1) readonly buffer LumaObjects {
@@ -43,6 +44,26 @@ const int kLumaGBufferC = 4;           // RT2: metallic, specular, AO
 const int kLumaGBufferCustom = 5;      // RT4: shading-model custom data
 const int kLumaPostProcessInput0 = 6;  // the post chain's current colour
 layout(set = 0, binding = 2) uniform sampler2D lumaSceneTextures[7];
+
+struct LumaSkinRange {
+    uint offset;
+    uint count;
+};
+
+struct LumaSkinInfluence {
+    uint jointIndex;
+    float weight;
+};
+
+layout(std430, set = 0, binding = 8) readonly buffer LumaSkinRanges {
+    LumaSkinRange lumaSkinRanges[];
+};
+layout(std430, set = 0, binding = 9) readonly buffer LumaSkinInfluences {
+    LumaSkinInfluence lumaSkinInfluences[];
+};
+layout(std430, set = 0, binding = 10) readonly buffer LumaSkinMatrices {
+    mat4 lumaSkinMatrices[];
+};
 
 #define LUMA_LIGHTING_SET 0
 #define LUMA_LIGHTING_BINDING 3

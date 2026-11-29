@@ -299,7 +299,8 @@ std::vector<ReflectedRow> BuildReflectedRows(const ComponentDesc& desc,
     return rows;
 }
 
-void DrawReflectedComponent(InspectorRows& rows, const ComponentDesc& desc) {
+void DrawReflectedComponent(InspectorRows& rows, const ComponentDesc& desc,
+                            std::string_view customProperty, std::string_view secondCustomProperty) {
     if (!desc.reflection) {
         rows.Note("No editable properties.", rows.ui.theme().textDim);
         return;
@@ -315,6 +316,7 @@ void DrawReflectedComponent(InspectorRows& rows, const ComponentDesc& desc) {
     bool dirty = false;
     std::string category;
     for (const ReflectedRow& row : layout) {
+        if (row.name == customProperty || row.name == secondCustomProperty) continue;
         if (!row.category.empty() && row.category != category && row.category != desc.displayName) {
             rows.SubHeading(row.category);
         }

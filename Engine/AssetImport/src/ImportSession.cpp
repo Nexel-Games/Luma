@@ -11,7 +11,8 @@ namespace {
 
 void RestoreSettings(PipelineStack& settings, const SerialValue& stored, AssetType type) {
     if (stored.Find("Common") != nullptr || stored.Find("Meshes") != nullptr || stored.Find("Materials") != nullptr ||
-        stored.Find("Textures") != nullptr || stored.Find("Audio") != nullptr) {
+        stored.Find("Textures") != nullptr || stored.Find("Audio") != nullptr ||
+        stored.Find("Animations") != nullptr) {
         settings.FromJson(stored);
         return;
     }

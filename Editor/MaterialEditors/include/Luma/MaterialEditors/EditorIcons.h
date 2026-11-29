@@ -19,6 +19,7 @@ enum class EditorIcon : u8 {
     Sphere, Cube, Plane, Cylinder, Mesh,
     Reset, Search,
     Details, Stats,  // panel tab icons
+    Compile,
     Count
 };
 

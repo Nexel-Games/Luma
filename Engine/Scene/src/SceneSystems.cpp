@@ -5,9 +5,72 @@
 #include <exception>
 #include <tuple>
 #include "Luma/Core/Log.h"
+#include "Luma/Scene/Components.h"
 #include "Luma/Scene/SceneSerializer.h"
 
 namespace Luma {
+namespace {
+
+class AnimationPlayerSystem final : public ISceneSystem {
+public:
+    std::string_view Id() const override { return "Engine.AnimationPlayer"; }
+
+    void Update(Scene& scene, f64 seconds) override {
+        if (!std::isfinite(seconds) || seconds < 0.0) {
+            LUMA_USER_ERROR("Animation", "Animation system received an invalid delta time");
+            return;
+        }
+        for (Entity entity : scene.Registry().view<AnimationPlayerComponent>()) {
+            AnimationPlayerComponent& player =
+                scene.Registry().get<AnimationPlayerComponent>(entity);
+            if (!player.playing || player.clip.empty()) {
+                continue;
+            }
+            if (!std::isfinite(player.speed) || !std::isfinite(player.timeSeconds)) {
+                LUMA_USER_ERROR("Animation", "Invalid playback settings on entity {}",
+                                entt::to_integral(entity));
+                player.playing = false;
+                continue;
+            }
+            const f64 nextTime = player.timeSeconds + seconds * player.speed;
+            if (!std::isfinite(nextTime)) {
+                LUMA_USER_ERROR("Animation", "Playback time overflow on entity {}",
+                                entt::to_integral(entity));
+                player.playing = false;
+                continue;
+            }
+            player.timeSeconds = nextTime;
+        }
+    }
+};
+
+class CharacterControllerSystem final : public ISceneSystem {
+public:
+    std::string_view Id() const override { return "Engine.CharacterController"; }
+
+    void FixedUpdate(Scene& scene, f64 seconds) override {
+        if (!std::isfinite(seconds) || seconds < 0.0) return;
+        for (Entity entity : scene.Registry().view<CharacterControllerComponent, TransformComponent>()) {
+            auto& controller = scene.Registry().get<CharacterControllerComponent>(entity);
+            auto& transform = scene.Registry().get<TransformComponent>(entity);
+            if (!controller.playerControlled || !std::isfinite(controller.moveSpeed) ||
+                controller.moveSpeed < 0.0f) continue;
+            f32 forward = std::clamp(controller.inputForward, -1.0f, 1.0f);
+            f32 right = std::clamp(controller.inputRight, -1.0f, 1.0f);
+            const f32 magnitude = std::sqrt(forward * forward + right * right);
+            if (magnitude > 1.0f) {
+                forward /= magnitude;
+                right /= magnitude;
+            }
+            transform.position.x += right * controller.moveSpeed * static_cast<f32>(seconds);
+            transform.position.z += forward * controller.moveSpeed * static_cast<f32>(seconds);
+            if (magnitude > 0.0001f)
+                transform.rotationEuler.y = std::atan2(right, forward) * (180.0f / Math::kPi);
+        }
+    }
+};
+
+}  // namespace
 
 void SceneSystemRegistry::Entry::End(Scene& scene) {
     if (!std::erase(sessions, &scene)) return;
@@ -55,6 +118,10 @@ bool SceneSystemRegistry::Contains(std::string_view id) const {
 
 SceneSystemRegistry& SceneSystems() {
     static SceneSystemRegistry registry;
+    static RegistrationToken animationPlayer =
+        registry.Register(std::make_unique<AnimationPlayerSystem>(), 0);
+    static RegistrationToken characterController =
+        registry.Register(std::make_unique<CharacterControllerSystem>(), 10);
     return registry;
 }
 

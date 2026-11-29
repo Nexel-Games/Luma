@@ -8,9 +8,9 @@
 namespace Luma {
 
 /**
- * Thumbnail renderer for mesh assets (.lmesh): the mesh framed and shaded by
- * the real renderer with its materials. Pixels come from the GPU render
- * callback the editor installs on the ThumbnailManager.
+ * Thumbnail renderer for static mesh assets (.lmesh): the mesh framed and
+ * shaded by the real renderer with its materials. Pixels come from the GPU
+ * render callback the editor installs on the ThumbnailManager.
  */
 class MeshThumbnailRenderer : public ThumbnailRenderer {
 public:

@@ -43,7 +43,8 @@ static f64 SteadyMs() {
     return duration<f64, std::milli>(steady_clock::now().time_since_epoch()).count();
 }
 
-ContentBrowserPanel::ContentBrowserPanel() = default;
+ContentBrowserPanel::ContentBrowserPanel(std::string idPrefix)
+    : m_idPrefix(std::move(idPrefix)), m_tree(m_idPrefix + ".folders") {}
 
 // Last frame's deferred count drives a Background Tasks entry, so a folder of
 // fresh imports shows progress instead of looking idle.
@@ -224,7 +225,7 @@ void ContentBrowserPanel::DrawToolbar(Slate::Context& ui,
     f32 importW = compactImport ? kImportIconSide + kImportPadX * 2.0f
                                 : importFullW;
     Rect importR{rect.x + 40.0f, rect.y + 6.0f, importW, kBarH};
-    u64 importId = Slate::Context::ID("cb.import");
+    u64 importId = WidgetId("import");
     {
         bool hover = importR.Contains(ui.mouse());
         if (hover) ui.RequestCursor(Luma::CursorShape::Hand);
@@ -285,9 +286,9 @@ void ContentBrowserPanel::DrawToolbar(Slate::Context& ui,
         }
         if (clicked && ctx.onImportAssets) ctx.onImportAssets(m_currentFolder);
     }
-    ui.Tooltip(Slate::Context::ID("tip.cb.reload"), reloadR,
+    ui.Tooltip(WidgetId("tip.reload"), reloadR,
                "Refresh\nRescan the project's content from disk.");
-    ui.Tooltip(Slate::Context::ID("tip.cb.import"), importR,
+    ui.Tooltip(WidgetId("tip.import"), importR,
                "Import\nImport files into the current folder.");
     constexpr f32 kImportGap = 8.0f;
     f32 contentStartX = importR.Right() + kImportGap;
@@ -316,7 +317,7 @@ void ContentBrowserPanel::DrawToolbar(Slate::Context& ui,
     // covers textR, the leading icon sits at the left of textR, and its
     // built-in clear-X sits at the right of textR (just left of the
     // separator) — none of these overlap the filter toggle zone.
-    ui.SearchBox(Slate::Context::ID("cb.search"), textR, m_nameFilter,
+    ui.SearchBox(WidgetId("search"), textR, m_nameFilter,
                  m_texSearchGlass, "Search assets...");
 
     // Visual separator between the text field and the filter toggle so
@@ -331,14 +332,14 @@ void ContentBrowserPanel::DrawToolbar(Slate::Context& ui,
         ui.PanelRoundedBordered(toggleR.Inset(2.0f, 2.0f), t.surface3, t.outline,
                                 t.radius.sm, t.border.hairline);
     }
-    const u64 filterId = Slate::Context::ID("cb.filter.toggle");
+    const u64 filterId = WidgetId("filter.toggle");
     const bool filterOpen = ui.IsMenuOpen(filterId);
     if (ui.Selectable(filterId, toggleR, "", filterOpen, Icon::None)) {
         Slate::MenuOptions mo;
         mo.minWidth = 200.0f;
         ui.OpenMenuBelow(filterId, toggleR, BuildFilterMenu(), mo);
     }
-    ui.Tooltip(Slate::Context::ID("tip.cb.filter"), toggleR,
+    ui.Tooltip(WidgetId("tip.filter"), toggleR,
                "Filter by Type\nShow only one kind of asset.");
     // Draw the chevron on top (icon-only button).
     Slate::Icon chev = filterOpen ? Slate::Icon::ChevronUp
@@ -576,8 +577,7 @@ void ContentBrowserPanel::DrawGridPane(Slate::Context& ui,
 
         // Stable id so Animate() can interpolate hover/select per card
         // across frames without resetting.
-        u64 cardId = Slate::Context::ID(
-            (a->packagePath.string() + "|card").c_str());
+        const u64 cardId = WidgetId(a->packagePath.string() + "|card");
 
         bool hover = card.Contains(ui.mouse()) && rect.Contains(ui.mouse());
         if (hover) ui.RequestCursor(Luma::CursorShape::Hand);
@@ -723,7 +723,10 @@ void ContentBrowserPanel::DrawGridPane(Slate::Context& ui,
         
         // Centered icon or rendered thumbnail in the thumbnail strip.
         u64 thumbTex = 0;
-        if (!isFolder) {
+        const bool supportsThumbnail =
+            desc->createThumbnailRenderer || desc->thumbnail ||
+            desc->thumbnailSource != AssetType::Unknown;
+        if (!isFolder && supportsThumbnail) {
             Luma::Renderer* activeRenderer =
                 (ctx.renderer != nullptr) ? ctx.renderer : m_renderer;
             thumbTex = GetThumbnailTexture(a->id, a->packagePath, activeRenderer, ctx.jobs);
@@ -739,14 +742,14 @@ void ContentBrowserPanel::DrawGridPane(Slate::Context& ui,
                                          : t.textDim;
             // Folder art (Luma icon pack) carries its own padding: draw it
             // near tile size; asset-type glyphs stay smaller.
-            f32 iconSide = std::min(thumb.w, thumb.h) * (isFolder ? 0.95f : 0.62f);
+            f32 iconSide = std::min(thumb.w, thumb.h) * (isFolder ? 0.72f : 0.62f);
             Rect iconR{thumb.x + (thumb.w - iconSide) * 0.5f,
                        thumb.y + (thumb.h - iconSide) * 0.5f,
                        iconSide, iconSide};
-            if (isFolder && m_texOpenFolder) {
-                ui.Image(m_texOpenFolder, iconR);
-            } else if (isFolder && m_texFolder) {
+            if (isFolder && m_texFolder) {
                 ui.Image(m_texFolder, iconR, iconColor);
+            } else if (isFolder && m_texOpenFolder) {
+                ui.Image(m_texOpenFolder, iconR, iconColor);
             } else {
                 DrawNamedIcon(ui, iconR, desc->icon, iconColor);
             }
@@ -800,7 +803,7 @@ void ContentBrowserPanel::DrawGridPane(Slate::Context& ui,
     int rows = (static_cast<int>(entries.size()) + cols - 1) / cols;
     f32 contentH = kPad * 2.0f +
                    static_cast<f32>(rows) * (kTileH + kTileGap);
-    m_gridScroll = ui.VerticalScroll(Slate::Context::ID("cb.grid"), rect,
+    m_gridScroll = ui.VerticalScroll(WidgetId("grid"), rect,
                                      contentH, m_gridScroll);
 
     // Empty grid space (and gaps between tiles) drops into the open folder.
@@ -844,11 +847,30 @@ u64 ContentBrowserPanel::GetThumbnailTexture(const AssetId& assetId, const std::
         return 0;
     }
 
-    // Check cache first
+    // Check the GPU cache first. A zero handle used to be cached permanently,
+    // so a first-frame miss could keep showing the type icon even after the
+    // thumbnail PNG had been generated. Retry negative entries when a disk
+    // thumbnail appears, and otherwise use a short backoff for failed loads.
     auto it = m_thumbnailCache.find(assetId);
     if (it != m_thumbnailCache.end()) {
-        return it->second;  // Return cached result (may be 0 if failed before)
+        if (it->second != 0) return it->second;
+        const std::filesystem::path cachedPng =
+            ThumbnailManager::Get().GetCacheDirectory() /
+            (ToString(assetId) + "_thumb.png");
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(cachedPng, ec)) {
+            m_thumbnailCache.erase(it);
+            m_thumbnailRetryAfter.erase(assetId);
+        } else {
+            const auto retry = m_thumbnailRetryAfter.find(assetId);
+            if (retry != m_thumbnailRetryAfter.end() && SteadyMs() < retry->second)
+                return 0;
+            m_thumbnailCache.erase(it);
+        }
     }
+    if (const auto retry = m_thumbnailRetryAfter.find(assetId);
+        retry != m_thumbnailRetryAfter.end() && SteadyMs() < retry->second)
+        return 0;
     if (jobs == nullptr) return GenerateThumbnailNow(assetId, nativePath, renderer);
 
     // Background load in flight or finished?
@@ -861,7 +883,7 @@ u64 ContentBrowserPanel::GetThumbnailTexture(const AssetId& assetId, const std::
         }
         if (!result->needsMainThread) {  // generation failed on the worker
             m_thumbJobs.erase(job);
-            m_thumbnailCache[assetId] = 0;
+            m_thumbnailRetryAfter[assetId] = SteadyMs() + 1000.0;
             return 0;
         }
         // No cache and a GPU render is needed: main thread, budgeted (the job
@@ -899,11 +921,16 @@ u64 ContentBrowserPanel::GetThumbnailTexture(const AssetId& assetId, const std::
 u64 ContentBrowserPanel::UploadThumbnail(const AssetId& assetId, const ThumbnailData& thumbnail,
                                          Luma::Renderer* renderer) {
     if (!thumbnail.IsValid()) {
-        m_thumbnailCache[assetId] = 0;
+        m_thumbnailRetryAfter[assetId] = SteadyMs() + 1000.0;
         return 0;
     }
     const TextureHandle handle = renderer->CreateTexture(thumbnail.width, thumbnail.height, thumbnail.pixels.data());
-    m_thumbnailCache[assetId] = handle;
+    if (handle != 0) {
+        m_thumbnailCache[assetId] = handle;
+        m_thumbnailRetryAfter.erase(assetId);
+    } else {
+        m_thumbnailRetryAfter[assetId] = SteadyMs() + 1000.0;
+    }
     return handle;
 }
 
@@ -930,14 +957,14 @@ u64 ContentBrowserPanel::GenerateThumbnailNow(const AssetId& assetId, const std:
     if (!thumbnail) {
         LUMA_LOG_WARN("ContentBrowser", "Failed to load thumbnail for asset {} from {}", 
                       ToString(assetId), nativePath.filename().string());
-        m_thumbnailCache[assetId] = 0;
+        m_thumbnailRetryAfter[assetId] = SteadyMs() + 1000.0;
         return 0;
     }
     
     if (!thumbnail->IsValid()) {
         LUMA_LOG_WARN("ContentBrowser", "Thumbnail data invalid for asset {} (size: {}x{})", 
                       ToString(assetId), thumbnail->width, thumbnail->height);
-        m_thumbnailCache[assetId] = 0;
+        m_thumbnailRetryAfter[assetId] = SteadyMs() + 1000.0;
         return 0;
     }
     
@@ -946,12 +973,13 @@ u64 ContentBrowserPanel::GenerateThumbnailNow(const AssetId& assetId, const std:
     if (handle == 0) {
         LUMA_LOG_ERROR("ContentBrowser", "Failed to create GPU texture for thumbnail of asset {} ({}x{})", 
                        ToString(assetId), thumbnail->width, thumbnail->height);
-        m_thumbnailCache[assetId] = 0;
+        m_thumbnailRetryAfter[assetId] = SteadyMs() + 1000.0;
         return 0;
     }
     
     // Cache successful result
     m_thumbnailCache[assetId] = handle;
+    m_thumbnailRetryAfter.erase(assetId);
     LUMA_LOG_DEBUG("ContentBrowser", "Cached thumbnail texture for asset {} (handle: {})", 
                    ToString(assetId), handle);
     return handle;
@@ -963,7 +991,7 @@ void ContentBrowserPanel::RequestThumbnail(const AssetId& assetId, const std::fi
     thumbnailMgr.RequestThumbnail(assetId, nativePath);
     
     // Cache entry (will be updated when texture is uploaded)
-    m_thumbnailCache[assetId] = 0;
+    m_thumbnailRetryAfter[assetId] = SteadyMs() + 1000.0;
 }
 
 void ContentBrowserPanel::Draw(Slate::Context& ui, const Slate::Rect& body,
@@ -1004,7 +1032,7 @@ void ContentBrowserPanel::Draw(Slate::Context& ui, const Slate::Rect& body,
         const f32 minRatio = std::min(0.45f, 120.0f / bodyArea.w);
         m_treeRatio = std::max(m_treeRatio, minRatio);
     }
-    ui.SplitterV(Slate::Context::ID("cb.splitter"), bodyArea, m_treeRatio,
+    ui.SplitterV(WidgetId("splitter"), bodyArea, m_treeRatio,
                  treeSplit, gridSplit, 1.0f);
     constexpr f32 kTreeMargin = 3.0f;
     Rect treePane{treeSplit.x + kTreeMargin, bodyTop + kTreeMargin,
@@ -1063,13 +1091,13 @@ void ContentBrowserPanel::Draw(Slate::Context& ui, const Slate::Rect& body,
             m_contextTarget.IsValid() ? m_registry->Lookup(m_contextTarget) : nullptr;
         if (!target && !treeClick.empty()) target = m_registry->LookupByPath(treeClick);
         if (target) {
-            ui.OpenMenu(Slate::Context::ID("cb.assetmenu"), ui.mouse(),
+            ui.OpenMenu(WidgetId("assetmenu"), ui.mouse(),
                         BuildAssetMenu(*target, ctx));
         } else {
             Slate::MenuOptions mo;
             mo.searchable = true;
             mo.searchHint = "Search actions";
-            ui.OpenMenu(Slate::Context::ID("cb.foldermenu"), ui.mouse(),
+            ui.OpenMenu(WidgetId("foldermenu"), ui.mouse(),
                         BuildFolderMenu(ctx), mo);
         }
     }
@@ -1188,6 +1216,22 @@ std::vector<Slate::MenuEntry> ContentBrowserPanel::BuildFolderMenu(PanelContext&
                    o);
     }
     {
+        Slate::MenuEntryOptions o;
+        o.enabled = static_cast<bool>(ctx.onCreateCanvas) && !folder.empty();
+        o.tooltip = "Create a Canvas Asset (.lcanvas) in this folder and open the Canvas Editor.";
+        auto create = ctx.onCreateCanvas;
+        b.AddEntry("Canvas", Icon::Image,
+                   [create, folder] { if (create) create(folder); }, o);
+    }
+    {
+        Slate::MenuEntryOptions o;
+        o.enabled = static_cast<bool>(ctx.onCreateAnimationBlueprint) && !folder.empty();
+        o.tooltip = "Create a Luma Animation Blueprint Graph (.labg) in this folder.";
+        auto create = ctx.onCreateAnimationBlueprint;
+        b.AddEntry("Animation Blueprint", Icon::File,
+                   [create, folder] { if (create) create(folder); }, o);
+    }
+    {
         // Instance of the selected Material / Material Instance.
         std::string parent;
         if (const AssetData* sel = m_registry ? m_registry->Lookup(m_selected) : nullptr) {
@@ -1269,10 +1313,12 @@ std::vector<Slate::MenuEntry> ContentBrowserPanel::BuildAssetMenu(const AssetDat
     const auto desc = Describe(asset);
     if (desc->open) {
         AssetOpenContext openContext;
+        openContext.openCanvas = ctx.onOpenCanvas;
         if (ctx.onOpenAsset && !virtualPath.empty())
             openContext.openMaterial = [open = ctx.onOpenAsset, virtualPath](const auto&) { open(virtualPath); };
         Slate::MenuEntryOptions options;
-        options.enabled = !isMaterial || static_cast<bool>(openContext.openMaterial);
+        options.enabled = asset.type == AssetType::Canvas ? static_cast<bool>(openContext.openCanvas) :
+                          !isMaterial || static_cast<bool>(openContext.openMaterial);
         b.AddEntry("Open", MenuIconByName(desc->icon), [id = desc->id, path, openContext] {
             if (auto current = AssetTypes().Find(id); current && current->open) current->open(path, openContext);
         }, options);
@@ -1415,7 +1461,7 @@ void ContentBrowserPanel::CommitRename(const AssetData& a, PanelContext& ctx) {
 void ContentBrowserPanel::DrawRenameField(Slate::Context& ui, const Slate::Rect& nameR,
                                           const AssetData& asset, PanelContext& ctx) {
     std::string buf = m_renameBuf;
-    const u64 renameId = Slate::Context::ID((asset.packagePath.string() + "|rename").c_str());
+    const u64 renameId = WidgetId(asset.packagePath.string() + "|rename");
     if (m_renameFocusPending) {
         ui.FocusField(renameId, buf.size());
         m_renameFocusPending = false;

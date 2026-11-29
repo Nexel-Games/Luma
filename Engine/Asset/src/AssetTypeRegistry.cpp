@@ -2,6 +2,8 @@
 #include "Luma/Core/Log.h"
 #include "Luma/Asset/MaterialThumbnailRenderer.h"
 #include "Luma/Asset/MeshThumbnailRenderer.h"
+#include "Luma/Asset/SkeletonThumbnailRenderer.h"
+#include "Luma/Asset/SkeletalMeshThumbnailRenderer.h"
 #include "Luma/Asset/SoundThumbnailRenderer.h"
 #include "Luma/Asset/TextureThumbnailRenderer.h"
 #include <algorithm>
@@ -90,6 +92,33 @@ RegistrationSet RegisterBuiltinAssetTypes(AssetTypeRegistry& registry) {
     mesh.dragType = "asset/mesh";
     mesh.createThumbnailRenderer = [] { return std::make_unique<MeshThumbnailRenderer>(); };
     add(std::move(mesh));
+    AssetTypeDesc skeleton{"skeleton", "Skeleton", "Skeleton", "Engine", {"lskeleton"}, AssetType::Skeleton,
+                           ".lskeleton", "Meshes", "Skeletons"};
+    skeleton.createThumbnailRenderer = [] { return std::make_unique<SkeletonThumbnailRenderer>(); };
+    add(std::move(skeleton));
+    AssetTypeDesc animation{"animation-clip", "Animation Clip", "AnimationClip", "Engine", {"lanim"},
+                            AssetType::AnimationClip, ".lanim", "Animations", "Animations"};
+    animation.dragType = "asset/animation";
+    add(std::move(animation));
+    AssetTypeDesc animationBlueprint{"animation-blueprint", "Animation Blueprint", "Animation",
+                                     "Engine", {"labg"}, AssetType::AnimationBlueprint,
+                                     ".labg", "Animations", "Animations"};
+    animationBlueprint.dragType = "asset/animation-blueprint";
+    animationBlueprint.open = materialEditor; // EditorScreen routes .labg to its graph window.
+    add(std::move(animationBlueprint));
+    AssetTypeDesc canvas{"canvas", "Canvas", "Image", "Engine", {"lcanvas"},
+                         AssetType::Canvas, ".lcanvas", "User Interface", "Canvases"};
+    canvas.dragType = "asset/canvas";
+    canvas.open = [](const std::filesystem::path& path, const AssetOpenContext& ctx) {
+        if (ctx.openCanvas) ctx.openCanvas(path);
+    };
+    add(std::move(canvas));
+    AssetTypeDesc skeletalMesh{"skeletal-mesh", "Skeletal Mesh", "SkeletalMesh", "Engine",
+                               {"lskmesh"}, AssetType::SkeletalMesh, ".lskmesh", "Meshes",
+                               "SkeletalMeshes"};
+    skeletalMesh.dragType = "asset/mesh";
+    skeletalMesh.createThumbnailRenderer = [] { return std::make_unique<SkeletalMeshThumbnailRenderer>(); };
+    add(std::move(skeletalMesh));
     AssetTypeDesc texture{"texture", "Texture", "Image", "Engine",
                           {"png", "jpg", "jpeg", "tga", "bmp", "webp", "ktx", "ktx2", "ltex", "psd", "hdr", "exr"},
                           AssetType::Texture, ".ltex", "Textures", "Textures"};

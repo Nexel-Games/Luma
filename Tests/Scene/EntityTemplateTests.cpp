@@ -36,10 +36,12 @@ TEST_CASE("Built-in entity templates are registered in menu order", "[scene][tem
     RegistrationSet set = RegisterBuiltinEntityTemplates(reg);
     REQUIRE(TemplateIds(reg) ==
             std::vector<std::string>{"Empty", "Cube", "Plane", "Sphere", "Cylinder",
+                                     "Canvas",
                                      "DirectionalLight", "PointLight", "SpotLight", "TubeLight",
                                      "Environment", "PostProcessVolume"});
     REQUIRE(reg.Find("Cube")->category == "Geometry");
     REQUIRE(reg.Find("PointLight")->category == "Lights");
+    REQUIRE(reg.Find("Canvas")->category == "User Interface");
     REQUIRE(reg.Find("Environment")->singletonComponent == "Environment");
     REQUIRE(reg.Find("Environment")->autoCreate);
     for (const EntityTemplate* t : reg.All()) REQUIRE(t->owner == "Engine");
@@ -67,6 +69,10 @@ TEST_CASE("Instantiating templates builds configured entities with unique names"
     Entity empty = Instantiate(scene, *EntityTemplates().Find("Empty"), {1});
     REQUIRE(scene.Registry().get<NameComponent>(empty).name == "Empty Actor");
     REQUIRE(ComponentsOf(scene, empty).size() == 2);  // Name + Transform
+
+    Entity canvas = Instantiate(scene, *EntityTemplates().Find("Canvas"), {1});
+    REQUIRE(scene.Registry().all_of<CanvasComponent>(canvas));
+    REQUIRE(scene.Registry().get<NameComponent>(canvas).name == "Canvas");
 }
 
 TEST_CASE("A singleton template selects the existing holder", "[scene][templates]") {

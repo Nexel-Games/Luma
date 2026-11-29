@@ -80,6 +80,16 @@ const TypeInfo<TransformComponent>& GetTypeInfo<TransformComponent>();
 template <>
 const TypeInfo<MeshRendererComponent>& GetTypeInfo<MeshRendererComponent>();
 template <>
+const TypeInfo<AnimationPlayerComponent>& GetTypeInfo<AnimationPlayerComponent>();
+template <>
+const TypeInfo<AnimationBlueprintComponent>& GetTypeInfo<AnimationBlueprintComponent>();
+template <>
+const TypeInfo<CharacterControllerComponent>& GetTypeInfo<CharacterControllerComponent>();
+template <>
+const TypeInfo<SkeletonJointComponent>& GetTypeInfo<SkeletonJointComponent>();
+template <>
+const TypeInfo<CanvasComponent>& GetTypeInfo<CanvasComponent>();
+template <>
 const TypeInfo<CameraComponent>& GetTypeInfo<CameraComponent>();
 template <>
 const TypeInfo<LightComponent>& GetTypeInfo<LightComponent>();

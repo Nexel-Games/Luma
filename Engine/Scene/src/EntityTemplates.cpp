@@ -167,6 +167,16 @@ RegistrationSet RegisterBuiltinEntityTemplates(EntityTemplateRegistry& registry)
     set.Add(registry.Register(PrimitiveTemplate("Cylinder", MeshPrimitive::Cylinder,
                                                 "ActorCylinder", "A capped cylinder mesh.")));
 
+    EntityTemplate canvas = EngineTemplate(
+        "Canvas", "Canvas", "User Interface", "Image", "Image",
+        "A gameplay interface host. Double-click it to open the Canvas Editor.");
+    canvas.create = [](Scene& scene, const EntityTemplateContext&) {
+        Entity e = scene.CreateEntity(UniqueEntityName(scene, "Canvas"));
+        scene.Registry().emplace<CanvasComponent>(e);
+        return e;
+    };
+    set.Add(registry.Register(std::move(canvas)));
+
     set.Add(registry.Register(LightTemplate("DirectionalLight", "Directional Light",
                                             LightType::Directional, "ActorDirLight",
                                             "The sun: drives the sky and casts cascaded "

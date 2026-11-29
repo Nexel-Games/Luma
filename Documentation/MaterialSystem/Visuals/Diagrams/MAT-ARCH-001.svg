@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="430" viewBox="0 0 1100 430" role="img" aria-labelledby="title desc">
+  <title id="title">Luma material representations and library ownership</title>
+  <desc id="desc">The MaterialLibrary borrows an AssetPathResolver and keeps separate caches for fixed-input assets and graph assets. Each cache uses its own serializers. Graph assets feed a separate compiler boundary.</desc>
+  <defs>
+    <marker id="arrow" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto"><path d="M0,0 L10,4 L0,8 Z" fill="#64748b"/></marker>
+    <style>
+      .box { fill:#202938; stroke:#64748b; stroke-width:2; rx:10 }
+      .blue { fill:#17324b; stroke:#38bdf8 }
+      .amber { fill:#3b2b1d; stroke:#f59e0b }
+      .text { fill:#f8fafc; font:16px Arial,sans-serif; text-anchor:middle }
+      .small { fill:#cbd5e1; font:13px Arial,sans-serif; text-anchor:middle }
+      .edge { stroke:#64748b; stroke-width:2; fill:none; marker-end:url(#arrow) }
+    </style>
+  </defs>
+  <rect width="1100" height="430" fill="#111827"/>
+  <text x="550" y="32" class="text" font-weight="bold">Material asset ownership and representation</text>
+  <rect x="55" y="70" width="250" height="64" class="box"/>
+  <text x="180" y="98" class="text">AssetPathResolver</text><text x="180" y="119" class="small">borrowed by MaterialLibrary</text>
+  <rect x="430" y="65" width="260" height="84" class="box"/>
+  <text x="560" y="96" class="text">MaterialLibrary</text><text x="560" y="122" class="small">separate fixed and graph caches</text>
+  <path d="M305 102 H430" class="edge"/>
+  <rect x="55" y="205" width="250" height="86" class="box amber"/>
+  <text x="180" y="235" class="text">Fixed-input assets</text><text x="180" y="260" class="small">Material / MaterialInstance</text>
+  <rect x="430" y="205" width="260" height="86" class="box amber"/>
+  <text x="560" y="235" class="text">Legacy serializers</text><text x="560" y="260" class="small">Material / Instance JSON</text>
+  <rect x="55" y="325" width="250" height="76" class="box blue"/>
+  <text x="180" y="355" class="text">Graph-era assets</text><text x="180" y="380" class="small">GraphMaterial / Instance / Function / Collection</text>
+  <rect x="430" y="325" width="260" height="76" class="box blue"/>
+  <text x="560" y="355" class="text">GraphAssetSerializer</text><text x="560" y="380" class="small">tagged node properties + graph/settings</text>
+  <rect x="790" y="325" width="250" height="76" class="box blue"/>
+  <text x="915" y="355" class="text">Material compiler</text><text x="915" y="380" class="small">separate validation/translation boundary</text>
+  <path d="M560 149 V180 H180 V205" class="edge"/>
+  <path d="M560 149 V180 H560 V205" class="edge"/>
+  <path d="M560 149 V325" class="edge"/>
+  <path d="M305 248 H430" class="edge"/>
+  <path d="M305 363 H430" class="edge"/>
+  <path d="M690 363 H790" class="edge"/>
+  <text x="915" y="420" class="small">Serialization success does not prove shader compilation success.</text>
+</svg>

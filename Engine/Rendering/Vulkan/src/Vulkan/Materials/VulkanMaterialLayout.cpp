@@ -10,6 +10,7 @@ namespace {
 
 constexpr VkDeviceSize kInitialObjects = 256;
 constexpr VkDeviceSize kInitialParams = 1024;  // vec4s
+constexpr VkDeviceSize kInitialSkinRecords = 256;
 constexpr VkBufferUsageFlags kStorage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
 constexpr VkMemoryPropertyFlags kHostVisible =
     VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
@@ -35,6 +36,9 @@ VulkanMaterialLayout::~VulkanMaterialLayout() {
         DestroyBuffer(m_device, f.views);
         DestroyBuffer(m_device, f.objects);
         DestroyBuffer(m_device, f.params);
+        DestroyBuffer(m_device, f.skinRanges);
+        DestroyBuffer(m_device, f.skinInfluences);
+        DestroyBuffer(m_device, f.skinMatrices);
     }
     if (m_pool) vkDestroyDescriptorPool(m_device, m_pool, nullptr);
     if (m_pipelineLayout) vkDestroyPipelineLayout(m_device, m_pipelineLayout, nullptr);
@@ -44,20 +48,22 @@ VulkanMaterialLayout::~VulkanMaterialLayout() {
 
 bool VulkanMaterialLayout::CreateLayouts(VkDescriptorSetLayout textureSetLayout) {
     const VkShaderStageFlags all = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
-    const VkDescriptorType types[8] = {
+    const VkDescriptorType types[11] = {
         VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
         VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
         VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-        VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER};
-    VkDescriptorSetLayoutBinding frame[8]{};
-    for (u32 i = 0; i < 8; ++i) {
+        VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+        VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+        VK_DESCRIPTOR_TYPE_STORAGE_BUFFER};
+    VkDescriptorSetLayoutBinding frame[11]{};
+    for (u32 i = 0; i < 11; ++i) {
         frame[i].binding = i;
         frame[i].descriptorType = types[i];
         frame[i].descriptorCount = i == 2 ? kSceneTextureCount : 1;
         frame[i].stageFlags = all;
     }
     VkDescriptorSetLayoutCreateInfo info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    info.bindingCount = 8;
+    info.bindingCount = 11;
     info.pBindings = frame;
     if (vkCreateDescriptorSetLayout(m_device, &info, nullptr, &m_frameLayout) != VK_SUCCESS) return false;
 
@@ -84,7 +90,7 @@ bool VulkanMaterialLayout::CreateFrames() {
     const VkDescriptorPoolSize sizes[4] = {
         {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, kFramesInFlight},
         {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, kFramesInFlight},
-        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kFramesInFlight * 3},
+        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kFramesInFlight * 6},
         {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kFramesInFlight * (kSceneTextureCount + 3)}};
     VkDescriptorPoolCreateInfo pool{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     pool.maxSets = kFramesInFlight * 2;
@@ -105,7 +111,10 @@ bool VulkanMaterialLayout::CreateFrames() {
         f.views = CreateBuffer(m_physical, m_device, m_viewStride * kViewsPerFrame, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
                                kHostVisible, true);
         if (!f.views.buffer || !Grow(f.objects, kInitialObjects * sizeof(ObjectData), kStorage) ||
-            !Grow(f.params, kInitialParams * sizeof(Math::Vec4), kStorage)) {
+            !Grow(f.params, kInitialParams * sizeof(Math::Vec4), kStorage) ||
+            !Grow(f.skinRanges, kInitialSkinRecords * sizeof(SkinInfluenceRange), kStorage) ||
+            !Grow(f.skinInfluences, kInitialSkinRecords * sizeof(SkinInfluence), kStorage) ||
+            !Grow(f.skinMatrices, kInitialSkinRecords * sizeof(Math::Mat4), kStorage)) {
             return false;
         }
         WriteBuffers(f);
@@ -130,7 +139,10 @@ void VulkanMaterialLayout::WriteBuffers(Frame& f) {
     const VkDescriptorBufferInfo view{f.views.buffer, 0, sizeof(FrameData)};
     const VkDescriptorBufferInfo objects{f.objects.buffer, 0, VK_WHOLE_SIZE};
     const VkDescriptorBufferInfo params{f.params.buffer, 0, VK_WHOLE_SIZE};
-    VkWriteDescriptorSet writes[3]{};
+    const VkDescriptorBufferInfo ranges{f.skinRanges.buffer, 0, VK_WHOLE_SIZE};
+    const VkDescriptorBufferInfo influences{f.skinInfluences.buffer, 0, VK_WHOLE_SIZE};
+    const VkDescriptorBufferInfo matrices{f.skinMatrices.buffer, 0, VK_WHOLE_SIZE};
+    VkWriteDescriptorSet writes[6]{};
     for (VkWriteDescriptorSet& w : writes) {
         w.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
         w.descriptorCount = 1;
@@ -143,11 +155,23 @@ void VulkanMaterialLayout::WriteBuffers(Frame& f) {
     writes[1].dstBinding = 1;
     writes[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     writes[1].pBufferInfo = &objects;
-    writes[2].dstSet = f.paramSet;
-    writes[2].dstBinding = 0;
+    writes[2].dstSet = f.frameSet;
+    writes[2].dstBinding = 8;
     writes[2].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-    writes[2].pBufferInfo = &params;
-    vkUpdateDescriptorSets(m_device, 3, writes, 0, nullptr);
+    writes[2].pBufferInfo = &ranges;
+    writes[3].dstSet = f.frameSet;
+    writes[3].dstBinding = 9;
+    writes[3].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    writes[3].pBufferInfo = &influences;
+    writes[4].dstSet = f.frameSet;
+    writes[4].dstBinding = 10;
+    writes[4].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    writes[4].pBufferInfo = &matrices;
+    writes[5].dstSet = f.paramSet;
+    writes[5].dstBinding = 0;
+    writes[5].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    writes[5].pBufferInfo = &params;
+    vkUpdateDescriptorSets(m_device, 6, writes, 0, nullptr);
 }
 
 void VulkanMaterialLayout::BeginFrame(u32 slot) {
@@ -156,6 +180,9 @@ void VulkanMaterialLayout::BeginFrame(u32 slot) {
     f.viewCount = 0;
     f.objectData.clear();
     f.paramData.clear();
+    f.skinRangeData.clear();
+    f.skinInfluenceData.clear();
+    f.skinMatrixData.clear();
 }
 
 u32 VulkanMaterialLayout::AddView(const FrameData& view) {
@@ -169,8 +196,19 @@ u32 VulkanMaterialLayout::AddView(const FrameData& view) {
     return static_cast<u32>(offset);
 }
 
-u32 VulkanMaterialLayout::AddObject(const ObjectData& object) {
+u32 VulkanMaterialLayout::AddObject(ObjectData object, std::span<const SkinInfluenceRange> ranges,
+                                    std::span<const SkinInfluence> influences,
+                                    std::span<const Math::Mat4> skinMatrices) {
     Frame& f = m_frames[m_slot];
+    if (!ranges.empty() && !influences.empty() && !skinMatrices.empty()) {
+        object.skinInfo[0] = static_cast<u32>(f.skinRangeData.size());
+        object.skinInfo[1] = static_cast<u32>(f.skinInfluenceData.size());
+        object.skinInfo[2] = static_cast<u32>(f.skinMatrixData.size());
+        object.skinInfo[3] = static_cast<u32>(skinMatrices.size());
+        f.skinRangeData.insert(f.skinRangeData.end(), ranges.begin(), ranges.end());
+        f.skinInfluenceData.insert(f.skinInfluenceData.end(), influences.begin(), influences.end());
+        f.skinMatrixData.insert(f.skinMatrixData.end(), skinMatrices.begin(), skinMatrices.end());
+    }
     f.objectData.push_back(object);
     return static_cast<u32>(f.objectData.size() - 1);
 }
@@ -185,15 +223,42 @@ u32 VulkanMaterialLayout::AddParams(std::span<const Math::Vec4> block) {
 bool VulkanMaterialLayout::EndFrame() {
     Frame& f = m_frames[m_slot];
     const VkBuffer objectsBefore = f.objects.buffer, paramsBefore = f.params.buffer;
+    const VkBuffer rangesBefore = f.skinRanges.buffer, influencesBefore = f.skinInfluences.buffer;
+    const VkBuffer matricesBefore = f.skinMatrices.buffer;
     const VkDeviceSize objectBytes = std::max<VkDeviceSize>(f.objectData.size(), 1) * sizeof(ObjectData);
     const VkDeviceSize paramBytes = std::max<VkDeviceSize>(f.paramData.size(), 1) * sizeof(Math::Vec4);
-    if (!Grow(f.objects, objectBytes, kStorage) || !Grow(f.params, paramBytes, kStorage)) {
+    const VkDeviceSize rangeBytes =
+        std::max<VkDeviceSize>(f.skinRangeData.size(), 1) * sizeof(SkinInfluenceRange);
+    const VkDeviceSize influenceBytes =
+        std::max<VkDeviceSize>(f.skinInfluenceData.size(), 1) * sizeof(SkinInfluence);
+    const VkDeviceSize matrixBytes =
+        std::max<VkDeviceSize>(f.skinMatrixData.size(), 1) * sizeof(Math::Mat4);
+    if (!Grow(f.objects, objectBytes, kStorage) || !Grow(f.params, paramBytes, kStorage) ||
+        !Grow(f.skinRanges, rangeBytes, kStorage) ||
+        !Grow(f.skinInfluences, influenceBytes, kStorage) ||
+        !Grow(f.skinMatrices, matrixBytes, kStorage)) {
         LUMA_LOG_ERROR("MaterialLayout", "Out of memory for per-frame material data");
         return false;
     }
     if (!f.objectData.empty()) std::memcpy(f.objects.mapped, f.objectData.data(), f.objectData.size() * sizeof(ObjectData));
     if (!f.paramData.empty()) std::memcpy(f.params.mapped, f.paramData.data(), f.paramData.size() * sizeof(Math::Vec4));
-    if (f.objects.buffer != objectsBefore || f.params.buffer != paramsBefore) WriteBuffers(f);
+    if (!f.skinRangeData.empty()) {
+        std::memcpy(f.skinRanges.mapped, f.skinRangeData.data(),
+                    f.skinRangeData.size() * sizeof(SkinInfluenceRange));
+    }
+    if (!f.skinInfluenceData.empty()) {
+        std::memcpy(f.skinInfluences.mapped, f.skinInfluenceData.data(),
+                    f.skinInfluenceData.size() * sizeof(SkinInfluence));
+    }
+    if (!f.skinMatrixData.empty()) {
+        std::memcpy(f.skinMatrices.mapped, f.skinMatrixData.data(),
+                    f.skinMatrixData.size() * sizeof(Math::Mat4));
+    }
+    if (f.objects.buffer != objectsBefore || f.params.buffer != paramsBefore ||
+        f.skinRanges.buffer != rangesBefore || f.skinInfluences.buffer != influencesBefore ||
+        f.skinMatrices.buffer != matricesBefore) {
+        WriteBuffers(f);
+    }
     return true;
 }
 

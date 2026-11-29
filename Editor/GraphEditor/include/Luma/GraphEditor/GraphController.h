@@ -42,6 +42,7 @@ public:
     // Spawns an action; with `from`, links the first compatible pin of the
     // new node to it (drag-off-pin). Selects the new node.
     NodeId SpawnAction(const std::string& actionId, Vec2 position, std::optional<PinKey> from = {});
+    NodeId DropAsset(const std::string& dragType, const std::string& assetPath, Vec2 position);
     // A comment around the selection (or at `fallback` when empty).
     NodeId AddComment(Vec2 fallback, std::string text = "Comment");
     void DeleteSelection();

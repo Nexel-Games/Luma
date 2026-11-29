@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1180" height="300" viewBox="0 0 1180 300" role="img" aria-labelledby="title desc">
+  <title id="title">Luma material authoring-to-render lifecycle</title>
+  <desc id="desc">Separate legacy and graph material asset paths converge on renderer material use. The graph path includes serialization, translation, pass assembly, shader compilation, and resource preparation.</desc>
+  <defs>
+    <marker id="arrow" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto">
+      <path d="M0,0 L10,4 L0,8 Z" fill="#6b7280"/>
+    </marker>
+    <style>
+      .box { fill:#202938; stroke:#64748b; stroke-width:2; rx:10 }
+      .graph { fill:#17324b; stroke:#38bdf8 }
+      .legacy { fill:#3b2b1d; stroke:#f59e0b }
+      .text { fill:#f8fafc; font:16px Arial,sans-serif; text-anchor:middle }
+      .small { fill:#cbd5e1; font:13px Arial,sans-serif; text-anchor:middle }
+      .edge { stroke:#6b7280; stroke-width:2; fill:none; marker-end:url(#arrow) }
+    </style>
+  </defs>
+  <rect width="1180" height="300" fill="#111827"/>
+  <text x="590" y="30" class="text" font-weight="bold">Material lifecycle (source-confirmed boundaries)</text>
+  <rect x="25" y="68" width="170" height="76" class="box legacy"/>
+  <text x="110" y="96" class="text">Legacy fixed-input</text><text x="110" y="120" class="small">Material / Instance</text>
+  <rect x="25" y="170" width="170" height="76" class="box graph"/>
+  <text x="110" y="198" class="text">Graph authoring</text><text x="110" y="222" class="small">Editor or Python bridge</text>
+  <rect x="245" y="170" width="160" height="76" class="box graph"/>
+  <text x="325" y="198" class="text">Graph asset</text><text x="325" y="222" class="small">JSON .lmat v4</text>
+  <rect x="455" y="170" width="160" height="76" class="box graph"/>
+  <text x="535" y="198" class="text">Translate</text><text x="535" y="222" class="small">reachable outputs</text>
+  <rect x="665" y="170" width="160" height="76" class="box graph"/>
+  <text x="745" y="198" class="text">Assemble passes</text><text x="745" y="222" class="small">domain and blend rules</text>
+  <rect x="875" y="170" width="130" height="76" class="box graph"/>
+  <text x="940" y="198" class="text">Compile</text><text x="940" y="222" class="small">GPU shaders</text>
+  <rect x="1040" y="120" width="120" height="76" class="box"/>
+  <text x="1100" y="148" class="text">Render</text><text x="1100" y="172" class="small">mesh / scene</text>
+  <path d="M195 208 H245" class="edge"/>
+  <path d="M405 208 H455" class="edge"/>
+  <path d="M615 208 H665" class="edge"/>
+  <path d="M825 208 H875" class="edge"/>
+  <path d="M1005 208 L1040 170" class="edge"/>
+  <path d="M195 106 H1020 L1040 140" class="edge"/>
+  <text x="580" y="92" class="small">Legacy resolution/resource path is distinct; exact renderer integration is documented separately.</text>
+</svg>

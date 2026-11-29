@@ -24,6 +24,11 @@ enum class AssetType : u8 {
     Sound,
     Font,
     Folder,  // not a file, but the Content Browser shows directory rows
+    Skeleton,
+    SkeletalMesh,
+    AnimationClip,
+    AnimationBlueprint,
+    Canvas,
     Count,
 };
 

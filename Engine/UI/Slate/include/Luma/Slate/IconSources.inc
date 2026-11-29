@@ -2,8 +2,7 @@
 // "Luma_Icons/..." (core pack) and "Luma_Icons_V2/..." (utility pack) entries are full
 // colour: DrawIcon keeps their colours and only applies the tint's alpha; the rest are
 // monochrome glyphs the UI tints.
-// Content Browser asset-type glyphs keep their classic art for now; only the folders
-// use the Luma pack (owner request).
+// Content Browser asset-type glyphs use their matching Luma art where available.
 LUMA_ICON(ChevronRight, "Luma_Icons_V2/PNG/32x32/001_chevron_right.png")
 LUMA_ICON(ChevronDown, "Luma_Icons_V2/PNG/32x32/002_chevron_down.png")
 LUMA_ICON(ChevronUp, "Luma_Icons_V2/PNG/32x32/003_chevron_up.png")
@@ -35,6 +34,9 @@ LUMA_ICON(ArrowLeft, "Luma_Icons_V2/PNG/32x32/004_arrow_back.png")
 LUMA_ICON(Reset, "Luma_Icons_V2/PNG/32x32/022_reset_to_default.png")
 LUMA_ICON(Image, "ionicons/src/svg/image-outline.svg")
 LUMA_ICON(StaticMesh, "ThirdParty/icons/imgs/Icons/AssetIcons/StaticMesh_16x.png")
+LUMA_ICON(SkeletalMesh, "Luma_Icons/PNG/32x32/03_Scene_Objects_Actors/048_skeletal_mesh.png")
+LUMA_ICON(Skeleton, "Luma_Icons/PNG/32x32/04_Content_Browser_Assets/074_skeleton.png")
+LUMA_ICON(AnimationClip, "Luma_Icons/PNG/32x32/04_Content_Browser_Assets/073_animation_clip.png")
 LUMA_ICON(Browse, "Luma_Icons_V2/PNG/32x32/023_find_content_browser.png")
 LUMA_ICON(Duplicate, "Luma_Icons/PNG/32x32/01_Main_Editor_Toolbar/019_duplicate.png")
 LUMA_ICON(Import, "Luma_Icons/PNG/32x32/04_Content_Browser_Assets/062_import_asset.png")

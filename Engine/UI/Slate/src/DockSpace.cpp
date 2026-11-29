@@ -66,6 +66,11 @@ void DockSpace::FocusPanel(const std::string& id) {
     }
 }
 
+Rect DockSpace::PanelRect(const std::string& id) const {
+    const Node* leaf = FindLeafWithPanel(m_root.get(), id);
+    return leaf ? leaf->rect : Rect{};
+}
+
 void DockSpace::SetCloseHandler(const std::string& id, std::function<bool()> onClose) {
     if (auto it = m_panels.find(id); it != m_panels.end()) it->second.onClose = std::move(onClose);
 }

@@ -314,6 +314,8 @@ private:
     std::unordered_map<AssetType, std::unique_ptr<ThumbnailRenderer>> m_renderers;
     std::unordered_map<AssetType, ThumbnailRenderingInfo> m_renderingInfo;
     std::filesystem::path m_cacheDirectory;
+    std::filesystem::path ThumbnailPathFor(const AssetId& assetId,
+                                           const std::filesystem::path& nativePath) const;
     bool m_isInitialized = false;
 
     // Optional references; never owned by the manager.

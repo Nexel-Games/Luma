@@ -105,6 +105,22 @@ void WorldOutlinerPanel::Draw(Slate::Context& ui, const Slate::Rect& body,
         std::vector<RowItem> visible;
         std::unordered_map<Entity, std::vector<Entity>> children;
         for (Entity entity : view) children[ParentOf(*ctx.scene, entity)].push_back(entity);
+        for (auto it = m_autoCollapsedSkeletonRoots.begin();
+             it != m_autoCollapsedSkeletonRoots.end();) {
+            if (!ctx.scene->IsValid(*it)) it = m_autoCollapsedSkeletonRoots.erase(it);
+            else ++it;
+        }
+        for (Entity entity : view) {
+            if (!ctx.scene->Registry().all_of<SkeletonJointComponent>(entity)) continue;
+            const Entity parent = ParentOf(*ctx.scene, entity);
+            if (parent == kNullEntity ||
+                ctx.scene->Registry().all_of<SkeletonJointComponent>(parent)) {
+                continue;
+            }
+            if (m_autoCollapsedSkeletonRoots.insert(entity).second) {
+                m_collapsed.insert(entity);
+            }
+        }
         auto matches = [&](Entity entity) {
             if (needle.empty()) return true;
             std::string ln = view.get<const NameComponent>(entity).name;
@@ -250,6 +266,10 @@ void WorldOutlinerPanel::Draw(Slate::Context& ui, const Slate::Rect& body,
                         ctx.selection->clear();
                         ctx.selection->push_back(e);
                     }
+                }
+                if (hovered && m_renaming != e && !(hasChildren && chevron.Contains(ui.mouse())) &&
+                    ui.mouseDoubleClicked(0) && ctx.onOpenEntity) {
+                    ctx.onOpenEntity(e);
                 }
                 y += kRowStep;
             }

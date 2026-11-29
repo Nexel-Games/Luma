@@ -73,6 +73,9 @@ public:
     // Lookup by AssetId. Returns nullptr if not present.
     const AssetData* Lookup(const AssetId& id) const noexcept;
 
+    // Lookup by the stable GUID stored in an asset's .meta sidecar.
+    const AssetData* LookupByMetadataGuid(const AssetId& guid) const noexcept;
+
     // Lookup by absolute package path. Returns nullptr if not present.
     const AssetData* LookupByPath(const std::filesystem::path& path) const noexcept;
 
@@ -125,6 +128,8 @@ private:
     std::vector<ContentRoot> m_rootInfos;
     std::unordered_map<AssetId, AssetData> m_byId;
     std::unordered_map<std::string, AssetId> m_byPath;  // path.string() -> id
+    std::unordered_map<AssetId, AssetId> m_byMetadataGuid;  // metadata GUID -> registry ID
+    std::unordered_map<AssetId, AssetId> m_metadataGuidById;  // registry ID -> metadata GUID
     // Path tree: parent folder (packagePath.parent_path().string()) -> direct
     // children. Folder listings (Filter with a directory: Content Browser grid,
     // folder tree) read only that folder's entries instead of walking every

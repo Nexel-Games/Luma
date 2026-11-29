@@ -1,9 +1,11 @@
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <stdexcept>
 #include "Luma/Scene/SceneSystems.h"
 #include "Luma/Scene/SceneSerializer.h"
 #include "Luma/Scene/Hierarchy.h"
 #include "Luma/Scene/ComponentRegistry.h"
+#include "Luma/Scene/Components.h"
 
 using namespace Luma;
 
@@ -99,4 +101,44 @@ TEST_CASE("Failed play startup unwinds initialized systems", "[scene][play]") {
     CHECK(error.find("Failing") != std::string::npos);
     CHECK_FALSE(runner.PlayScene());
     CHECK(events == std::vector<std::string>{"begin First", "end First"});
+}
+
+TEST_CASE("Play mode advances animation player time by speed", "[scene][animation][play]") {
+    Scene authoring;
+    const Entity actor = authoring.CreateEntity("Animated");
+    AnimationPlayerComponent& player =
+        authoring.Registry().emplace<AnimationPlayerComponent>(actor);
+    player.clip = "/Game/Animations/Walk";
+    player.playing = true;
+    player.speed = 2.0f;
+    player.timeSeconds = 0.25;
+
+    SceneRunner runner;
+    REQUIRE(runner.Begin(authoring, {0.25, 1}));
+    runner.Tick(0.25);
+    REQUIRE(runner.PlayScene() != nullptr);
+    const auto& playPlayer =
+        runner.PlayScene()->Registry().get<AnimationPlayerComponent>(actor);
+    CHECK(playPlayer.timeSeconds == Catch::Approx(0.75));
+    CHECK(playPlayer.playing);
+}
+
+TEST_CASE("Character controller moves and faces its input in play mode", "[scene][character][play]") {
+    Scene authoring;
+    const Entity actor = authoring.CreateEntity("Character");
+    auto& controller = authoring.Registry().emplace<CharacterControllerComponent>(actor);
+    controller.moveSpeed = 4.0f;
+    controller.inputForward = 1.0f;
+    controller.inputRight = 1.0f;
+
+    SceneRunner runner;
+    REQUIRE(runner.Begin(authoring, {0.25, 1}));
+    auto& playController = runner.PlayScene()->Registry().get<CharacterControllerComponent>(actor);
+    playController.inputForward = 1.0f;
+    playController.inputRight = 1.0f;
+    runner.Tick(0.25);
+    const auto& transform = runner.PlayScene()->Registry().get<TransformComponent>(actor);
+    CHECK(transform.position.x == Catch::Approx(0.7071067f));
+    CHECK(transform.position.z == Catch::Approx(0.7071067f));
+    CHECK(transform.rotationEuler.y == Catch::Approx(45.0f));
 }

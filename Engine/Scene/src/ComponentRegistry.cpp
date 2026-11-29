@@ -241,6 +241,44 @@ RegistrationSet RegisterBuiltinComponents(ComponentRegistry& registry) {
     };
     set.Add(registry.Register<MeshRendererComponent>(std::move(mesh)));
 
+    ComponentDesc animation;
+    animation.id = "AnimationPlayer";
+    animation.displayName = "Animation Player";
+    animation.category = "Rendering";
+    animation.tooltip = "Plays a skeletal animation clip on this entity's skeletal mesh.";
+    animation.icon = "File";
+    animation.owner = "Engine";
+    set.Add(registry.Register<AnimationPlayerComponent>(std::move(animation)));
+
+    ComponentDesc animationBlueprint;
+    animationBlueprint.id = "AnimationBlueprint";
+    animationBlueprint.displayName = "Animation Blueprint";
+    animationBlueprint.category = "Animation";
+    animationBlueprint.tooltip = "Evaluates an Animation Blueprint on this entity's skeletal mesh.";
+    animationBlueprint.icon = "Animation";
+    animationBlueprint.owner = "Engine";
+    set.Add(registry.Register<AnimationBlueprintComponent>(std::move(animationBlueprint)));
+
+    ComponentDesc characterController = EngineComponent(
+        "CharacterController", "Character Controller", "Animation", "Actor",
+        "Moves a player-controlled actor and supplies Speed / IsMoving values to its Animation Blueprint.");
+    set.Add(registry.Register<CharacterControllerComponent>(std::move(characterController)));
+
+    ComponentDesc skeletonJoint = EngineComponent(
+        "SkeletonJoint", "Skeleton Joint", "Animation", "Bone",
+        "An imported bind-pose joint. Its Outliner parent relationship mirrors the source rig; playback is driven by the actor's Animation Player.");
+    skeletonJoint.userAddable = false;
+    skeletonJoint.outlinerPriority = 40;
+    skeletonJoint.outlinerIcon = [](const Scene&, Entity) { return "ActorBone"; };
+    set.Add(registry.Register<SkeletonJointComponent>(std::move(skeletonJoint)));
+
+    ComponentDesc canvas = EngineComponent(
+        "Canvas", "Canvas", "User Interface", "Image",
+        "Hosts a Canvas Asset and controls its runtime rendering, input and lifetime.");
+    canvas.outlinerPriority = 35;
+    canvas.outlinerIcon = [](const Scene&, Entity) { return "Image"; };
+    set.Add(registry.Register<CanvasComponent>(std::move(canvas)));
+
     set.Add(registry.Register<CameraComponent>(
         EngineComponent("Camera", "Camera", "Rendering", "Camera",
                         "A view into the scene. The primary camera drives the game view.")));

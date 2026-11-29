@@ -1,6 +1,19 @@
 # Luma::Scene - the ECS world (entities + components), backed by EnTT.
 
 add_library(LumaScene ${LUMA_LIBRARY_TYPE}
+    src/AnimationSystem.cpp
+    src/AnimationBlueprintDocument.cpp
+    src/AnimationBlueprintCompiler.cpp
+    src/AnimationGraphCompiler.cpp
+    src/AnimationBlueprintCompiler.cpp
+    src/AnimationInstance.cpp
+    src/AnimationPoseBlending.cpp
+    src/AnimationNodeRegistry.cpp
+    src/AnimationPlaybackNodeRegistration.cpp
+    src/AnimationBlendingNodeRegistration.cpp
+    src/AnimationStateMachineNodeRegistration.cpp
+    src/AnimationParameterNodeRegistration.cpp
+    src/AnimationOutputNodeRegistration.cpp
     src/Scene.cpp
     src/SceneSystems.cpp
     src/Hierarchy.cpp

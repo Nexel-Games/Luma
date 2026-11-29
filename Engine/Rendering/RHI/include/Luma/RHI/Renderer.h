@@ -2,10 +2,12 @@
 
 #include <array>
 #include <string>
+#include <vector>
 
 #include "Luma/Core/Types.h"
 #include "Luma/Math/Math.h"
 #include "Luma/RHI/MaterialGpuDesc.h"
+#include "Luma/RHI/MeshData.h"
 
 // Rendering Hardware Interface (RHI): the abstract surface the engine renders
 // through. Concrete backends (VulkanRenderer today; D3D12/Metal later) implement
@@ -89,6 +91,9 @@ struct SceneInstance {
     std::array<MaterialHandle, kMaxSectionMaterials> sectionMaterials{};  // Default
     u32 sectionCount = 0;
     bool selected = false;
+    std::vector<SkinInfluenceRange> skinInfluenceRanges;
+    std::vector<SkinInfluence> skinInfluences;
+    std::vector<Math::Mat4> skinMatrices;
 };
 
 // A punctual light fed to the scene shader. `type`: 0 = directional, 1 = point,

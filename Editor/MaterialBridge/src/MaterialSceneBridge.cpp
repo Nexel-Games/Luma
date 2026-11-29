@@ -32,6 +32,9 @@
 #include "Luma/Editor/MaterialGpuCompile.h"
 #include "Luma/MaterialCompiler/Preshader.h"
 #include "Luma/Mesh/MeshConversion.h"
+#include "Luma/Scene/AnimationSystem.h"
+#include "Luma/Scene/Components.h"
+#include "Luma/Scene/Hierarchy.h"
 #include "Luma/ShaderCompiler/ShaderCompiler.h"
 
 namespace Luma::Editor {
@@ -147,7 +150,7 @@ void MaterialSceneBridge::PollLodBuilds(SceneRenderer& renderer) {
 }
 
 void MaterialSceneBridge::Sync(const Scene& scene, SceneRenderer& renderer,
-                               Material::MaterialLibrary& library) {
+                               Material::MaterialLibrary& library, const AssetRegistry* assets) {
     PollLodBuilds(renderer);
     ProcessCompiles(renderer, library);
     // Changed texture files: drop the GPU copy; materials sampling it rebuild.
@@ -171,10 +174,15 @@ void MaterialSceneBridge::Sync(const Scene& scene, SceneRenderer& renderer,
         }
     }
     m_staleMeshes.clear();
+    for (const std::string& path : m_staleAnimations) {
+        m_animations.erase(path);
+    }
+    m_staleAnimations.clear();
 
     std::vector<std::string> used{std::string{}};  // the Default Material, always
     if (m_preview) {
-        SyncMesh(m_preview->first, renderer, library.Paths());
+        const bool skeletal = library.Paths().ToFile(m_preview->first, {"lskmesh"}).has_value();
+        SyncMesh(m_preview->first, renderer, library.Paths(), assets, skeletal);
         if (const auto* sections = Sections(m_preview->first)) {
             for (const MeshSectionInfo& s : *sections) used.push_back(SlotKey(s.defaultMaterial));
         }
@@ -182,14 +190,29 @@ void MaterialSceneBridge::Sync(const Scene& scene, SceneRenderer& renderer,
     auto view = scene.Registry().view<const TransformComponent, const MeshRendererComponent>();
     for (Entity e : view) {
         const auto& mr = view.get<const MeshRendererComponent>(e);
-        if (mr.UsesMeshAsset()) {
-            SyncMesh(mr.mesh, renderer, library.Paths());
+        const bool primarySkeletal =
+            mr.skeletal ||
+            (mr.UsesMeshAsset() && library.Paths().ToFile(mr.mesh, {"lskmesh"}).has_value());
+        auto syncMesh = [&](const std::string& path, bool skeletal) {
+            SyncMesh(path, renderer, library.Paths(), assets, skeletal);
             // The mesh's own materials are the defaults for empty slots.
-            if (const auto* sections = Sections(mr.mesh)) {
+            if (const auto* sections = Sections(path)) {
                 for (const MeshSectionInfo& s : *sections) used.push_back(SlotKey(s.defaultMaterial));
+            }
+        };
+        if (mr.UsesMeshAsset()) {
+            syncMesh(mr.mesh, primarySkeletal);
+        }
+        if (primarySkeletal) {
+            for (const std::string& path : mr.additionalSkeletalMeshes) {
+                if (!path.empty() && path != mr.mesh) syncMesh(path, true);
             }
         }
         for (const std::string& slot : mr.materials) used.push_back(SlotKey(slot));
+        if (const auto* player = scene.Registry().try_get<AnimationPlayerComponent>(e);
+            player != nullptr && !player->clip.empty()) {
+            SyncAnimation(player->clip, library.Paths(), assets);
+        }
     }
     // Post-process volumes' material stacks.
     auto volumes = scene.Registry().view<const PostProcessComponent>();
@@ -533,13 +556,56 @@ const MaterialSceneBridge::TextureEntry& MaterialSceneBridge::SyncTexture(
 }
 
 void MaterialSceneBridge::SyncMesh(const std::string& path, SceneRenderer& renderer,
-                                   const AssetPathResolver& paths) {
+                                   const AssetPathResolver& paths, const AssetRegistry* assets,
+                                   bool skeletal) {
     auto [it, inserted] = m_meshes.try_emplace(path);
-    if (!inserted) return;
+    if (!inserted && it->second.skeletal == skeletal) return;
+    if (!inserted) {
+        if (it->second.handle != kInvalidHandle) renderer.ReleaseMesh(it->second.handle);
+        it->second = MeshEntry{};
+    }
     MeshEntry& entry = it->second;
+    entry.skeletal = skeletal;
     std::optional<LumaMeshData> source;
-    const auto file = paths.ToFile(path, {"lmesh"});
-    if (file) source = LumaMeshIO::ReadMesh(*file);
+    std::optional<std::filesystem::path> file;
+    if (skeletal) {
+        file = paths.ToFile(path, {"lskmesh"});
+        std::string error;
+        if (file) entry.skinnedData = LumaSkinnedMeshIO::ReadSkinnedMesh(*file, &error);
+        if (!entry.skinnedData) {
+            entry.failed = true;
+            LUMA_USER_WARN("Meshes", "Skeletal mesh '{}' could not be loaded: {}", path,
+                           file ? error : "asset file not found");
+            return;
+        }
+        const AssetData* skeletonAsset = assets != nullptr
+                                             ? assets->LookupByMetadataGuid(
+                                                   entry.skinnedData->skin.skeletonAsset)
+                                             : nullptr;
+        if (skeletonAsset == nullptr && assets != nullptr) {
+            skeletonAsset = assets->Lookup(entry.skinnedData->skin.skeletonAsset);
+        }
+        if (skeletonAsset == nullptr || skeletonAsset->type != AssetType::Skeleton) {
+            entry.failed = true;
+            LUMA_USER_WARN("Meshes", "Skeletal mesh '{}' references a skeleton that is not "
+                                    "available in the asset registry",
+                           path);
+            return;
+        }
+        entry.skeleton = LumaSkeletonIO::ReadSkeleton(skeletonAsset->packagePath);
+        entry.skeletonAssetPath = paths.ToVirtual(skeletonAsset->packagePath).value_or(std::string{});
+        if (!entry.skeleton ||
+            !entry.skinnedData->IsValid(*entry.skeleton, &error)) {
+            entry.failed = true;
+            LUMA_USER_WARN("Meshes", "Skeletal mesh '{}' has an invalid skeleton binding: {}",
+                           path, error.empty() ? "skeleton file could not be loaded" : error);
+            return;
+        }
+        source = entry.skinnedData->mesh;
+    } else {
+        file = paths.ToFile(path, {"lmesh"});
+        if (file) source = LumaMeshIO::ReadMesh(*file);
+    }
     if (!source || !source->IsValid()) {
         entry.failed = true;
         LUMA_USER_WARN("Meshes", "Mesh '{}' could not be loaded; drawing its primitive instead", path);
@@ -597,6 +663,36 @@ void MaterialSceneBridge::SyncMesh(const std::string& path, SceneRenderer& rende
     }
 }
 
+void MaterialSceneBridge::SyncAnimation(const std::string& path,
+                                        const AssetPathResolver& paths,
+                                        const AssetRegistry* assets) {
+    auto [it, inserted] = m_animations.try_emplace(path);
+    if (!inserted) return;
+    const auto file = paths.ToFile(path, {"lanim"});
+    if (!file) {
+        it->second.failed = true;
+        LUMA_USER_WARN("Animation", "Animation clip '{}' could not be resolved", path);
+        return;
+    }
+    std::string error;
+    const auto clip = LumaAnimationIO::ReadAnimation(*file, &error);
+    if (!clip) {
+        it->second.failed = true;
+        LUMA_USER_WARN("Animation", "Animation clip '{}' could not be loaded: {}", path, error);
+        return;
+    }
+    it->second.clip = *clip;
+    if (assets != nullptr) {
+        const AssetData* skeletonAsset = assets->LookupByMetadataGuid(clip->skeletonAsset);
+        if (skeletonAsset == nullptr) skeletonAsset = assets->Lookup(clip->skeletonAsset);
+        if (skeletonAsset != nullptr && skeletonAsset->type == AssetType::Skeleton)
+            it->second.skeleton = LumaSkeletonIO::ReadSkeleton(skeletonAsset->packagePath);
+        if (!it->second.skeleton)
+            LUMA_USER_WARN("Animation", "Source skeleton for clip '{}' could not be loaded; only exact skeleton matches can play",
+                           path);
+    }
+}
+
 void MaterialSceneBridge::BuildInstances(const Scene& scene, Entity selected,
                                          std::vector<SceneInstance>& out) const {
     out.clear();
@@ -604,31 +700,126 @@ void MaterialSceneBridge::BuildInstances(const Scene& scene, Entity selected,
     for (Entity e : view) {
         if (scene.Registry().all_of<EditorHiddenComponent>(e)) continue;
         const auto& mr = view.get<const MeshRendererComponent>(e);
-        SceneInstance inst;
-        inst.model = view.get<const TransformComponent>(e).Matrix();
-        inst.primitive = mr.primitive;
-        inst.selected = e == selected;
-        inst.sectionCount = 1;
-        const std::vector<MeshSectionInfo>* sections = nullptr;
+        bool skeletalActor = mr.skeletal;
         if (mr.UsesMeshAsset()) {
-            if (auto it = m_meshes.find(mr.mesh); it != m_meshes.end() && !it->second.failed) {
-                inst.mesh = it->second.handle;
-                inst.sectionCount = it->second.sectionCount;
-                sections = &it->second.sections;
+            if (const auto primary = m_meshes.find(mr.mesh); primary != m_meshes.end()) {
+                skeletalActor = skeletalActor || primary->second.skeletal;
             }
         }
-        const u32 slots = std::min(inst.sectionCount, kMaxSectionMaterials);
-        for (u32 s = 0; s < slots; ++s) {
-            // Override > the mesh's own material > the Default Material.
-            if (s < mr.materials.size() && !mr.materials[s].empty()) {
-                inst.sectionMaterials[s] = HandleFor(mr.materials[s]);
-            } else if (sections && s < sections->size()) {
-                inst.sectionMaterials[s] = HandleFor((*sections)[s].defaultMaterial);
-            } else {
-                inst.sectionMaterials[s] = kDefaultMaterialHandle;
+        auto appendMesh = [&](const std::string& meshPath, bool primary,
+                              const std::vector<std::string>& materialOverrides) {
+            SceneInstance inst;
+            inst.model = view.get<const TransformComponent>(e).Matrix();
+            inst.primitive = mr.primitive;
+            inst.selected = e == selected;
+            inst.sectionCount = 1;
+            const std::vector<MeshSectionInfo>* sections = nullptr;
+            const MeshEntry* meshEntry = nullptr;
+            if (!meshPath.empty()) {
+                if (auto it = m_meshes.find(meshPath); it != m_meshes.end() && !it->second.failed) {
+                    inst.mesh = it->second.handle;
+                    inst.sectionCount = it->second.sectionCount;
+                    sections = &it->second.sections;
+                    meshEntry = &it->second;
+                } else if (!primary) {
+                    return;
+                }
+            }
+            const u32 slots = std::min(inst.sectionCount, kMaxSectionMaterials);
+            for (u32 s = 0; s < slots; ++s) {
+                // Override > the mesh's own material > the Default Material.
+                if (s < materialOverrides.size() && !materialOverrides[s].empty()) {
+                    inst.sectionMaterials[s] = HandleFor(materialOverrides[s]);
+                } else if (sections && s < sections->size()) {
+                    inst.sectionMaterials[s] = HandleFor((*sections)[s].defaultMaterial);
+                } else {
+                    inst.sectionMaterials[s] = kDefaultMaterialHandle;
+                }
+            }
+            if (meshEntry != nullptr && meshEntry->skeletal &&
+                meshEntry->skinnedData && meshEntry->skeleton) {
+                inst.skinInfluenceRanges.reserve(
+                    meshEntry->skinnedData->skin.vertexInfluenceRanges.size());
+                for (const LumaVertexInfluenceRange& range :
+                     meshEntry->skinnedData->skin.vertexInfluenceRanges) {
+                    inst.skinInfluenceRanges.push_back({range.offset, range.count});
+                }
+                inst.skinInfluences.reserve(meshEntry->skinnedData->skin.influences.size());
+                for (const LumaBoneInfluence& influence : meshEntry->skinnedData->skin.influences) {
+                    inst.skinInfluences.push_back({influence.jointIndex, influence.weight});
+                }
+                const auto* player = scene.Registry().try_get<AnimationPlayerComponent>(e);
+                const LumaAnimationClipData* animation = nullptr;
+                LumaAnimationClipData retargetedAnimation;
+                std::string retargetError;
+                if (player != nullptr && !player->clip.empty()) {
+                    const auto clip = m_animations.find(player->clip);
+                    if (clip != m_animations.end() && !clip->second.failed) {
+                        if (clip->second.clip.skeletonAsset ==
+                            meshEntry->skinnedData->skin.skeletonAsset) {
+                            animation = &clip->second.clip;
+                        } else if (clip->second.skeleton) {
+                            if (RetargetAnimationToSkeleton(*clip->second.skeleton,
+                                                            *meshEntry->skeleton,
+                                                            clip->second.clip, retargetedAnimation,
+                                                            &retargetError)) {
+                                animation = &retargetedAnimation;
+                            } else {
+                                LUMA_USER_WARN("Animation", "Clip '{}' cannot play on mesh '{}': {}",
+                                               player->clip, meshPath, retargetError);
+                            }
+                        } else {
+                            LUMA_USER_WARN("Animation", "Clip '{}' uses a different skeleton than mesh '{}' and its source rig could not be loaded",
+                                           player->clip, meshPath);
+                        }
+                    }
+                }
+                const f64 poseTime = player != nullptr ? player->timeSeconds : 0.0;
+                const bool looping = player == nullptr || player->looping;
+                std::vector<Math::Mat4> localPose;
+                std::string error;
+                const auto* poseOverride = scene.Registry().try_get<AnimationPoseOverrideComponent>(e);
+                if (poseOverride != nullptr &&
+                    poseOverride->localTransforms.size() == meshEntry->skeleton->joints.size()) {
+                    localPose = poseOverride->localTransforms;
+                }
+                const bool poseReady = !localPose.empty() ||
+                    EvaluateSkeletalLocalPose(*meshEntry->skeleton, animation, poseTime, looping,
+                                              localPose, &error);
+                if (poseReady) {
+                    for (Entity jointEntity : DescendantsOf(scene, e)) {
+                        const auto* joint = scene.Registry().try_get<SkeletonJointComponent>(jointEntity);
+                        const auto* transform = scene.Registry().try_get<TransformComponent>(jointEntity);
+                        if (joint == nullptr || transform == nullptr ||
+                            joint->skeletonAsset != meshEntry->skeletonAssetPath ||
+                            joint->jointIndex >= localPose.size() || !joint->overrideAnimation) {
+                            continue;
+                        }
+                        localPose[joint->jointIndex] = transform->Matrix();
+                    }
+                    if (!BuildSkeletalSkinMatrices(*meshEntry->skeleton,
+                                                   meshEntry->skinnedData->skin, localPose,
+                                                   inst.skinMatrices, &error)) {
+                        LUMA_USER_WARN("Animation", "Could not build skin pose for mesh '{}': {}",
+                                       meshPath, error);
+                    }
+                } else {
+                    LUMA_USER_WARN("Animation", "Could not evaluate pose for mesh '{}': {}",
+                                   meshPath, error);
+                }
+            }
+            out.push_back(std::move(inst));
+        };
+        if (mr.UsesMeshAsset()) {
+            appendMesh(mr.mesh, true, mr.materials);
+        } else {
+            appendMesh({}, true, mr.materials);
+        }
+        if (skeletalActor) {
+            for (const std::string& path : mr.additionalSkeletalMeshes) {
+                if (!path.empty() && path != mr.mesh) appendMesh(path, false, {});
             }
         }
-        out.push_back(inst);
     }
     if (m_preview) {
         auto it = m_meshes.find(m_preview->first);
@@ -665,6 +856,16 @@ void MaterialSceneBridge::OnMeshFileChanged(std::string_view meshPath) {
     m_staleMeshes.emplace_back(meshPath);
 }
 
+void MaterialSceneBridge::OnSkeletonFileChanged() {
+    for (const auto& [path, mesh] : m_meshes) {
+        if (mesh.skeletal) m_staleMeshes.push_back(path);
+    }
+}
+
+void MaterialSceneBridge::OnAnimationFileChanged(std::string_view animationPath) {
+    m_staleAnimations.emplace_back(animationPath);
+}
+
 const MeshBounds* MaterialSceneBridge::Bounds(std::string_view meshPath) const {
     auto it = m_meshes.find(std::string(meshPath));
     return it != m_meshes.end() && !it->second.failed ? &it->second.bounds : nullptr;
@@ -675,9 +876,26 @@ const std::vector<MeshSectionInfo>* MaterialSceneBridge::Sections(std::string_vi
     return it != m_meshes.end() && !it->second.failed ? &it->second.sections : nullptr;
 }
 
+const LumaSkeletonData* MaterialSceneBridge::LoadedSkeleton(std::string_view meshPath) const {
+    auto it = m_meshes.find(std::string(meshPath));
+    if (it == m_meshes.end() || it->second.failed || !it->second.skeleton) return nullptr;
+    return &*it->second.skeleton;
+}
+
+const std::string* MaterialSceneBridge::LoadedSkeletonAssetPath(std::string_view meshPath) const {
+    auto it = m_meshes.find(std::string(meshPath));
+    if (it == m_meshes.end() || it->second.failed || it->second.skeletonAssetPath.empty())
+        return nullptr;
+    return &it->second.skeletonAssetPath;
+}
+
 void MaterialSceneBridge::EnsureMesh(std::string_view meshPath, SceneRenderer& renderer,
-                                     const AssetPathResolver& paths) {
-    if (!meshPath.empty()) SyncMesh(std::string(meshPath), renderer, paths);
+                                     const AssetPathResolver& paths,
+                                     const AssetRegistry* assets) {
+    if (!meshPath.empty()) {
+        const bool skeletal = paths.ToFile(meshPath, {"lskmesh"}).has_value();
+        SyncMesh(std::string(meshPath), renderer, paths, assets, skeletal);
+    }
 }
 
 u32 MaterialSceneBridge::SectionCount(const MeshRendererComponent& mesh) const {
@@ -736,6 +954,8 @@ void MaterialSceneBridge::Clear(SceneRenderer& renderer) {
     m_materials.clear();
     m_staleTextures.clear();
     m_staleMeshes.clear();
+    m_animations.clear();
+    m_staleAnimations.clear();
 }
 
 }  // namespace Luma::Editor
