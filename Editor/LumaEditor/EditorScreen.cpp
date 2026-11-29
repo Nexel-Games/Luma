@@ -3159,6 +3159,19 @@ SceneView EditorScreen::BuildSceneView() {
                     dd.Capsule(pos - right * (lc.length * 0.5f), pos + right * (lc.length * 0.5f),
                                std::max(lc.sourceRadius, 0.01f), lc.color, Overlay::Overlay);
                     break;
+                case LightType::Rect: {
+                    // Rectangle in the light's local X (width) / Y (height) plane.
+                    const Vec3 up = Normalize(Vec3(world.m[4], world.m[5], world.m[6]));
+                    const Vec3 hw = right * (lc.rectWidth * 0.5f);
+                    const Vec3 hh = up * (lc.rectHeight * 0.5f);
+                    const Vec3 c0 = pos - hw - hh, c1 = pos + hw - hh;
+                    const Vec3 c2 = pos + hw + hh, c3 = pos - hw + hh;
+                    dd.Line(c0, c1, lc.color, Overlay::Overlay);
+                    dd.Line(c1, c2, lc.color, Overlay::Overlay);
+                    dd.Line(c2, c3, lc.color, Overlay::Overlay);
+                    dd.Line(c3, c0, lc.color, Overlay::Overlay);
+                    break;
+                }
                 case LightType::Directional: {
                     // Aim arrow: a shaft plus four angled head lines.
                     const f32 len = 2.0f;

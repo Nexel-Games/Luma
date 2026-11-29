@@ -679,7 +679,7 @@ void DrawEnvironment(InspectorRows& rows) {
 
 void DrawLight(InspectorRows& rows) {
     auto& lc = rows.scene.Registry().get<LightComponent>(rows.entity);
-    EnumCombo(rows, "Type", "insp.ltype", {"Directional", "Point", "Spot", "Tube"}, lc.type);
+    EnumCombo(rows, "Type", "insp.ltype", {"Directional", "Point", "Spot", "Tube", "Rect"}, lc.type);
     rows.Color("Color", "insp.lcolor", lc.color,
                SetVec3(rows.scene, rows.entity, &LightComponent::color));
     rows.Float("Intensity", "insp.lint", lc.intensity, Opts(0.05, 0.0, std::nullopt));
@@ -694,9 +694,22 @@ void DrawLight(InspectorRows& rows) {
         rows.Float("Radius", "insp.lrad", lc.attenuationRadius,
                    Opts(0.05, 0.0, std::nullopt, " m"));
         rows.Float("Falloff Power", "insp.lpow", lc.attenuationPower, Opts(0.01, 0.0, 16.0));
+
+        // Area / shape: physical emitter size (soft speculars, tube streak,
+        // rect softbox). Source Radius is the emitter thickness, not the reach.
+        rows.SubHeading("Shape");
+        if (lc.type != LightType::Rect) {
+            rows.Float("Source Radius", "insp.lsrc", lc.sourceRadius,
+                       Opts(0.005, 0.0, std::nullopt, " m", 3));
+        }
         if (lc.type == LightType::Tube) {
             rows.Float("Length", "insp.llen", lc.length, Opts(0.02, 0.0, std::nullopt, " m"));
         }
+        if (lc.type == LightType::Rect) {
+            rows.Float("Width", "insp.lrw", lc.rectWidth, Opts(0.02, 0.0, std::nullopt, " m"));
+            rows.Float("Height", "insp.lrh", lc.rectHeight, Opts(0.02, 0.0, std::nullopt, " m"));
+        }
+
         if (lc.type == LightType::Spot) {
             rows.Float("Inner Angle", "insp.lin", lc.innerAngleDeg,
                        Opts(0.2, 0.0, 89.0, "°", 1));
