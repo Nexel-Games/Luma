@@ -4,7 +4,9 @@
 
 add_library(LumaRig_Engine ${LUMA_LIBRARY_TYPE}
     src/RigMath.cpp
-    src/RigCore.cpp)
+    src/RigCore.cpp
+    src/BoneMapping.cpp
+    src/Migration.cpp)
 
 add_library(Luma::Rig ALIAS LumaRig_Engine)
 
@@ -13,6 +15,6 @@ target_include_directories(LumaRig_Engine
 
 target_link_libraries(LumaRig_Engine
     PUBLIC  Luma::Core Luma::Math glm::glm
-    PRIVATE Luma::Flags LumaRig::Skeleton LumaRig::BoneMapping)
+    PRIVATE Luma::Flags Luma::Serialization LumaRig::Skeleton LumaRig::BoneMapping LumaRig::Rig)
 
 set_target_properties(LumaRig_Engine PROPERTIES FOLDER "Engine")
