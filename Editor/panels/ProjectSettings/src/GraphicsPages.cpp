@@ -185,11 +185,12 @@ bool DrawRenderingPage(Slate::Context& ui, const Rect& area, Graphics::Rendering
             s.renderScale, o);
     }
     {
-        const std::vector<std::string> items = {"None", "FXAA"};
+        const std::vector<std::string> items = {"None", "FXAA", "TAA"};
         int index = static_cast<int>(s.antiAliasing);
         if (rows.Choice("aa", "Anti-Aliasing",
-                        "Edge smoothing. FXAA is a cheap full-screen post filter; None skips the pass.", items,
-                        index)) {
+                        "Edge smoothing. FXAA is a cheap full-screen post filter; TAA is temporal "
+                        "anti-aliasing (main viewport, stabilizes edges under motion); None skips the pass.",
+                        items, index)) {
             s.antiAliasing = static_cast<AntiAliasing>(index);
             tierFieldChanged = true;
         }
