@@ -34,6 +34,7 @@
 #include "Vulkan/Overlay/VulkanOverlayLinePass.h"
 #include "Vulkan/Profiling/VulkanGpuTimer.h"
 #include "Vulkan/EyeAdaptation/VulkanEyeAdaptation.h"
+#include "Vulkan/PostProcess/TemporalJitter.h"
 #include "Vulkan/SkyLight/VulkanSkyLight.h"
 #include "Vulkan/UI/VulkanUIPass.h"
 #include "Vulkan/VulkanShader.h"
@@ -714,6 +715,13 @@ bool VulkanDeferredRenderer::Initialize(int32_t width, int32_t height) {
 
     PointFXAAAt(m_bloomEnabled ? m_bloomCompositeOutput.view : m_gBuffer.lightAccum.view);
 
+    // TAA is optional: if it fails to initialize, the viewport simply keeps
+    // FXAA (TAA stays unavailable). Never fail the renderer over it.
+    if (!CreateTaaResources()) {
+        LUMA_LOG_ERROR("VulkanDeferredRenderer", "TAA init failed; temporal AA unavailable");
+        DestroyTaaResources();
+    }
+
     // Editor ground grid: 1-sample targets matching the deferred pass formats.
     m_gridPass = std::make_unique<VulkanGridPass>(
         m_physicalDevice, m_device, m_shaderDir, VK_SAMPLE_COUNT_1_BIT,
@@ -760,6 +768,7 @@ void VulkanDeferredRenderer::Cleanup() {
     m_skyLight.reset();
     DestroyBloomResources();
     m_eyeAdaptation.reset();
+    DestroyTaaResources();
     DestroyFXAAPass();
     DestroyEnvironmentTexture();
     for (auto& ubo : m_lightingUBOs) DestroyBuffer(m_device, ubo);
@@ -877,7 +886,7 @@ bool VulkanDeferredRenderer::CreateGBuffer(int32_t width, int32_t height) {
     // HDR light accumulation (scene-referred linear radiance).
     if (!CreateAttachment(kLightFormat,
                           VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
-                              VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+                              VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
                           &m_gBuffer.lightAccum)) {
         return false;
     }
@@ -1577,6 +1586,316 @@ void VulkanDeferredRenderer::PointFXAAAt(VkImageView sourceView) {
     vkUpdateDescriptorSets(m_device, 1, &write, 0, nullptr);
 }
 
+// --- TAA (temporal anti-aliasing) -------------------------------------------
+namespace {
+// Must match taa_resolve.frag's TaaParams (std140).
+struct TaaGpuParams {
+    Math::Mat4 invCurViewProj;
+    Math::Mat4 prevViewProj;
+    float resolution[2];
+    float historyWeight;
+    float hasHistory;
+};
+}  // namespace
+
+bool VulkanDeferredRenderer::CreateTaaResources() {
+    const u32 w = static_cast<u32>(m_gBuffer.width);
+    const u32 h = static_cast<u32>(m_gBuffer.height);
+
+    for (auto& hist : m_taaHistory) {
+        if (!CreateAttachment(kLightFormat,
+                              VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+                                  VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+                              &hist)) {
+            LUMA_LOG_ERROR("VulkanDeferredRenderer", "Failed to create TAA history target");
+            return false;
+        }
+    }
+
+    // Render pass: single HDR color attachment, result sampled next frame.
+    VkAttachmentDescription colorAtt{};
+    colorAtt.format = kLightFormat;
+    colorAtt.samples = VK_SAMPLE_COUNT_1_BIT;
+    colorAtt.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;  // fully overwritten
+    colorAtt.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    colorAtt.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    colorAtt.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    colorAtt.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    colorAtt.finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    VkAttachmentReference colorRef{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
+    VkSubpassDescription subpass{};
+    subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+    subpass.colorAttachmentCount = 1;
+    subpass.pColorAttachments = &colorRef;
+    VkSubpassDependency dep{};
+    dep.srcSubpass = VK_SUBPASS_EXTERNAL;
+    dep.dstSubpass = 0;
+    dep.srcStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+    dep.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    dep.srcAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    dep.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    VkRenderPassCreateInfo rpInfo{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
+    rpInfo.attachmentCount = 1;
+    rpInfo.pAttachments = &colorAtt;
+    rpInfo.subpassCount = 1;
+    rpInfo.pSubpasses = &subpass;
+    rpInfo.dependencyCount = 1;
+    rpInfo.pDependencies = &dep;
+    if (vkCreateRenderPass(m_device, &rpInfo, nullptr, &m_taaRenderPass) != VK_SUCCESS) {
+        LUMA_LOG_ERROR("VulkanDeferredRenderer", "Failed to create TAA render pass");
+        return false;
+    }
+
+    for (u32 i = 0; i < 2; ++i) {
+        VkFramebufferCreateInfo fb{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
+        fb.renderPass = m_taaRenderPass;
+        fb.attachmentCount = 1;
+        fb.pAttachments = &m_taaHistory[i].view;
+        fb.width = w;
+        fb.height = h;
+        fb.layers = 1;
+        if (vkCreateFramebuffer(m_device, &fb, nullptr, &m_taaFBO[i]) != VK_SUCCESS) {
+            LUMA_LOG_ERROR("VulkanDeferredRenderer", "Failed to create TAA framebuffer");
+            return false;
+        }
+    }
+
+    // Descriptor set layout: 3 sampled images (current/history/depth) + 1 UBO.
+    VkDescriptorSetLayoutBinding binds[4]{};
+    for (u32 i = 0; i < 3; ++i) {
+        binds[i].binding = i;
+        binds[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        binds[i].descriptorCount = 1;
+        binds[i].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    }
+    binds[3].binding = 3;
+    binds[3].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    binds[3].descriptorCount = 1;
+    binds[3].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    VkDescriptorSetLayoutCreateInfo dslInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    dslInfo.bindingCount = 4;
+    dslInfo.pBindings = binds;
+    if (vkCreateDescriptorSetLayout(m_device, &dslInfo, nullptr, &m_taaSetLayout) != VK_SUCCESS) return false;
+
+    VkPipelineLayoutCreateInfo plInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    plInfo.setLayoutCount = 1;
+    plInfo.pSetLayouts = &m_taaSetLayout;
+    if (vkCreatePipelineLayout(m_device, &plInfo, nullptr, &m_taaLayout) != VK_SUCCESS) return false;
+
+    VkDescriptorPoolSize poolSizes[2]{};
+    poolSizes[0] = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 3 * kFrameSlots};
+    poolSizes[1] = {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, kFrameSlots};
+    VkDescriptorPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    poolInfo.maxSets = kFrameSlots;
+    poolInfo.poolSizeCount = 2;
+    poolInfo.pPoolSizes = poolSizes;
+    if (vkCreateDescriptorPool(m_device, &poolInfo, nullptr, &m_taaPool) != VK_SUCCESS) return false;
+
+    for (u32 s = 0; s < kFrameSlots; ++s) {
+        VkDescriptorSetAllocateInfo a{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+        a.descriptorPool = m_taaPool;
+        a.descriptorSetCount = 1;
+        a.pSetLayouts = &m_taaSetLayout;
+        if (vkAllocateDescriptorSets(m_device, &a, &m_taaSets[s]) != VK_SUCCESS) return false;
+        m_taaUBOs[s] = CreateBuffer(m_physicalDevice, m_device, sizeof(TaaGpuParams),
+                                    VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
+                                    VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, true);
+        if (!m_taaUBOs[s].mapped) return false;
+    }
+
+    VkShaderModule vert = LoadShaderModule(m_device, m_shaderDir + "/deferred_lighting.vert.spv");
+    VkShaderModule frag = LoadShaderModule(m_device, m_shaderDir + "/taa_resolve.frag.spv");
+    if (!vert || !frag) {
+        LUMA_LOG_ERROR("VulkanDeferredRenderer", "Failed to load TAA shaders");
+        return false;
+    }
+    VkPipelineShaderStageCreateInfo stages[2]{};
+    stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
+    stages[0].module = vert;
+    stages[0].pName = "main";
+    stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+    stages[1].module = frag;
+    stages[1].pName = "main";
+    VkPipelineVertexInputStateCreateInfo vin{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+    VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
+    ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    VkPipelineViewportStateCreateInfo vp{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
+    vp.viewportCount = 1;
+    vp.scissorCount = 1;
+    VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+    rs.polygonMode = VK_POLYGON_MODE_FILL;
+    rs.cullMode = VK_CULL_MODE_NONE;
+    rs.lineWidth = 1.0f;
+    VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
+    ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+    VkPipelineDepthStencilStateCreateInfo dss{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+    VkPipelineColorBlendAttachmentState ba{};
+    ba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT |
+                        VK_COLOR_COMPONENT_A_BIT;
+    VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+    cb.attachmentCount = 1;
+    cb.pAttachments = &ba;
+    VkDynamicState dynStates[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+    VkPipelineDynamicStateCreateInfo dyn{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+    dyn.dynamicStateCount = 2;
+    dyn.pDynamicStates = dynStates;
+    VkGraphicsPipelineCreateInfo gp{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+    gp.stageCount = 2;
+    gp.pStages = stages;
+    gp.pVertexInputState = &vin;
+    gp.pInputAssemblyState = &ia;
+    gp.pViewportState = &vp;
+    gp.pRasterizationState = &rs;
+    gp.pMultisampleState = &ms;
+    gp.pDepthStencilState = &dss;
+    gp.pColorBlendState = &cb;
+    gp.pDynamicState = &dyn;
+    gp.layout = m_taaLayout;
+    gp.renderPass = m_taaRenderPass;
+    VkResult pr = vkCreateGraphicsPipelines(m_device, VK_NULL_HANDLE, 1, &gp, nullptr, &m_taaPipeline);
+    vkDestroyShaderModule(m_device, vert, nullptr);
+    vkDestroyShaderModule(m_device, frag, nullptr);
+    if (pr != VK_SUCCESS) {
+        LUMA_LOG_ERROR("VulkanDeferredRenderer", "Failed to create TAA pipeline");
+        m_taaPipeline = VK_NULL_HANDLE;
+        return false;
+    }
+
+    m_taaHasHistory = false;
+    m_taaIndex = 0;
+    m_hasPrevViewProj = false;
+    LUMA_LOG_INFO("VulkanDeferredRenderer", "TAA pass created");
+    return true;
+}
+
+void VulkanDeferredRenderer::DestroyTaaResources() {
+    if (m_taaPipeline) vkDestroyPipeline(m_device, m_taaPipeline, nullptr);
+    if (m_taaLayout) vkDestroyPipelineLayout(m_device, m_taaLayout, nullptr);
+    if (m_taaPool) vkDestroyDescriptorPool(m_device, m_taaPool, nullptr);
+    if (m_taaSetLayout) vkDestroyDescriptorSetLayout(m_device, m_taaSetLayout, nullptr);
+    for (auto& fb : m_taaFBO) {
+        if (fb) vkDestroyFramebuffer(m_device, fb, nullptr);
+        fb = VK_NULL_HANDLE;
+    }
+    if (m_taaRenderPass) vkDestroyRenderPass(m_device, m_taaRenderPass, nullptr);
+    for (auto& hist : m_taaHistory) DestroyAttachment(hist);
+    for (auto& ubo : m_taaUBOs) {
+        if (ubo.buffer) DestroyBuffer(m_device, ubo);
+    }
+    m_taaPipeline = VK_NULL_HANDLE;
+    m_taaLayout = VK_NULL_HANDLE;
+    m_taaPool = VK_NULL_HANDLE;
+    m_taaSetLayout = VK_NULL_HANDLE;
+    m_taaRenderPass = VK_NULL_HANDLE;
+    m_taaSets = {};
+    m_taaHasHistory = false;
+    m_hasPrevViewProj = false;
+}
+
+void VulkanDeferredRenderer::RecordTaa(const Renderer2::DeferredSceneView& scene) {
+    const u32 cur = m_taaIndex;
+    const u32 prev = 1u - cur;
+    const u32 w = static_cast<u32>(m_gBuffer.width);
+    const u32 h = static_cast<u32>(m_gBuffer.height);
+
+    auto barrier = [&](VkImage image, VkImageAspectFlags aspect, VkImageLayout from, VkImageLayout to,
+                       VkAccessFlags srcA, VkAccessFlags dstA, VkPipelineStageFlags srcS, VkPipelineStageFlags dstS) {
+        VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+        b.oldLayout = from;
+        b.newLayout = to;
+        b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        b.image = image;
+        b.subresourceRange = {aspect, 0, 1, 0, 1};
+        b.srcAccessMask = srcA;
+        b.dstAccessMask = dstA;
+        vkCmdPipelineBarrier(m_commandBuffer, srcS, dstS, 0, 0, nullptr, 0, nullptr, 1, &b);
+    };
+
+    // First TAA frame (or post-resize): make the history we would sample valid.
+    if (!m_taaHasHistory) {
+        barrier(m_taaHistory[prev].image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
+                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 0, VK_ACCESS_SHADER_READ_BIT,
+                VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+    }
+
+    // Upload reprojection matrices (un-jittered) + params for this frame slot.
+    TaaGpuParams params{};
+    params.invCurViewProj = Math::Inverse(scene.viewProjectionMatrix);
+    params.prevViewProj = m_hasPrevViewProj ? m_prevViewProj : scene.viewProjectionMatrix;
+    params.resolution[0] = static_cast<float>(w);
+    params.resolution[1] = static_cast<float>(h);
+    params.historyWeight = 0.9f;
+    params.hasHistory = m_taaHasHistory ? 1.0f : 0.0f;
+    std::memcpy(m_taaUBOs[m_frameSlot].mapped, &params, sizeof(params));
+
+    // Bind current scene (lightAccum), reprojected history, depth, and the UBO.
+    VkDescriptorImageInfo imgs[3]{};
+    imgs[0] = {m_gBuffer.sampler, m_gBuffer.lightAccum.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    imgs[1] = {m_gBuffer.sampler, m_taaHistory[prev].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    imgs[2] = {m_gBuffer.sampler, m_gBuffer.depth.view, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
+    VkDescriptorBufferInfo buf{m_taaUBOs[m_frameSlot].buffer, 0, sizeof(TaaGpuParams)};
+    VkWriteDescriptorSet writes[4]{};
+    for (u32 i = 0; i < 3; ++i) {
+        writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        writes[i].dstSet = m_taaSets[m_frameSlot];
+        writes[i].dstBinding = i;
+        writes[i].descriptorCount = 1;
+        writes[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        writes[i].pImageInfo = &imgs[i];
+    }
+    writes[3].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[3].dstSet = m_taaSets[m_frameSlot];
+    writes[3].dstBinding = 3;
+    writes[3].descriptorCount = 1;
+    writes[3].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    writes[3].pBufferInfo = &buf;
+    vkUpdateDescriptorSets(m_device, 4, writes, 0, nullptr);
+
+    // Resolve into history[cur].
+    VkRenderPassBeginInfo rp{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
+    rp.renderPass = m_taaRenderPass;
+    rp.framebuffer = m_taaFBO[cur];
+    rp.renderArea.extent = {w, h};
+    vkCmdBeginRenderPass(m_commandBuffer, &rp, VK_SUBPASS_CONTENTS_INLINE);
+    const VkViewport viewport{0, 0, static_cast<f32>(w), static_cast<f32>(h), 0, 1};
+    const VkRect2D scissor{{0, 0}, {w, h}};
+    vkCmdSetViewport(m_commandBuffer, 0, 1, &viewport);
+    vkCmdSetScissor(m_commandBuffer, 0, 1, &scissor);
+    vkCmdBindPipeline(m_commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, m_taaPipeline);
+    vkCmdBindDescriptorSets(m_commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, m_taaLayout, 0, 1,
+                            &m_taaSets[m_frameSlot], 0, nullptr);
+    vkCmdDraw(m_commandBuffer, 3, 1, 0, 0);
+    vkCmdEndRenderPass(m_commandBuffer);  // history[cur] -> SHADER_READ_ONLY
+
+    // Copy the resolved result back over lightAccum so the post chain is unchanged.
+    barrier(m_taaHistory[cur].image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_READ_BIT,
+            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+    barrier(m_gBuffer.lightAccum.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+    VkImageCopy copy{};
+    copy.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    copy.dstSubresource = copy.srcSubresource;
+    copy.extent = {w, h, 1};
+    vkCmdCopyImage(m_commandBuffer, m_taaHistory[cur].image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                   m_gBuffer.lightAccum.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+    barrier(m_gBuffer.lightAccum.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+            VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+    barrier(m_taaHistory[cur].image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_SHADER_READ_BIT,
+            VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+
+    // Advance temporal state: next frame reads this frame's output.
+    m_prevViewProj = scene.viewProjectionMatrix;
+    m_hasPrevViewProj = true;
+    m_taaHasHistory = true;
+    m_taaIndex = prev;
+}
+
 bool VulkanDeferredRenderer::CreateUBOs() {
     for (auto& ubo : m_lightingUBOs) {
         ubo = CreateBuffer(m_physicalDevice, m_device, sizeof(LightingUBO), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
@@ -1854,6 +2173,12 @@ void VulkanDeferredRenderer::SetViewportDimensions(int32_t width, int32_t height
         Cleanup();
         return;
     }
+    // Rebuild TAA size-dependent resources; history is invalid after a resize.
+    DestroyTaaResources();
+    if (!CreateTaaResources()) {
+        LUMA_LOG_ERROR("VulkanDeferredRenderer", "TAA resize failed; temporal AA unavailable");
+        DestroyTaaResources();
+    }
     m_eyeAdaptation->SetSource(m_gBuffer.lightAccum.view, m_gBuffer.sampler);
     for (u32 slot = 0; slot < kFrameSlots; ++slot) UpdateLightingSet(slot);
     PointFXAAAt(m_bloomCompositeOutput.view);
@@ -1991,6 +2316,22 @@ void VulkanDeferredRenderer::RenderScene(const Renderer2::DeferredSceneView& sce
     view.viewProj = scene.viewProjectionMatrix;
     view.invViewProj = Math::Inverse(scene.viewProjectionMatrix);
     view.prevViewProj = scene.viewProjectionMatrix;
+    // TAA (main viewport only): render the G-buffer with a sub-pixel jittered
+    // projection so successive frames sample different coverage; TAA resolves
+    // them. prevViewProj carries the previous frame's un-jittered VP (for the
+    // resolve reprojection), tracked here each frame.
+    const bool taaActive = (m_snapshotKey == 0) && m_quality.taa && (m_taaRenderPass != VK_NULL_HANDLE);
+    if (taaActive) {
+        const Math::Vec2 jitter = JitterOffsetPixels(static_cast<u64>(m_frameIndex));
+        const Math::Mat4 jProj = ApplyJitter(scene.projectionMatrix, jitter,
+                                             static_cast<u32>(m_gBuffer.width),
+                                             static_cast<u32>(m_gBuffer.height));
+        view.proj = jProj;
+        view.viewProj = jProj * scene.viewMatrix;
+        // m_prevViewProj still holds the previous frame's un-jittered VP here;
+        // RecordTaa consumes it and then advances it to this frame's VP.
+        view.prevViewProj = m_hasPrevViewProj ? m_prevViewProj : scene.viewProjectionMatrix;
+    }
     SetVec3(view.camPos, scene.cameraPosition);
     view.time[0] = scene.time;
     view.time[1] = scene.deltaTime;
@@ -2252,6 +2593,12 @@ void VulkanDeferredRenderer::RenderScene(const Renderer2::DeferredSceneView& sce
     {
         GpuScope gpu(m_gpuTimer.get(), m_commandBuffer, "Translucency");
         RecordTranslucency(source, scene.cameraPosition);
+    }
+    // Temporal AA (main viewport only): resolve the jittered HDR scene against
+    // reprojected history and copy the stabilized result back into lightAccum,
+    // so the post chain below is unchanged. Off unless m_quality.taa.
+    if (m_snapshotKey == 0 && m_quality.taa && m_taaRenderPass != VK_NULL_HANDLE) {
+        RecordTaa(scene);
     }
     const u32 postScope = m_gpuTimer->Begin(m_commandBuffer, "Post Process");
     // --- Post-process materials placed before tone mapping (HDR scene).

@@ -74,7 +74,13 @@ std::string_view ToString(QualityTier tier) {
     }
     return "Custom";
 }
-std::string_view ToString(AntiAliasing aa) { return aa == AntiAliasing::FXAA ? "FXAA" : "None"; }
+std::string_view ToString(AntiAliasing aa) {
+    switch (aa) {
+        case AntiAliasing::FXAA: return "FXAA";
+        case AntiAliasing::TAA: return "TAA";
+        default: return "None";
+    }
+}
 
 bool FromString(std::string_view text, PresentMode& out) {
     for (PresentMode m : {PresentMode::Fifo, PresentMode::Mailbox, PresentMode::Immediate}) {
@@ -96,7 +102,7 @@ bool FromString(std::string_view text, QualityTier& out) {
     return false;
 }
 bool FromString(std::string_view text, AntiAliasing& out) {
-    for (AntiAliasing a : {AntiAliasing::None, AntiAliasing::FXAA}) {
+    for (AntiAliasing a : {AntiAliasing::None, AntiAliasing::FXAA, AntiAliasing::TAA}) {
         if (text == ToString(a)) {
             out = a;
             return true;
@@ -225,6 +231,7 @@ Renderer2::RenderQuality ToRenderQuality(const RenderingSettings& s) {
     q.maxCascades = s.maxShadowCascades;
     q.maxShadowDistance = s.maxShadowDistance;
     q.fxaa = s.antiAliasing == AntiAliasing::FXAA;
+    q.taa = s.antiAliasing == AntiAliasing::TAA;
     q.bloom = s.bloom;
     q.autoExposure = s.autoExposure;
     q.frustumCulling = s.frustumCulling;
@@ -244,7 +251,7 @@ void Sanitize(RenderingSettings& s) {
     s.textureMipBias = ClampFinite(s.textureMipBias, -2.0f, 4.0f, d.textureMipBias);
     s.lodBias = std::clamp(s.lodBias, -2, 3);
     if (static_cast<u8>(s.tier) > static_cast<u8>(QualityTier::Custom)) s.tier = QualityTier::Custom;
-    if (static_cast<u8>(s.antiAliasing) > static_cast<u8>(AntiAliasing::FXAA)) s.antiAliasing = d.antiAliasing;
+    if (static_cast<u8>(s.antiAliasing) > static_cast<u8>(AntiAliasing::TAA)) s.antiAliasing = d.antiAliasing;
 }
 
 SerialValue SaveRendering(const RenderingSettings& s) {

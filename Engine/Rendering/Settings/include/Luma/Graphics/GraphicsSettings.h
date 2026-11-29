@@ -59,7 +59,7 @@ f32 EffectiveFrameRateLimit(const DisplaySettings& display, bool windowFocused);
 // --- Rendering quality -----------------------------------------------------------
 
 enum class QualityTier : u8 { Low, Medium, High, Epic, Custom };
-enum class AntiAliasing : u8 { None, FXAA };
+enum class AntiAliasing : u8 { None, FXAA, TAA };
 
 struct RenderingSettings {
     QualityTier tier = QualityTier::High;

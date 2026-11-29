@@ -392,6 +392,26 @@ private:
     void DestroyFXAAPass();
     void PointFXAAAt(VkImageView sourceView);
 
+    // TAA (temporal AA) — main viewport only, active when m_quality.taa. Resolves
+    // the jitter-rendered HDR scene against reprojected history, then copies the
+    // result back over lightAccum so the downstream post chain is unchanged.
+    std::array<Attachment, 2> m_taaHistory;       // ping-pong resolved HDR
+    std::array<VkFramebuffer, 2> m_taaFBO{VK_NULL_HANDLE, VK_NULL_HANDLE};
+    u32 m_taaIndex = 0;                            // history slot written this frame
+    bool m_taaHasHistory = false;                  // false on first frame / after resize
+    VkRenderPass m_taaRenderPass = VK_NULL_HANDLE;
+    VkPipelineLayout m_taaLayout = VK_NULL_HANDLE;
+    VkPipeline m_taaPipeline = VK_NULL_HANDLE;
+    VkDescriptorSetLayout m_taaSetLayout = VK_NULL_HANDLE;
+    VkDescriptorPool m_taaPool = VK_NULL_HANDLE;
+    std::array<VkDescriptorSet, kFrameSlots> m_taaSets{};
+    std::array<GpuBuffer, kFrameSlots> m_taaUBOs{};
+    Math::Mat4 m_prevViewProj = Math::Mat4::Identity();  // un-jittered, previous frame
+    bool m_hasPrevViewProj = false;
+    bool CreateTaaResources();
+    void DestroyTaaResources();
+    void RecordTaa(const Renderer2::DeferredSceneView& scene);
+
     // Multi-pass bloom resources
     static constexpr u32 kBloomMips = 5;
     struct BloomMip {

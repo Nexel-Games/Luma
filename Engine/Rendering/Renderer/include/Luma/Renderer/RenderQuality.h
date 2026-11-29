@@ -15,6 +15,7 @@ struct RenderQuality {
     u32 maxCascades = 4;        // [1, 4]
     f32 maxShadowDistance = 150.0f;
     bool fxaa = true;
+    bool taa = false;  // temporal AA (main viewport); when on, fxaa is bypassed
     bool bloom = true;
     bool autoExposure = true;
     bool frustumCulling = true;
