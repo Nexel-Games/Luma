@@ -114,6 +114,13 @@ struct SceneLight {
     // zero at `range` (2 = physical inverse-square, Unreal-style).
     f32 falloffExponent = 2.0f;
 
+    // --- Area shape (LTC). type: 0 dir, 1 point, 2 spot, 3 tube, 4 rect.
+    //     All-zero size => behaves as a punctual light. ---
+    f32 sourceRadius = 0.0f;   // point/spot sphere radius; tube radius
+    f32 sourceLength = 0.0f;   // tube/rect emitter length (world units)
+    f32 rectWidth = 1.0f;      // rect area light width
+    f32 rectHeight = 1.0f;     // rect area light height
+
     // --- Sun disk (directional only; drives the sky sun disk) ---
     f32 sunDiskSizeDeg = 1.5f;
     f32 sunDiskIntensity = 1.0f;

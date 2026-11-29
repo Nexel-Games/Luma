@@ -162,7 +162,7 @@ struct CameraComponent {
 // scene's sun: the scene builder uses its direction/color/intensity + disk
 // settings to drive the sky atmosphere, the sun disk, and the directional
 // light in every renderer (forward + deferred).
-enum class LightType { Directional, Point, Spot, Tube };
+enum class LightType { Directional, Point, Spot, Tube, Rect };
 
 struct LightComponent {
     LightType type = LightType::Directional;
@@ -179,7 +179,12 @@ struct LightComponent {
     // --- Attenuation (point/spot/tube; physical inverse-square falloff) ---
     f32 attenuationRadius = 14.0f;  // radius where the light reaches zero
     f32 attenuationPower = 2.0f;    // falloff exponent (2 = inverse square)
-    f32 length = 2.0f;              // tube: emitter length (world units)
+    f32 length = 2.0f;              // tube/rect: emitter length (world units)
+
+    // --- Area shape (LTC). All default to 0 size => behaves as a punctual light ---
+    f32 sourceRadius = 0.0f;        // point/spot: sphere radius; tube: tube radius
+    f32 rectWidth = 1.0f;           // rect area light: width (world units)
+    f32 rectHeight = 1.0f;          // rect area light: height (world units)
 
     // --- Shadows ---
     bool castShadows = true;

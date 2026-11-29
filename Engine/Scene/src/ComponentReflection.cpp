@@ -191,7 +191,7 @@ const TypeInfo<LightComponent>& GetTypeInfo<LightComponent>() {
         TypeBuilder<LightComponent> b("Light");
         b.Property("type", &LightComponent::type)
             .Category("Light")
-            .Enum({"Directional", "Point", "Spot", "Tube"});
+            .Enum({"Directional", "Point", "Spot", "Tube", "Rect"});
         b.Property("color", &LightComponent::color).Category("Light").Color();
         b.Property("intensity", &LightComponent::intensity)
             .Category("Light")
@@ -219,6 +219,16 @@ const TypeInfo<LightComponent>& GetTypeInfo<LightComponent>() {
         b.Property("length", &LightComponent::length)
             .Category("Attenuation")
             .Range(0.1, 20.0);
+        // Area / Shape (LTC area lights)
+        b.Property("sourceRadius", &LightComponent::sourceRadius)
+            .Category("Area / Shape")
+            .Range(0.0, 10.0);
+        b.Property("rectWidth", &LightComponent::rectWidth)
+            .Category("Area / Shape")
+            .Range(0.0, 50.0);
+        b.Property("rectHeight", &LightComponent::rectHeight)
+            .Category("Area / Shape")
+            .Range(0.0, 50.0);
         // Shadows
         b.Property("castShadows", &LightComponent::castShadows).Category("Shadows");
         b.Property("shadowMapSize", &LightComponent::shadowMapSize)

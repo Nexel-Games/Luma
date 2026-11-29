@@ -2595,6 +2595,9 @@ Editor::Panels::PanelContext EditorScreen::BuildPanelContext() {
     ctx.view = &m_view;
     ctx.gizmoScale = &m_gizmoScale;
     ctx.gizmo = &m_gizmo;
+    ctx.drawViewportCanvas = [this](Slate::Context& ui, const Rect& viewport) {
+        DrawWorldSpaceCanvases(ui, viewport);
+    };
     ctx.onCreateEntity = [this](const std::string& templateId) { CreateActor(templateId); };
     ctx.onSaveScene = [this] { SaveScene(); };
     ctx.onImportAssets = [this](const std::filesystem::path& folder) {
@@ -2914,6 +2917,11 @@ SceneView EditorScreen::BuildSceneView() {
         sl.intensity = lc.intensity;
         sl.cosInner = std::cos(Radians(lc.innerAngleDeg));
         sl.cosOuter = std::cos(Radians(lc.outerAngleDeg));
+        // Area / shape (LTC); 0 size => punctual behaviour.
+        sl.sourceRadius = lc.sourceRadius;
+        sl.sourceLength = lc.length;
+        sl.rectWidth = lc.rectWidth;
+        sl.rectHeight = lc.rectHeight;
         sl.castShadows = lc.castShadows;
         sl.shadowBias = lc.shadowBias;
         sl.normalBias = lc.normalBias;
