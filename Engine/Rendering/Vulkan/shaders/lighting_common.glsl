@@ -71,6 +71,8 @@ layout(std430, set = LUMA_LIGHTING_SET, binding = LUMA_LIGHT_BUFFER_BINDING) rea
 #define LUMA_LIGHT(i) lighting.lights[i]
 #endif
 
+#include "light_shapes.glsl"
+
 layout(set = LUMA_LIGHTING_SET, binding = LUMA_LIGHTING_BINDING + 1) uniform sampler2DArray shadowMap;
 layout(set = LUMA_LIGHTING_SET, binding = LUMA_LIGHTING_BINDING + 2) uniform sampler2D environmentMap;
 
@@ -393,11 +395,21 @@ vec3 LumaSurfaceLighting(vec3 worldPos, vec3 N, vec3 V, vec3 albedo, float metal
                                    max(light.spot.x - light.spot.y, 1e-4), 0.0, 1.0);
                 attenuation *= cone * cone;
             }
-            // Tube (type 3) behaves as a point light for now.
+        }
+
+        // Area shaping (sphere/tube/rect): steer the light direction toward the
+        // point most representative of the specular highlight and soften the lobe.
+        // Zero source size leaves lDir unchanged => identical to a point light.
+        float shapedRoughness = roughness;
+        if (light.posType.w > 0.5) {
+            float roughnessBias;
+            vec3 repVec = LumaAreaRepresentative(worldPos, N, V, light, roughnessBias);
+            lDir = normalize(repVec);
+            shapedRoughness = min(roughness + roughnessBias, 1.0);
         }
 
         vec3 lFront, lBack;
-        LumaLightLobes(shading, N, V, lDir, albedo, metallic, roughness, F0, lFront, lBack);
+        LumaLightLobes(shading, N, V, lDir, albedo, metallic, shapedRoughness, F0, lFront, lBack);
         punctualContrib += (lFront + lBack) * light.color.rgb * light.color.w * attenuation;
     }
 

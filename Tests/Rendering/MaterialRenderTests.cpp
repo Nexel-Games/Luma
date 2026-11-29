@@ -575,3 +575,30 @@ TEST_CASE("Clustered culling clamps an over-full cluster without corruption",
     CHECK(Brightness(lit) > 30u);
     CHECK(r.f.ValidationErrors().empty());  // no index-buffer overflow / OOB
 }
+
+// Area shaping (Task 7): a sphere source radius and a tube emitter exercise the
+// representative-point path; they must stay lit and validation-clean.
+TEST_CASE("Area lights (sphere radius, tube) render without errors", "[vulkan][render]") {
+    RenderRig r;
+    const auto gpu = r.Build(TintMaterial({0.7f, 0.7f, 0.7f, 1.0f}));
+    const MaterialHandle mat = r.renderer->UpdateMaterial(92, gpu.gpu, gpu.block);
+    r.view.viewMode = ViewMode::Lit;
+    r.view.sky.enabled = false;
+    r.view.lighting.iblIntensity = 0.0f;
+    r.view.lighting.sunShadows = false;
+    r.view.postProcess.autoExposure = false;
+    r.view.postProcess.bloomEnabled = false;
+    SceneLight sphere;  // point light with a soft source radius
+    sphere.type = 1; sphere.position = {0.0f, 0.0f, 3.0f}; sphere.direction = {0, 0, -1};
+    sphere.range = 20.0f; sphere.color = {1, 1, 1}; sphere.intensity = 40.0f;
+    sphere.sourceRadius = 1.5f;
+    SceneLight tube;    // tube emitter (type 3) with length + radius
+    tube.type = 3; tube.position = {0.0f, 0.0f, 3.0f}; tube.direction = {1, 0, 0};
+    tube.range = 20.0f; tube.color = {1, 1, 1}; tube.intensity = 30.0f;
+    tube.sourceRadius = 0.3f; tube.sourceLength = 4.0f;
+    SceneLight lights[2] = {sphere, tube};
+    r.view.lights = lights; r.view.lightCount = 2;
+    const auto lit = r.RenderCentre(mat);
+    CHECK(Brightness(lit) > 30u);
+    CHECK(r.f.ValidationErrors().empty());
+}

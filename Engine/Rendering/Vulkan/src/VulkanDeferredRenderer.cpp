@@ -2905,10 +2905,13 @@ void VulkanDeferredRenderer::RenderScene(const Renderer2::DeferredSceneView& sce
         dst.spot[0] = src.cosInner;
         dst.spot[1] = src.cosOuter;
         dst.spot[2] = std::max(src.falloffExponent, 0.0f);
-        dst.spot[3] = std::max(src.sourceRadius, 0.0f);
-        dst.area[0] = std::max(src.sourceLength, 0.0f);
-        dst.area[1] = std::max(src.rectWidth, 0.0f);
-        dst.area[2] = std::max(src.rectHeight, 0.0f);
+        // Area shape fields drive LTC-style area shading; the Low tier (and any
+        // tier with area lights disabled) zeroes them so lights stay punctual.
+        const f32 areaScale = m_quality.ltcAreaLights ? 1.0f : 0.0f;
+        dst.spot[3] = std::max(src.sourceRadius, 0.0f) * areaScale;
+        dst.area[0] = std::max(src.sourceLength, 0.0f) * areaScale;
+        dst.area[1] = std::max(src.rectWidth, 0.0f) * areaScale;
+        dst.area[2] = std::max(src.rectHeight, 0.0f) * areaScale;
         dst.area[3] = 0.0f;
         gpuLights[i] = dst;
         if (i < kMaxLights) lighting.lights[i] = dst;

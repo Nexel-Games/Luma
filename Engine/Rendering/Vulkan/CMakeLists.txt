@@ -69,6 +69,7 @@ foreach(shader ui.vert ui.frag
                 ${_luma_shader_src}/skylight_common.glsl
                 ${_luma_shader_src}/lighting_common.glsl
                 ${_luma_shader_src}/cluster_lookup.glsl
+                ${_luma_shader_src}/light_shapes.glsl
         COMMENT "glslc ${shader}"
         VERBATIM)
     list(APPEND _luma_spv_outputs ${_luma_shader_out}/${shader}.spv)
