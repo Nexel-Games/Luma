@@ -4044,6 +4044,29 @@ void EditorScreen::Draw(Slate::Context& ui, f32 width, f32 height) {
     PollTranslate();
     PollImport();
     if (m_sourceWatch) m_sourceWatch->Update();
+
+    // Free editors closed last frame now, at the frame's start before anything
+    // draws (ids: "mated:" / "instance:" / "material:" / "labg:" / "canvas:" +
+    // path). Deferring a frame matters for a floating editor closed by its own
+    // title-bar X: its window and preview were drawn into last frame's list, so
+    // freeing its GPU snapshot here -- not mid-frame right after DrawFloating --
+    // keeps that list from referencing a destroyed texture (a close-time crash).
+    for (const std::string& key : m_editorsToDelete) {
+        const auto colon = key.find(':');
+        const std::string kind = key.substr(0, colon), path = key.substr(colon + 1);
+        auto same = [&](const auto& e) { return e->AssetPath() == path; };
+        if (kind == "mated") std::erase_if(m_materialEditors, same);
+        if (kind == "material") std::erase_if(m_graphEditors, same);
+        if (kind == "instance") std::erase_if(m_instanceEditors, same);
+        if (kind == "labg") std::erase_if(m_animationBlueprintEditors, same);
+        if (kind == "canvas") {
+            std::erase_if(m_canvasEditors, [&](const auto& editor) {
+                return editor->AssetPath().generic_string() == path;
+            });
+        }
+    }
+    m_editorsToDelete.clear();
+
     Slate::Theme& t = ui.theme();
     if (!m_layoutBuilt) {
         m_panelHost->BuildLayout();
@@ -4197,22 +4220,6 @@ void EditorScreen::Draw(Slate::Context& ui, f32 width, f32 height) {
     }
     // Floating asset editor windows sit above the level editor.
     m_windows.DrawFloating(ui, m_windowWorkArea);
-    // Editors closed this frame are freed now (ids: "mated:" / "instance:" / "material:" + path).
-    for (const std::string& key : m_editorsToDelete) {
-        const auto colon = key.find(':');
-        const std::string kind = key.substr(0, colon), path = key.substr(colon + 1);
-        auto same = [&](const auto& e) { return e->AssetPath() == path; };
-        if (kind == "mated") std::erase_if(m_materialEditors, same);
-        if (kind == "material") std::erase_if(m_graphEditors, same);
-        if (kind == "instance") std::erase_if(m_instanceEditors, same);
-        if (kind == "labg") std::erase_if(m_animationBlueprintEditors, same);
-        if (kind == "canvas") {
-            std::erase_if(m_canvasEditors, [&](const auto& editor) {
-                return editor->AssetPath().generic_string() == path;
-            });
-        }
-    }
-    m_editorsToDelete.clear();
     HandleShortcuts(ui);
 
     // Content Browser double-click: open the right editor for the activated
