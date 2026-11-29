@@ -435,6 +435,10 @@ std::vector<Slate::MenuEntry> RigBuilderWindow::BuildMenu(int index) {
                 for (Rig::BoneMappingSlot& slot : m_mapSlots) slot.jointIndex = -1;
                 Log(0, "Bone mapping cleared.");
             }, needs);
+            Slate::MenuEntryOptions save = needs;
+            save.tooltip = "Write the current mapping to the skeleton's .lrig so your manual "
+                           "fixes drive retargeting everywhere.";
+            b.AddEntry("Save Bone Mapping", Icon::Save, [this] { SaveMapping(); }, save);
             b.EndSection();
             b.BeginSection("Luma Rig");
             Slate::MenuEntryOptions build = needs;
@@ -509,6 +513,12 @@ void RigBuilderWindow::DrawToolbar(Slate::Context& ui, const Rect& bar) {
         !m_character.joints.empty()) {
         BuildRig();
         m_dock->FocusPanel("rig");
+    }
+    if (button("rigbuilder.tb.savemap", Icon::Save, "Save Mapping", t.text,
+               "Save Bone Mapping\nWrite the current mapping to the skeleton's .lrig so your "
+               "manual fixes drive animation retargeting everywhere.") &&
+        !m_character.joints.empty()) {
+        SaveMapping();
     }
     ui.Panel({x + 4.0f, y + 5.0f, 1.0f, 18.0f}, t.separator);
     x += 12.0f;
@@ -1527,6 +1537,45 @@ void RigBuilderWindow::AssignSlot(int slot, int joint) {
             if (s.jointIndex == joint) s.jointIndex = -1;
     }
     m_mapSlots[static_cast<size_t>(slot)].jointIndex = joint;
+}
+
+void RigBuilderWindow::SaveMapping() {
+    if (!saveRig) {
+        Log(3, "Saving the bone mapping is not available here.");
+        return;
+    }
+    if (m_character.joints.empty() || m_mapSlots.empty()) {
+        Log(2, "No bone mapping to save.");
+        return;
+    }
+    const std::vector<Rig::RigJointInput> joints = MappingJoints();
+    Rig::RigMigration m;
+    m.templateType = m_mapTemplate;
+    m.slots = m_mapSlots;
+    m.validation = Rig::ValidateBoneMapping(joints, m_mapTemplate, m_mapSlots);
+    // Keep the saved control rig in step with the mapping when it is valid.
+    if (m.validation.valid) {
+        m_rig = Rig::BuildControlRig(joints, m_mapTemplate, m_mapSlots);
+        m_rigFor = m_rig.success ? m_character.meshPath : std::string{};
+        m_selectedControl = -1;
+    }
+    m.rig = m_rig;
+    for (const Rig::BoneMappingSlot& s : m_mapSlots) {
+        if (!s.required) continue;
+        ++m.requiredSlots;
+        if (s.jointIndex >= 0) ++m.requiredMapped;
+    }
+    if (saveRig(m)) {
+        m_loadedFromImport = true;  // the edited mapping is now the persisted one
+        Log(1, "Saved the bone mapping for '" + m_character.name + "' (" +
+                   std::to_string(m.requiredMapped) + "/" + std::to_string(m.requiredSlots) +
+                   " required slots).");
+        LUMA_USER_INFO("Rig Builder", "Saved bone mapping for '{}' ({}/{} required)", m_character.name,
+                       m.requiredMapped, m.requiredSlots);
+    } else {
+        Log(3, "Could not save the bone mapping to the skeleton's .lrig sidecar.");
+        LUMA_USER_ERROR("Rig Builder", "Could not save the bone mapping for '{}'", m_character.name);
+    }
 }
 
 int RigBuilderWindow::SlotOfJoint(int joint) const {

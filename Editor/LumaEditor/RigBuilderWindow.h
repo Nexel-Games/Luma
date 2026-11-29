@@ -74,10 +74,17 @@ public:
     // The persisted rig for the current character (its `.lrig` written at import),
     // or nullopt when none exists. Loaded when a character opens.
     std::function<std::optional<Rig::RigMigration>()> loadRig;
+    // Writes the current mapping + rig back to the character skeleton's `.lrig`
+    // sidecar so manual remapping takes effect for retargeting everywhere.
+    // Returns false on an I/O error or when no skeleton resolves.
+    std::function<bool(const Rig::RigMigration&)> saveRig;
     // The project's animation clips (any character's), for the Animation panel.
     std::function<std::vector<RigClip>()> listClips;
     // Thumbnail texture for an asset path (0 = none), for asset-picker slots.
     std::function<TextureHandle(const std::string& path)> assetThumbnail;
+    // The shared "LUMA ___" brand face, drawn faint bottom-right of the viewport
+    // ("LUMA RIG") to match the other editor windows; null = no watermark.
+    const Slate::Font* watermarkFont = nullptr;
     // Evaluates `clipPath` at `time` retargeted onto the current character through
     // the Luma rig, into `outPose` (per-joint local transforms); `outDuration` is
     // the clip length. Returns false when it cannot be posed.
@@ -121,6 +128,8 @@ private:
     void AutoMap(bool overwrite);
     void ValidateMapping();
     void AssignSlot(int slot, int joint);
+    // Persists the current mapping (and its rig when valid) to the `.lrig`.
+    void SaveMapping();
     int SlotOfJoint(int joint) const;  // -1 = the joint is not mapped
     std::vector<Rig::RigJointInput> MappingJoints() const;
     // Builds the Luma control rig from the current mapping (reports to Console).

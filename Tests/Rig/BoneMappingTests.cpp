@@ -61,7 +61,8 @@ int Mapped(const std::vector<BoneMappingSlot>& slots, const std::string& key) {
 
 TEST_CASE("Rig templates expose their semantic slots unassigned", "[rig][bonemapping]") {
     const std::vector<BoneMappingSlot> slots = MakeTemplateSlots(RigTemplate::Humanoid);
-    REQUIRE(slots.size() == 22);
+    // 22 body slots + 30 finger segments (5 digits x 3 x 2 hands) + 8 twist helpers.
+    REQUIRE(slots.size() == 60);
     REQUIRE(std::all_of(slots.begin(), slots.end(), [](const BoneMappingSlot& s) { return s.jointIndex == -1; }));
     REQUIRE(Mapped(slots, "pelvis") == -1);
     for (RigTemplate t : kRigTemplates) REQUIRE_FALSE(MakeTemplateSlots(t).empty());
@@ -92,6 +93,46 @@ TEST_CASE("Auto-map assigns a Mixamo character to the humanoid template", "[rig]
     REQUIRE(std::none_of(v.issues.begin(), v.issues.end(), [](const BoneMappingIssue& i) {
         return i.severity == BoneMappingIssue::Severity::Error;
     }));
+}
+
+TEST_CASE("Auto-map detects fingers and twist bones across naming styles", "[rig][bonemapping]") {
+    // A left arm + hand with five Mixamo-named fingers, plus a UE-style forearm
+    // twist bone (verifies twist only matches twist/roll names, not the forearm).
+    std::vector<RigJointInput> joints = {
+        J("mixamorig:LeftArm", -1, 0.1f, 0, 0),           // 0
+        J("mixamorig:LeftForeArm", 0, 0.25f, 0, 0),       // 1
+        J("lowerarm_twist_01_l", 1, 0.12f, 0, 0),         // 2  twist helper
+        J("mixamorig:LeftHand", 1, 0.25f, 0, 0),          // 3
+        J("mixamorig:LeftHandThumb1", 3, 0.03f, 0, 0.02f), // 4
+        J("mixamorig:LeftHandThumb2", 4, 0.03f, 0, 0),    // 5
+        J("mixamorig:LeftHandThumb3", 5, 0.03f, 0, 0),    // 6
+        J("mixamorig:LeftHandIndex1", 3, 0.06f, 0, 0.01f),// 7
+        J("mixamorig:LeftHandIndex2", 7, 0.03f, 0, 0),    // 8
+        J("mixamorig:LeftHandIndex3", 8, 0.03f, 0, 0),    // 9
+        J("mixamorig:LeftHandMiddle1", 3, 0.06f, 0, 0),   // 10
+        J("mixamorig:LeftHandMiddle2", 10, 0.03f, 0, 0),  // 11
+        J("mixamorig:LeftHandMiddle3", 11, 0.03f, 0, 0),  // 12
+        J("mixamorig:LeftHandRing1", 3, 0.06f, 0, -0.01f),// 13
+        J("mixamorig:LeftHandRing2", 13, 0.03f, 0, 0),    // 14
+        J("mixamorig:LeftHandRing3", 14, 0.03f, 0, 0),    // 15
+        J("mixamorig:LeftHandPinky1", 3, 0.06f, 0, -0.02f),// 16
+        J("mixamorig:LeftHandPinky2", 16, 0.03f, 0, 0),   // 17
+        J("mixamorig:LeftHandPinky3", 17, 0.03f, 0, 0),   // 18
+    };
+    std::vector<BoneMappingSlot> slots = MakeTemplateSlots(RigTemplate::Humanoid);
+    AutoMapBones(joints, RigTemplate::Humanoid, slots);
+
+    CHECK(Mapped(slots, "left_hand") == 3);
+    CHECK(Mapped(slots, "left_lower_arm_twist") == 2);  // twist, not the forearm itself
+    CHECK(Mapped(slots, "left_lower_arm") == 1);
+    CHECK(Mapped(slots, "left_thumb_1") == 4);
+    CHECK(Mapped(slots, "left_thumb_3") == 6);
+    CHECK(Mapped(slots, "left_index_1") == 7);
+    CHECK(Mapped(slots, "left_middle_2") == 11);
+    CHECK(Mapped(slots, "left_ring_1") == 13);
+    CHECK(Mapped(slots, "left_pinky_3") == 18);
+    // Right-hand finger slots stay unmapped (no right bones present).
+    CHECK(Mapped(slots, "right_thumb_1") == -1);
 }
 
 TEST_CASE("Auto-map without overwrite keeps manual assignments", "[rig][bonemapping]") {
@@ -142,8 +183,11 @@ TEST_CASE("Building the control rig from a mapped character", "[rig][rigbuild]")
     AutoMapBones(joints, RigTemplate::Humanoid, slots);
     const RigBuild rig = BuildControlRig(joints, RigTemplate::Humanoid, slots);
     REQUIRE(rig.success);
-    // One control per mapped slot plus four limb pole vectors.
-    REQUIRE(rig.controls.size() == slots.size() + 4);
+    // One control per *mapped* slot plus four limb pole vectors. This Mixamo
+    // skeleton has no finger or twist bones, so those slots stay unmapped.
+    const auto mappedSlots = static_cast<usize>(
+        std::count_if(slots.begin(), slots.end(), [](const BoneMappingSlot& s) { return s.jointIndex >= 0; }));
+    REQUIRE(rig.controls.size() == mappedSlots + 4);
     REQUIRE(rig.name == "Humanoid_ControlRig");
 
     auto find = [&](const std::string& key) -> const RigControl* {

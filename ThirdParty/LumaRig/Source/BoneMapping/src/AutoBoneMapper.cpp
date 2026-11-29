@@ -84,12 +84,16 @@ SideHint DetectSideHint(std::string_view rawName, const math::Vec3& worldPos)
 struct SlotPattern
 {
     SideHint side = SideHint::None;
-    std::vector<const char*> tokens;
+    std::vector<std::string> tokens;
 };
 
-SlotPattern GetPatternsForSlot(const std::string& slotKey)
+// Fingers, twist helpers and other side-specific slots added beyond the literal
+// table below. Tokens are matched as substrings of the cleaned bone name, so a
+// digit's segment number disambiguates it across Mixamo (LeftHandThumb1), UE
+// (thumb_01_l) and Blender/Rigify (thumb.01.L, f_index.01.L) naming.
+std::unordered_map<std::string, SlotPattern> BuildPatternTable()
 {
-    static const std::unordered_map<std::string, SlotPattern> kPatterns = {
+    std::unordered_map<std::string, SlotPattern> patterns = {
         {"root",             {SideHint::None,  {"rootnode", "root", "armature"}}},
         {"pelvis",           {SideHint::None,  {"hips", "pelvis", "hip"}}},
         {"spine",            {SideHint::None,  {"spine", "spine01", "spine1"}}},
@@ -118,6 +122,52 @@ SlotPattern GetPatternsForSlot(const std::string& slotKey)
         {"turret",           {SideHint::None,  {"turret", "head"}}},
         {"barrel",           {SideHint::None,  {"barrel", "gun", "cannon"}}},
     };
+
+    // Twist / roll helper bones: only ever match names carrying "twist" or
+    // "roll", so a limb's main bone is never mistaken for its twist slot.
+    const std::pair<const char*, std::vector<std::string>> twist[] = {
+        {"upper_arm_twist", {"upperarmtwist", "upperarmroll", "bicep"}},
+        {"lower_arm_twist", {"forearmtwist", "lowerarmtwist", "forearmroll", "lowerarmroll"}},
+        {"upper_leg_twist", {"thightwist", "upperlegtwist", "thighroll", "uplegtwist"}},
+        {"lower_leg_twist", {"calftwist", "shintwist", "lowerlegtwist", "calfroll", "legtwist"}},
+    };
+    for (const auto& [suffix, tokens] : twist)
+    {
+        patterns["left_"  + std::string(suffix)] = {SideHint::Left,  tokens};
+        patterns["right_" + std::string(suffix)] = {SideHint::Right, tokens};
+    }
+
+    // Fingers: five digits, three segments each, per side.
+    const std::pair<const char*, std::vector<const char*>> digits[] = {
+        {"thumb",  {"thumb"}},
+        {"index",  {"index"}},
+        {"middle", {"middle"}},
+        {"ring",   {"ring"}},
+        {"pinky",  {"pinky", "little"}},
+    };
+    for (const char* side : {"left", "right"})
+    {
+        const SideHint hint = side[0] == 'l' ? SideHint::Left : SideHint::Right;
+        for (const auto& [name, aliases] : digits)
+        {
+            for (int seg = 1; seg <= 3; ++seg)
+            {
+                std::vector<std::string> tokens;
+                for (const char* alias : aliases)
+                {
+                    tokens.push_back(std::string(alias) + std::to_string(seg));       // thumb1
+                    tokens.push_back(std::string(alias) + "0" + std::to_string(seg));  // thumb01
+                }
+                patterns[std::string(side) + "_" + name + "_" + std::to_string(seg)] = {hint, std::move(tokens)};
+            }
+        }
+    }
+    return patterns;
+}
+
+SlotPattern GetPatternsForSlot(const std::string& slotKey)
+{
+    static const std::unordered_map<std::string, SlotPattern> kPatterns = BuildPatternTable();
 
     if (auto it = kPatterns.find(slotKey); it != kPatterns.end())
     {

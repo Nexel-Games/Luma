@@ -1942,6 +1942,25 @@ void EditorScreen::OpenRigBuilder() {
         rigFile.replace_extension(".lrig");
         return Rig::ReadRigDocument(rigFile);
     };
+    m_rigBuilder.saveRig = [this, resolveCharacter](const Rig::RigMigration& migration) -> bool {
+        const RigCharacter c = resolveCharacter();
+        if (c.mesh.empty()) return false;
+        const std::string* skeletonVirtual = m_bridge.LoadedSkeletonAssetPath(c.mesh);
+        for (const std::string& part : c.parts) {
+            if (skeletonVirtual) break;
+            skeletonVirtual = m_bridge.LoadedSkeletonAssetPath(part);
+        }
+        if (!skeletonVirtual) return false;
+        const auto skeletonFile = m_assetPaths.ToFile(*skeletonVirtual, {"lskeleton"});
+        if (!skeletonFile) return false;
+        std::filesystem::path rigFile = *skeletonFile;
+        rigFile.replace_extension(".lrig");
+        if (!Rig::WriteRigDocument(rigFile, migration)) return false;
+        // Reload the character's cached rig slots so the new mapping drives
+        // retargeting in the level and direct playback, not just the Rig Builder.
+        m_bridge.OnSkeletonFileChanged();
+        return true;
+    };
     m_rigBuilder.listClips = [this]() -> std::vector<RigClip> {
         std::vector<RigClip> out;
         for (const AssetData* a : m_assetRegistry.FilterByType(AssetType::AnimationClip)) {

@@ -80,9 +80,9 @@ void GlobalBinds(const LumaSkeletonData& skeleton, const std::vector<Bind>& bind
 }
 
 // The bone each slot points toward (its continuation down the limb/spine),
-// used to compare bone directions between the two bind poses.
-const char* ChildSlot(const std::string& slot) {
-    static const std::unordered_map<std::string, const char*> kChild = {
+// used to compare bone directions between the two bind poses. "" = a leaf.
+std::string ChildSlot(const std::string& slot) {
+    static const std::unordered_map<std::string, std::string> kChild = {
         {"root", "pelvis"},
         {"pelvis", "spine"},
         {"spine", "chest"},
@@ -102,25 +102,31 @@ const char* ChildSlot(const std::string& slot) {
         {"right_foot", "right_toe"},
         {"tail_base", "tail_tip"},
     };
-    const auto it = kChild.find(slot);
-    return it != kChild.end() ? it->second : nullptr;
+    if (const auto it = kChild.find(slot); it != kChild.end()) return it->second;
+    // Finger segments chain by number: "<side>_<digit>_1" -> "_2" -> "_3" (leaf).
+    // Only finger slots end in "_1"/"_2"; a stray hit just yields an unmapped key.
+    if (slot.size() > 2 && slot[slot.size() - 2] == '_' && (slot.back() == '1' || slot.back() == '2'))
+        return slot.substr(0, slot.size() - 1) + static_cast<char>(slot.back() + 1);
+    return {};
 }
 
-// Slot whose ChildSlot is `slot` (so leaves can inherit their parent's alignment).
-const char* ParentSlot(const std::string& slot) {
-    static const std::unordered_map<std::string, const char*> kParent = [] {
-        std::unordered_map<std::string, const char*> m;
+// Slot whose ChildSlot is `slot` (so leaves inherit their parent's alignment).
+std::string ParentSlot(const std::string& slot) {
+    static const std::unordered_map<std::string, std::string> kParent = [] {
+        std::unordered_map<std::string, std::string> m;
         for (const char* key : {"root", "pelvis", "spine", "chest", "neck", "left_clavicle",
                                 "left_upper_arm", "left_lower_arm", "right_clavicle",
                                 "right_upper_arm", "right_lower_arm", "left_upper_leg",
                                 "left_lower_leg", "left_foot", "right_upper_leg",
                                 "right_lower_leg", "right_foot", "tail_base"}) {
-            if (const char* child = ChildSlot(key)) m[child] = key;
+            if (std::string child = ChildSlot(key); !child.empty()) m[child] = key;
         }
         return m;
     }();
-    const auto it = kParent.find(slot);
-    return it != kParent.end() ? it->second : nullptr;
+    if (const auto it = kParent.find(slot); it != kParent.end()) return it->second;
+    if (slot.size() > 2 && slot[slot.size() - 2] == '_' && (slot.back() == '2' || slot.back() == '3'))
+        return slot.substr(0, slot.size() - 1) + static_cast<char>(slot.back() - 1);
+    return {};
 }
 
 template <typename Key, typename Value, typename Lerp>
@@ -206,8 +212,8 @@ bool RetargetClipThroughRig(const LumaSkeletonData& sourceSkeleton,
     // posed rest and limbs fold through the body.
     std::unordered_map<std::string, Math::Quat> alignOf;  // by slot
     for (const auto& [slot, targetJoint] : targetJointOf) {
-        const char* child = ChildSlot(slot);
-        if (!child) continue;
+        const std::string child = ChildSlot(slot);
+        if (child.empty()) continue;
         const auto srcIt = sourceJointOf.find(slot);
         const auto srcChild = sourceJointOf.find(child);
         const auto dstChild = targetJointOf.find(child);
@@ -227,8 +233,8 @@ bool RetargetClipThroughRig(const LumaSkeletonData& sourceSkeleton,
         std::string s = slot;
         for (int guard = 0; guard < 16; ++guard) {
             if (const auto it = alignOf.find(s); it != alignOf.end()) return it->second;
-            const char* parent = ParentSlot(s);
-            if (!parent) break;
+            const std::string parent = ParentSlot(s);
+            if (parent.empty()) break;
             s = parent;
         }
         return Math::Quat::Identity();
