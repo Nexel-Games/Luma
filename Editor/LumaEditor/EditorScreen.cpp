@@ -1281,7 +1281,9 @@ void EditorScreen::CreateMaterialFromTextures(const std::filesystem::path& textu
         if (!inSet && a->packagePath != texture) continue;
         if (auto vp = m_assetPaths.ToVirtual(a->packagePath)) set.push_back(*vp);
     }
-    auto result = Material::BuildMaterialFromTextures(set);
+    // Build a clean node graph: one Texture Sample per detected map, wired
+    // straight to the Material Output — not the full default template graph.
+    auto result = Material::BuildGraphMaterialFromTextures(set);
     for (const std::string& ignored : result.ignored) {
         LUMA_USER_WARN("Materials", "'{}' matched no material input and was left out", ignored);
     }
@@ -1293,9 +1295,9 @@ void EditorScreen::CreateMaterialFromTextures(const std::filesystem::path& textu
     if (!desired) return;
     const std::string path = UniqueMaterialPath(*desired);
     result.material.name = path.substr(path.find_last_of('/') + 1);
-    m_materials->SetMaterial(path, result.material);
+    m_materials->SetGraphMaterial(path, std::move(result.material));
     std::string err;
-    if (!m_materials->Save(path, &err)) {
+    if (!m_materials->SaveGraphAsset(path, &err)) {
         LUMA_USER_ERROR("Materials", "Could not create '{}': {}", path, err);
         m_materials->Revert(path);
         return;
