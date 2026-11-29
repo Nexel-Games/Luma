@@ -25,6 +25,14 @@ struct RenderQuality {
     bool meshLods = true;
     i32 lodBias = 0;
 
+    // --- Clustered lighting (froxel grid + LTC area lights) ---
+    u32 clusterX = 16;            // froxel grid width  (screen tiles)
+    u32 clusterY = 9;             // froxel grid height
+    u32 clusterZ = 24;            // froxel depth slices
+    u32 maxSceneLights = 4096;    // global dynamic light cap (SSBO size)
+    u32 maxLightsPerCluster = 256;
+    bool ltcAreaLights = true;    // LTC area shading (off => representative-point)
+
     bool operator==(const RenderQuality&) const = default;
 };
 

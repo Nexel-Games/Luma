@@ -171,6 +171,12 @@ RenderingSettings TierPreset(QualityTier tier) {
             s.maxShadowCascades = 2;
             s.maxShadowDistance = 50.0f;
             s.maxAnisotropy = 4;
+            s.clusterX = 12;
+            s.clusterY = 7;
+            s.clusterZ = 16;
+            s.maxLights = 1024;
+            s.maxLightsPerCluster = 128;
+            s.ltcAreaLights = false;  // representative-point on the low tier
             break;
         case QualityTier::Medium:
             s.renderScale = 1.0f;
@@ -180,15 +186,27 @@ RenderingSettings TierPreset(QualityTier tier) {
             s.maxShadowCascades = 3;
             s.maxShadowDistance = 80.0f;
             s.maxAnisotropy = 8;
+            s.clusterX = 16;
+            s.clusterY = 9;
+            s.clusterZ = 16;
+            s.maxLights = 2048;
+            s.maxLightsPerCluster = 192;
+            s.ltcAreaLights = true;
             break;
         case QualityTier::High:
         case QualityTier::Custom:
-            break;
+            break;  // defaults are the High tier (16/9/24, 4096, 256, LTC on)
         case QualityTier::Epic:
             s.renderScale = 1.5f;
             s.shadowMapSize = 4096;
             s.maxShadowCascades = 4;
             s.maxShadowDistance = 300.0f;
+            s.clusterX = 24;
+            s.clusterY = 12;
+            s.clusterZ = 32;
+            s.maxLights = 8192;
+            s.maxLightsPerCluster = 512;
+            s.ltcAreaLights = true;
             break;
     }
     return s;
@@ -210,6 +228,12 @@ void ApplyTier(RenderingSettings& s, QualityTier tier) {
     s.maxShadowCascades = p.maxShadowCascades;
     s.maxShadowDistance = p.maxShadowDistance;
     s.maxAnisotropy = p.maxAnisotropy;
+    s.clusterX = p.clusterX;
+    s.clusterY = p.clusterY;
+    s.clusterZ = p.clusterZ;
+    s.maxLights = p.maxLights;
+    s.maxLightsPerCluster = p.maxLightsPerCluster;
+    s.ltcAreaLights = p.ltcAreaLights;
 }
 
 QualityTier MatchingTier(const RenderingSettings& s) {
@@ -238,6 +262,12 @@ Renderer2::RenderQuality ToRenderQuality(const RenderingSettings& s) {
     q.shadowCasterCulling = s.shadowCasterCulling;
     q.meshLods = s.meshLods;
     q.lodBias = s.lodBias;
+    q.clusterX = s.clusterX;
+    q.clusterY = s.clusterY;
+    q.clusterZ = s.clusterZ;
+    q.maxSceneLights = s.maxLights;
+    q.maxLightsPerCluster = s.maxLightsPerCluster;
+    q.ltcAreaLights = s.ltcAreaLights;
     return q;
 }
 
@@ -250,6 +280,11 @@ void Sanitize(RenderingSettings& s) {
     s.maxAnisotropy = SnapPow2(std::max(s.maxAnisotropy, 1u), 1, 16);
     s.textureMipBias = ClampFinite(s.textureMipBias, -2.0f, 4.0f, d.textureMipBias);
     s.lodBias = std::clamp(s.lodBias, -2, 3);
+    s.clusterX = std::clamp(s.clusterX, 1u, 64u);
+    s.clusterY = std::clamp(s.clusterY, 1u, 64u);
+    s.clusterZ = std::clamp(s.clusterZ, 1u, 64u);
+    s.maxLights = std::clamp(s.maxLights, 1u, 65536u);
+    s.maxLightsPerCluster = std::clamp(s.maxLightsPerCluster, 1u, 1024u);
     if (static_cast<u8>(s.tier) > static_cast<u8>(QualityTier::Custom)) s.tier = QualityTier::Custom;
     if (static_cast<u8>(s.antiAliasing) > static_cast<u8>(AntiAliasing::TAA)) s.antiAliasing = d.antiAliasing;
 }
@@ -271,6 +306,12 @@ SerialValue SaveRendering(const RenderingSettings& s) {
     out["lodBias"] = static_cast<i64>(s.lodBias);
     out["maxAnisotropy"] = static_cast<i64>(s.maxAnisotropy);
     out["textureMipBias"] = static_cast<f64>(s.textureMipBias);
+    out["clusterX"] = static_cast<i64>(s.clusterX);
+    out["clusterY"] = static_cast<i64>(s.clusterY);
+    out["clusterZ"] = static_cast<i64>(s.clusterZ);
+    out["maxLights"] = static_cast<i64>(s.maxLights);
+    out["maxLightsPerCluster"] = static_cast<i64>(s.maxLightsPerCluster);
+    out["ltcAreaLights"] = s.ltcAreaLights;
     return out;
 }
 
@@ -293,6 +334,12 @@ RenderingSettings LoadRendering(const SerialValue& section) {
     }
     s.maxAnisotropy = ReadU32(section, "maxAnisotropy", s.maxAnisotropy);
     s.textureMipBias = ReadFloat(section, "textureMipBias", s.textureMipBias);
+    s.clusterX = ReadU32(section, "clusterX", s.clusterX);
+    s.clusterY = ReadU32(section, "clusterY", s.clusterY);
+    s.clusterZ = ReadU32(section, "clusterZ", s.clusterZ);
+    s.maxLights = ReadU32(section, "maxLights", s.maxLights);
+    s.maxLightsPerCluster = ReadU32(section, "maxLightsPerCluster", s.maxLightsPerCluster);
+    s.ltcAreaLights = ReadBool(section, "ltcAreaLights", s.ltcAreaLights);
     Sanitize(s);
     // The stored tier is only a label: the values are authoritative, so a file
     // edited by hand shows "Custom" when they no longer match the preset.
