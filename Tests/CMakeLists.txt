@@ -138,7 +138,6 @@ add_executable(LumaTests
     VFS/PathTests.cpp
     VFS/VFSTests.cpp
     VFS/FileWatcherTests.cpp
-    Rendering/RHIAdapterTests.cpp
     Rendering/MeshGeometryTests.cpp
     Rendering/MeshSimplifyTests.cpp
     Rendering/PerformanceSettingsTests.cpp

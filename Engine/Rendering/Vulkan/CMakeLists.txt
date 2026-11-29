@@ -2,7 +2,6 @@
 # All Vulkan types are confined to this module (Vulkan linked PRIVATE).
 
 add_library(LumaRenderVulkan ${LUMA_LIBRARY_TYPE}
-    src/VulkanRHI.cpp
     src/Vulkan/VulkanCommon.cpp
     src/Vulkan/VulkanInstance.cpp
     src/Vulkan/VulkanDevice.cpp
@@ -23,11 +22,6 @@ add_library(LumaRenderVulkan ${LUMA_LIBRARY_TYPE}
     src/Vulkan/EyeAdaptation/VulkanEyeAdaptation.cpp
     src/Vulkan/VulkanRenderer.cpp
     src/Vulkan/Profiling/VulkanGpuTimer.cpp
-    src/Vulkan/RHI/VulkanRHIResources.cpp
-    src/Vulkan/RHI/VulkanRHICommandList.cpp
-    src/Vulkan/RHI/VulkanRHIPipeline.cpp
-    src/Vulkan/RHI/VulkanRHIShader.cpp
-    src/Vulkan/RHI/VulkanRHIDevice.cpp
     src/VulkanDeferredRenderer.cpp)
 
 add_library(Luma::RenderVulkan ALIAS LumaRenderVulkan)
