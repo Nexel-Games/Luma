@@ -436,6 +436,26 @@ private:
     void DestroySsaoResources();
     void RecordSsao(const Renderer2::DeferredSceneView& scene);
 
+    // Clustered lighting (deferred): froxel grid built + culled in compute, then
+    // deferred_lighting.frag iterates only each pixel's cluster. Buffers sized to
+    // the largest tier so a runtime quality change needs no reallocation.
+    static constexpr u32 kMaxClusters = 24u * 12u * 32u;      // Epic grid
+    static constexpr u32 kMaxLightsPerClusterCap = 512u;      // Epic per-cluster
+    std::array<GpuBuffer, kFrameSlots> m_clusterAabb{};       // view-space AABBs
+    std::array<GpuBuffer, kFrameSlots> m_clusterCounts{};     // lights per cluster
+    std::array<GpuBuffer, kFrameSlots> m_clusterIndex{};      // light index lists
+    std::array<GpuBuffer, kFrameSlots> m_clusterCullUBO{};    // compute CullParams
+    std::array<GpuBuffer, kFrameSlots> m_clusterInfoUBO{};    // frag ClusterInfo
+    VkDescriptorSetLayout m_clusterSetLayout = VK_NULL_HANDLE;
+    VkPipelineLayout m_clusterPipelineLayout = VK_NULL_HANDLE;
+    VkPipeline m_clusterBuildPipeline = VK_NULL_HANDLE;
+    VkPipeline m_lightCullPipeline = VK_NULL_HANDLE;
+    VkDescriptorPool m_clusterPool = VK_NULL_HANDLE;
+    std::array<VkDescriptorSet, kFrameSlots> m_clusterSets{};
+    bool CreateClusterResources(const std::string& shaderDir);
+    void DestroyClusterResources();
+    void RecordClusterCull(const Renderer2::DeferredSceneView& scene);
+
     // Multi-pass bloom resources
     static constexpr u32 kBloomMips = 5;
     struct BloomMip {

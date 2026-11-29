@@ -1,0 +1,72 @@
+#version 450
+
+// Clustered lighting — cull scene lights into froxel clusters.
+// One invocation per cluster: test every light's view-space bounding sphere
+// against the cluster AABB, write the hits into this cluster's fixed-stride
+// slice of the global index buffer (no atomics). Directional lights are in
+// every cluster. Mirrors Luma::Clustered::SphereIntersectsAABB (unit-tested).
+
+layout(local_size_x = 64) in;
+
+struct ClusterAABB { vec4 minV; vec4 maxV; };
+struct Light {
+    vec4 posType;   // xyz pos, w type (0 dir,1 point,2 spot,3 tube,4 rect)
+    vec4 dirRange;  // xyz dir, w range
+    vec4 color;
+    vec4 spot;      // z falloffExp, w sourceRadius
+    vec4 area;      // x sourceLength, y rectWidth, z rectHeight
+};
+
+layout(std430, set = 0, binding = 0) readonly buffer Aabbs { ClusterAABB clusters[]; } aabbs;
+layout(std140, set = 0, binding = 1) uniform CullParams {
+    mat4 view;
+    mat4 invProj;
+    uvec4 dims;    // x,y,z, w = maxLightsPerCluster
+    vec4 params;   // nearZ, farZ, screenW, screenH
+    uvec4 misc;    // x = lightCount
+} cull;
+layout(std430, set = 0, binding = 2) readonly buffer Lights { Light lights[]; } lightBuffer;
+layout(std430, set = 0, binding = 3) writeonly buffer Counts { uint count[]; } counts;
+layout(std430, set = 0, binding = 4) writeonly buffer Indices { uint data[]; } indices;
+
+bool sphereHitsAabb(vec3 c, float r, ClusterAABB box) {
+    float sq = 0.0;
+    for (int i = 0; i < 3; ++i) {
+        float v = c[i];
+        if (v < box.minV[i]) sq += (box.minV[i] - v) * (box.minV[i] - v);
+        if (v > box.maxV[i]) sq += (v - box.maxV[i]) * (v - box.maxV[i]);
+    }
+    return sq <= r * r;
+}
+
+void main() {
+    uint cluster = gl_GlobalInvocationID.x;
+    uint total = cull.dims.x * cull.dims.y * cull.dims.z;
+    if (cluster >= total) return;
+
+    uint maxPer = cull.dims.w;
+    uint lightCount = cull.misc.x;
+    uint base = cluster * maxPer;
+    ClusterAABB box = aabbs.clusters[cluster];
+
+    uint n = 0u;
+    for (uint i = 0u; i < lightCount && n < maxPer; ++i) {
+        Light L = lightBuffer.lights[i];
+        bool include;
+        if (L.posType.w < 0.5) {
+            include = true;  // directional: affects everything
+        } else {
+            vec3 posView = (cull.view * vec4(L.posType.xyz, 1.0)).xyz;
+            float radius = L.dirRange.w
+                         + max(L.spot.w, 0.0)                              // sphere source radius
+                         + max(L.area.x, 0.0) * 0.5                        // half tube length
+                         + max(max(L.area.y, L.area.z), 0.0) * 0.5;        // rect half-extent
+            include = sphereHitsAabb(posView, radius, box);
+        }
+        if (include) {
+            indices.data[base + n] = i;
+            n += 1u;
+        }
+    }
+    counts.count[cluster] = n;
+}

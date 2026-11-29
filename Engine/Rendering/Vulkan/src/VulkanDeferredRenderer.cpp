@@ -727,6 +727,12 @@ bool VulkanDeferredRenderer::Initialize(int32_t width, int32_t height) {
         LUMA_LOG_ERROR("VulkanDeferredRenderer", "SSAO init failed; ambient occlusion unavailable");
         DestroySsaoResources();
     }
+    // Clustered lighting compute passes. On failure, clusters stay empty (the
+    // deferred pass then lights nothing from the SSBO — the sun/IBL still work).
+    if (!CreateClusterResources(m_shaderDir)) {
+        LUMA_LOG_ERROR("VulkanDeferredRenderer", "Clustered lighting init failed; punctual lights disabled");
+        DestroyClusterResources();
+    }
     // Rebind the lighting set's SSAO slot (binding 11) now the target exists.
     for (u32 slot = 0; slot < kFrameSlots; ++slot) UpdateLightingSet(slot);
 
@@ -783,6 +789,14 @@ void VulkanDeferredRenderer::Cleanup() {
     for (auto& ubo : m_lightingUBOs) DestroyBuffer(m_device, ubo);
     for (auto& buf : m_lightBuffers)
         if (buf.buffer) DestroyBuffer(m_device, buf);
+    for (u32 s = 0; s < kFrameSlots; ++s) {
+        if (m_clusterAabb[s].buffer) DestroyBuffer(m_device, m_clusterAabb[s]);
+        if (m_clusterCounts[s].buffer) DestroyBuffer(m_device, m_clusterCounts[s]);
+        if (m_clusterIndex[s].buffer) DestroyBuffer(m_device, m_clusterIndex[s]);
+        if (m_clusterCullUBO[s].buffer) DestroyBuffer(m_device, m_clusterCullUBO[s]);
+        if (m_clusterInfoUBO[s].buffer) DestroyBuffer(m_device, m_clusterInfoUBO[s]);
+    }
+    DestroyClusterResources();
     DestroyShadowResources();
 
     if (m_lightingPipeline)
@@ -2195,6 +2209,104 @@ void VulkanDeferredRenderer::RecordSsao(const Renderer2::DeferredSceneView& scen
     vkCmdEndRenderPass(m_commandBuffer);  // m_ssaoTarget -> SHADER_READ
 }
 
+bool VulkanDeferredRenderer::CreateClusterResources(const std::string& shaderDir) {
+    // One descriptor set layout shared by both compute passes:
+    //   0 AABB SSBO, 1 CullParams UBO, 2 lights SSBO, 3 counts SSBO, 4 index SSBO.
+    VkDescriptorSetLayoutBinding cb[5]{};
+    const VkDescriptorType types[5] = {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+                                       VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                                       VK_DESCRIPTOR_TYPE_STORAGE_BUFFER};
+    for (u32 i = 0; i < 5; ++i) { cb[i].binding = i; cb[i].descriptorType = types[i]; cb[i].descriptorCount = 1; cb[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT; }
+    VkDescriptorSetLayoutCreateInfo sli{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    sli.bindingCount = 5; sli.pBindings = cb;
+    if (vkCreateDescriptorSetLayout(m_device, &sli, nullptr, &m_clusterSetLayout) != VK_SUCCESS) return false;
+    VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    pli.setLayoutCount = 1; pli.pSetLayouts = &m_clusterSetLayout;
+    if (vkCreatePipelineLayout(m_device, &pli, nullptr, &m_clusterPipelineLayout) != VK_SUCCESS) return false;
+
+    auto makePipeline = [&](const std::string& spv) -> VkPipeline {
+        VkShaderModule m = LoadShaderModule(m_device, spv);
+        if (!m) return VK_NULL_HANDLE;
+        VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+        ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, m, "main", nullptr};
+        ci.layout = m_clusterPipelineLayout;
+        VkPipeline p = VK_NULL_HANDLE;
+        if (vkCreateComputePipelines(m_device, VK_NULL_HANDLE, 1, &ci, nullptr, &p) != VK_SUCCESS) p = VK_NULL_HANDLE;
+        vkDestroyShaderModule(m_device, m, nullptr);
+        return p;
+    };
+    m_clusterBuildPipeline = makePipeline(shaderDir + "/cluster_build.comp.spv");
+    m_lightCullPipeline = makePipeline(shaderDir + "/light_cull.comp.spv");
+    if (!m_clusterBuildPipeline || !m_lightCullPipeline) return false;
+
+    VkDescriptorPoolSize ps[2] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 4 * kFrameSlots},
+                                  {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1 * kFrameSlots}};
+    VkDescriptorPoolCreateInfo pci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    pci.maxSets = kFrameSlots; pci.poolSizeCount = 2; pci.pPoolSizes = ps;
+    if (vkCreateDescriptorPool(m_device, &pci, nullptr, &m_clusterPool) != VK_SUCCESS) return false;
+    for (u32 s = 0; s < kFrameSlots; ++s) {
+        VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+        ai.descriptorPool = m_clusterPool; ai.descriptorSetCount = 1; ai.pSetLayouts = &m_clusterSetLayout;
+        if (vkAllocateDescriptorSets(m_device, &ai, &m_clusterSets[s]) != VK_SUCCESS) return false;
+        VkDescriptorBufferInfo bi[5] = {
+            {m_clusterAabb[s].buffer, 0, VK_WHOLE_SIZE}, {m_clusterCullUBO[s].buffer, 0, VK_WHOLE_SIZE},
+            {m_lightBuffers[s].buffer, 0, VK_WHOLE_SIZE}, {m_clusterCounts[s].buffer, 0, VK_WHOLE_SIZE},
+            {m_clusterIndex[s].buffer, 0, VK_WHOLE_SIZE}};
+        VkWriteDescriptorSet w[5]{};
+        for (u32 i = 0; i < 5; ++i) { w[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}; w[i].dstSet = m_clusterSets[s]; w[i].dstBinding = i; w[i].descriptorCount = 1; w[i].descriptorType = types[i]; w[i].pBufferInfo = &bi[i]; }
+        vkUpdateDescriptorSets(m_device, 5, w, 0, nullptr);
+    }
+    return true;
+}
+
+void VulkanDeferredRenderer::DestroyClusterResources() {
+    if (m_clusterBuildPipeline) { vkDestroyPipeline(m_device, m_clusterBuildPipeline, nullptr); m_clusterBuildPipeline = VK_NULL_HANDLE; }
+    if (m_lightCullPipeline) { vkDestroyPipeline(m_device, m_lightCullPipeline, nullptr); m_lightCullPipeline = VK_NULL_HANDLE; }
+    if (m_clusterPipelineLayout) { vkDestroyPipelineLayout(m_device, m_clusterPipelineLayout, nullptr); m_clusterPipelineLayout = VK_NULL_HANDLE; }
+    if (m_clusterPool) { vkDestroyDescriptorPool(m_device, m_clusterPool, nullptr); m_clusterPool = VK_NULL_HANDLE; }
+    if (m_clusterSetLayout) { vkDestroyDescriptorSetLayout(m_device, m_clusterSetLayout, nullptr); m_clusterSetLayout = VK_NULL_HANDLE; }
+    m_clusterSets = {};
+}
+
+void VulkanDeferredRenderer::RecordClusterCull(const Renderer2::DeferredSceneView& scene) {
+    if (!m_clusterBuildPipeline || !m_lightCullPipeline) return;
+    // Effective grid: clamp to the allocated capacity (defends against custom
+    // quality dims that exceed the Epic-sized buffers).
+    u32 cx = std::max(m_quality.clusterX, 1u), cy = std::max(m_quality.clusterY, 1u), cz = std::max(m_quality.clusterZ, 1u);
+    u32 maxPer = std::clamp(m_quality.maxLightsPerCluster, 1u, kMaxLightsPerClusterCap);
+    if (static_cast<u64>(cx) * cy * cz > kMaxClusters) { cx = 16; cy = 9; cz = 24; }  // High fallback
+    const u32 clusterCount = cx * cy * cz;
+    const u32 lightCount = scene.sceneData ? std::min(scene.sceneData->lightCount, kMaxSceneLightsCap) : 0u;
+
+    // CullParams UBO (std140): view, invProj, dims(+maxPer), params(near,far,w,h), misc(lightCount).
+    struct CullParams { Math::Mat4 view; Math::Mat4 invProj; u32 dims[4]; f32 params[4]; u32 misc[4]; };
+    CullParams cp{};
+    cp.view = scene.viewMatrix;
+    cp.invProj = Math::Inverse(scene.projectionMatrix);
+    cp.dims[0] = cx; cp.dims[1] = cy; cp.dims[2] = cz; cp.dims[3] = maxPer;
+    cp.params[0] = scene.nearPlane; cp.params[1] = scene.farPlane;
+    cp.params[2] = static_cast<f32>(m_gBuffer.width); cp.params[3] = static_cast<f32>(m_gBuffer.height);
+    cp.misc[0] = lightCount;
+    std::memcpy(m_clusterCullUBO[m_frameSlot].mapped, &cp, sizeof(cp));
+    // ClusterInfo UBO (std140) for the fragment lookup: dims + params.
+    struct ClusterInfo { u32 dims[4]; f32 params[4]; };
+    ClusterInfo info{{cx, cy, cz, maxPer}, {scene.nearPlane, scene.farPlane,
+                     static_cast<f32>(m_gBuffer.width), static_cast<f32>(m_gBuffer.height)}};
+    std::memcpy(m_clusterInfoUBO[m_frameSlot].mapped, &info, sizeof(info));
+
+    const u32 groups = (clusterCount + 63u) / 64u;
+    vkCmdBindDescriptorSets(m_commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, m_clusterPipelineLayout, 0, 1, &m_clusterSets[m_frameSlot], 0, nullptr);
+    vkCmdBindPipeline(m_commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, m_clusterBuildPipeline);
+    vkCmdDispatch(m_commandBuffer, groups, 1, 1);
+    VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT; mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    vkCmdPipelineBarrier(m_commandBuffer, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
+    vkCmdBindPipeline(m_commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, m_lightCullPipeline);
+    vkCmdDispatch(m_commandBuffer, groups, 1, 1);
+    mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    vkCmdPipelineBarrier(m_commandBuffer, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
+}
+
 bool VulkanDeferredRenderer::CreateUBOs() {
     for (auto& ubo : m_lightingUBOs) {
         ubo = CreateBuffer(m_physicalDevice, m_device, sizeof(LightingUBO), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
@@ -2207,11 +2319,28 @@ bool VulkanDeferredRenderer::CreateUBOs() {
                            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, true);
         if (!buf.mapped) return false;
     }
+    // Clustered lighting buffers (sized to the largest tier; GPU-local for the
+    // SSBOs that compute writes, host-visible for the small per-frame UBOs).
+    const auto hostFlags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    for (u32 s = 0; s < kFrameSlots; ++s) {
+        m_clusterAabb[s] = CreateBuffer(m_physicalDevice, m_device, sizeof(f32) * 8 * kMaxClusters,
+                                        VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, false);
+        m_clusterCounts[s] = CreateBuffer(m_physicalDevice, m_device, sizeof(u32) * kMaxClusters,
+                                          VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, false);
+        m_clusterIndex[s] = CreateBuffer(m_physicalDevice, m_device,
+                                         sizeof(u32) * kMaxClusters * kMaxLightsPerClusterCap,
+                                         VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, false);
+        m_clusterCullUBO[s] = CreateBuffer(m_physicalDevice, m_device, 192, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, hostFlags, true);
+        m_clusterInfoUBO[s] = CreateBuffer(m_physicalDevice, m_device, 32, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, hostFlags, true);
+        if (!m_clusterAabb[s].buffer || !m_clusterCounts[s].buffer || !m_clusterIndex[s].buffer ||
+            !m_clusterCullUBO[s].mapped || !m_clusterInfoUBO[s].mapped)
+            return false;
+    }
     return true;
 }
 
 bool VulkanDeferredRenderer::CreateLayouts() {
-    VkDescriptorSetLayoutBinding lb[13]{};
+    VkDescriptorSetLayoutBinding lb[16]{};
     for (u32 i = 0; i < 4; ++i) { lb[i].binding = i; lb[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; lb[i].descriptorCount = 1; lb[i].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT; }
     lb[4].binding = 4; lb[4].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER; lb[4].descriptorCount = 1; lb[4].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
     lb[5].binding = 5; lb[5].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; lb[5].descriptorCount = 1; lb[5].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
@@ -2227,8 +2356,12 @@ bool VulkanDeferredRenderer::CreateLayouts() {
     lb[11].binding = 11; lb[11].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; lb[11].descriptorCount = 1; lb[11].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
     // binding 12: the scene-light storage buffer (deferred lighting reads all lights).
     lb[12].binding = 12; lb[12].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER; lb[12].descriptorCount = 1; lb[12].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    // bindings 13-15: clustered lighting grid (counts SSBO, index SSBO, info UBO).
+    lb[13].binding = 13; lb[13].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER; lb[13].descriptorCount = 1; lb[13].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    lb[14].binding = 14; lb[14].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER; lb[14].descriptorCount = 1; lb[14].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    lb[15].binding = 15; lb[15].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER; lb[15].descriptorCount = 1; lb[15].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
     VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    li.bindingCount = 13; li.pBindings = lb;
+    li.bindingCount = 16; li.pBindings = lb;
     if (vkCreateDescriptorSetLayout(m_device, &li, nullptr, &m_lightingSetLayout) != VK_SUCCESS) return false;
 
     VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
@@ -2237,9 +2370,9 @@ bool VulkanDeferredRenderer::CreateLayouts() {
 }
 
 bool VulkanDeferredRenderer::CreateDescriptorSets() {
-    VkDescriptorPoolSize sizes[3] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 2},
+    VkDescriptorPoolSize sizes[3] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 2},   // UBO(4) + clusterInfo(15)
                                      {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 10},  // +1 for SSAO (binding 11)
-                                     {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2}};  // skySH(8) + lights(12)
+                                     {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 4}};  // skySH(8)+lights(12)+counts(13)+index(14)
     for (auto& size : sizes) size.descriptorCount *= kFrameSlots;
     VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO}; pi.maxSets = kFrameSlots; pi.poolSizeCount = 3; pi.pPoolSizes = sizes;
     if (vkCreateDescriptorPool(m_device, &pi, nullptr, &m_lightingPool) != VK_SUCCESS) return false;
@@ -2297,6 +2430,16 @@ void VulkanDeferredRenderer::UpdateLightingSet(u32 slot) {
     lightsWrite.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER; lightsWrite.descriptorCount = 1;
     lightsWrite.pBufferInfo = &lightsInfo;
     vkUpdateDescriptorSets(m_device, 1, &lightsWrite, 0, nullptr);
+    // Clustered lighting grid (bindings 13 counts, 14 index, 15 info UBO).
+    VkDescriptorBufferInfo countsInfo{m_clusterCounts[slot].buffer, 0, VK_WHOLE_SIZE};
+    VkDescriptorBufferInfo indexInfo{m_clusterIndex[slot].buffer, 0, VK_WHOLE_SIZE};
+    VkDescriptorBufferInfo infoInfo{m_clusterInfoUBO[slot].buffer, 0, VK_WHOLE_SIZE};
+    VkWriteDescriptorSet clusterWrites[3]{};
+    for (u32 i = 0; i < 3; ++i) { clusterWrites[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}; clusterWrites[i].dstSet = set; clusterWrites[i].descriptorCount = 1; }
+    clusterWrites[0].dstBinding = 13; clusterWrites[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER; clusterWrites[0].pBufferInfo = &countsInfo;
+    clusterWrites[1].dstBinding = 14; clusterWrites[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER; clusterWrites[1].pBufferInfo = &indexInfo;
+    clusterWrites[2].dstBinding = 15; clusterWrites[2].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER; clusterWrites[2].pBufferInfo = &infoInfo;
+    vkUpdateDescriptorSets(m_device, 3, clusterWrites, 0, nullptr);
 }
 
 bool VulkanDeferredRenderer::CreatePipelines(const std::string& shaderDir) {
@@ -2882,6 +3025,11 @@ void VulkanDeferredRenderer::RenderScene(const Renderer2::DeferredSceneView& sce
         !BypassesPostProcess(source.viewMode)) {
         GpuScope gpu(m_gpuTimer.get(), m_commandBuffer, "SSAO");
         RecordSsao(scene);
+    }
+    {
+        // Clustered light culling (compute) before the lighting pass.
+        GpuScope gpu(m_gpuTimer.get(), m_commandBuffer, "ClusterCull");
+        RecordClusterCull(scene);
     }
     const u32 lightingScope = m_gpuTimer->Begin(m_commandBuffer, "Lighting");
     VkClearValue lightClear{}; lightClear.color = {{0, 0, 0, 1}}; VkRenderPassBeginInfo lightRp{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO}; lightRp.renderPass = m_gBuffer.lightingRenderPass; lightRp.framebuffer = m_gBuffer.lightingFramebuffer; lightRp.renderArea.extent = {static_cast<u32>(m_gBuffer.width), static_cast<u32>(m_gBuffer.height)}; lightRp.clearValueCount = 1; lightRp.pClearValues = &lightClear; vkCmdBeginRenderPass(m_commandBuffer, &lightRp, VK_SUBPASS_CONTENTS_INLINE); vkCmdSetViewport(m_commandBuffer, 0, 1, &viewport); vkCmdSetScissor(m_commandBuffer, 0, 1, &scissor); vkCmdBindPipeline(m_commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, m_lightingPipeline); vkCmdBindDescriptorSets(m_commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, m_lightingLayout, 0, 1, &m_lightingSets[m_frameSlot], 0, nullptr); vkCmdDraw(m_commandBuffer, 3, 1, 0, 0); vkCmdEndRenderPass(m_commandBuffer);

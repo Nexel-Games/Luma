@@ -66,6 +66,7 @@ layout(std430, set = LUMA_LIGHTING_SET, binding = LUMA_LIGHT_BUFFER_BINDING) rea
     Light lights[];
 } lightBuffer;
 #define LUMA_LIGHT(i) lightBuffer.lights[i]
+#include "cluster_lookup.glsl"
 #else
 #define LUMA_LIGHT(i) lighting.lights[i]
 #endif
@@ -353,11 +354,18 @@ vec3 LumaSurfaceLighting(vec3 worldPos, vec3 N, vec3 V, vec3 albedo, float metal
     vec3 punctualContrib = vec3(0.0);
     int lightCount = int(lighting.params.x);
 #ifdef LUMA_USE_LIGHT_SSBO
-    int lightIterMax = lightCount;                 // SSBO: all scene lights
+    // Clustered: only the lights whose froxel this fragment falls in.
+    uint luma_cluster = LumaClusterIndexFor(worldPos, lighting.camPos.xyz, lighting.camForward.xyz);
+    int lightIterMax = int(LumaClusterLightCount(luma_cluster));
 #else
     int lightIterMax = min(lightCount, MAX_LIGHTS);  // forward UBO array cap
 #endif
-    for (int i = 0; i < lightIterMax; ++i) {
+    for (int li = 0; li < lightIterMax; ++li) {
+#ifdef LUMA_USE_LIGHT_SSBO
+        int i = int(LumaClusterLightIndex(luma_cluster, uint(li)));
+#else
+        int i = li;
+#endif
         Light light = LUMA_LIGHT(i);
         vec3 lDir;
         float attenuation = 1.0;

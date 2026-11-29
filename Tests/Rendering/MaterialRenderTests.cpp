@@ -546,3 +546,32 @@ TEST_CASE("Deferred lighting reads punctual lights from the storage buffer",
     CHECK(Brightness(lit) > 30u);            // the point light reaches the surface
     CHECK(r.f.ValidationErrors().empty());   // SSBO binding 12 is valid, no crash
 }
+
+// Review Focus (Task 6): far more lights than a cluster's cap, all overlapping,
+// must clamp without overflowing the index buffer or tripping validation.
+TEST_CASE("Clustered culling clamps an over-full cluster without corruption",
+          "[vulkan][render]") {
+    RenderRig r;
+    const auto gpu = r.Build(TintMaterial({0.6f, 0.6f, 0.6f, 1.0f}));
+    const MaterialHandle mat = r.renderer->UpdateMaterial(91, gpu.gpu, gpu.block);
+    r.view.viewMode = ViewMode::Lit;
+    r.view.sky.enabled = false;
+    r.view.lighting.iblIntensity = 0.0f;
+    r.view.lighting.sunShadows = false;
+    r.view.postProcess.autoExposure = false;
+    r.view.postProcess.bloomEnabled = false;
+    std::vector<SceneLight> many(600);  // > the 512 Epic per-cluster cap
+    for (auto& l : many) {
+        l.type = 1;
+        l.position = {0.0f, 0.0f, 2.5f};
+        l.direction = {0.0f, 0.0f, -1.0f};
+        l.range = 20.0f;
+        l.color = {1.0f, 1.0f, 1.0f};
+        l.intensity = 1.0f;
+    }
+    r.view.lights = many.data();
+    r.view.lightCount = static_cast<u32>(many.size());
+    const auto lit = r.RenderCentre(mat);
+    CHECK(Brightness(lit) > 30u);
+    CHECK(r.f.ValidationErrors().empty());  // no index-buffer overflow / OOB
+}

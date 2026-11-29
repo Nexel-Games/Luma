@@ -54,6 +54,7 @@ foreach(shader ui.vert ui.frag
                bloom_downsample.frag bloom_upsample.frag bloom_composite.frag
                skylight_capture.comp skylight_downsample.comp
                skylight_filter.comp skylight_sh.comp
+               cluster_build.comp light_cull.comp
                eye_histogram.comp eye_adapt.comp
                overlay_line.vert overlay_line.frag
                selection_outline.vert selection_outline.frag)
@@ -67,6 +68,7 @@ foreach(shader ui.vert ui.frag
                 ${_luma_shader_src}/sky_atmosphere.glsl
                 ${_luma_shader_src}/skylight_common.glsl
                 ${_luma_shader_src}/lighting_common.glsl
+                ${_luma_shader_src}/cluster_lookup.glsl
         COMMENT "glslc ${shader}"
         VERBATIM)
     list(APPEND _luma_spv_outputs ${_luma_shader_out}/${shader}.spv)
