@@ -22,7 +22,34 @@ layout(push_constant) uniform Params {
     float toneMapper;   // see above
     float autoExposure; // 1 = multiply by the eye adaptation exposure
     float pad;          // 1 = view-mode visualization (bypass post)
+    // Color grading (mirrors ColorGrade.cpp / ApplyColorGrade).
+    float gradeEnabled;
+    float gradeSaturation;
+    float gradeContrast;
+    float gradeGamma;
+    float gradeTintR;
+    float gradeTintG;
+    float gradeTintB;
+    float gradeTemperature;
+    float gradeTintStrength;
 } params;
+
+// Color grading on exposed linear color. Order matches ColorGrade.cpp:
+// white balance -> tint -> saturation -> contrast -> gamma.
+vec3 GradeColor(vec3 c) {
+    if (params.gradeEnabled < 0.5) return c;
+    float k = 0.1 * params.gradeTemperature;
+    c.r *= (1.0 + k);
+    c.b *= (1.0 - k);
+    vec3 tint = vec3(params.gradeTintR, params.gradeTintG, params.gradeTintB);
+    c = mix(c, c * tint, params.gradeTintStrength);
+    float luma = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    c = mix(vec3(luma), c, params.gradeSaturation);
+    c = (c - 0.5) * params.gradeContrast + 0.5;
+    if (params.gradeGamma > 0.0)
+        c = pow(max(c, vec3(0.0)), vec3(1.0 / params.gradeGamma));
+    return c;
+}
 
 layout(location = 0) in vec2 uv;
 layout(location = 0) out vec4 fragColor;
@@ -101,6 +128,8 @@ void main() {
     float exposure = params.exposure;
     if (params.autoExposure > 0.5) exposure *= eye.exposureScale;
     hdr *= exposure;
+
+    hdr = GradeColor(hdr);  // grade the exposed linear scene before tone mapping
 
     int mapper = int(params.toneMapper + 0.5);
     vec3 ldr;

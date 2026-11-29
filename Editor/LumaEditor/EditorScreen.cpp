@@ -2987,6 +2987,14 @@ SceneView EditorScreen::BuildSceneView() {
             out.autoExposureSpeed = active->autoExposureSpeed;
             out.autoExposureMinLuminance = active->autoExposureMin;
             out.autoExposureMaxLuminance = active->autoExposureMax;
+            // Color grading (neutral unless enabled; applied before tone mapping).
+            out.gradingEnabled = active->colorGradingEnabled;
+            out.gradingSaturation = active->colorGradingSaturation;
+            out.gradingContrast = active->colorGradingContrast;
+            out.gradingGamma = active->colorGradingGamma;
+            out.gradingTint = active->colorGradingTint;
+            out.gradingTemperature = active->colorGradingTemperature;
+            out.gradingTintStrength = active->colorGradingTintStrength;
         }
     }
 

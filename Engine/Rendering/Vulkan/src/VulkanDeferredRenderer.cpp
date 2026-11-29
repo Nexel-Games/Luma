@@ -2946,7 +2946,7 @@ bool VulkanDeferredRenderer::CreateBloomResources() {
     VkPushConstantRange compositePush{};
     compositePush.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
     compositePush.offset = 0;
-    compositePush.size = sizeof(f32) * 8; // bloomTint(3)+intensity, exposure, toneMapper, pad(2)
+    compositePush.size = sizeof(f32) * 17; // bloom/exposure/tonemap (8) + color grading (9)
     VkPipelineLayoutCreateInfo compositeLayoutInfo2{};
     compositeLayoutInfo2.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
     compositeLayoutInfo2.setLayoutCount = 1;
@@ -3258,6 +3258,16 @@ void VulkanDeferredRenderer::RecordBloom(const PostProcessParams& pp) {
         f32 toneMapper;
         f32 autoExposure;  // 1 = also multiply by the eye adaptation exposure
         f32 pad;
+        // Color grading (mirrors bloom_composite.frag Params / ColorGrade.cpp).
+        f32 gradeEnabled;
+        f32 gradeSaturation;
+        f32 gradeContrast;
+        f32 gradeGamma;
+        f32 gradeTintR;
+        f32 gradeTintG;
+        f32 gradeTintB;
+        f32 gradeTemperature;
+        f32 gradeTintStrength;
     };
 
     // The down/up chain only needs to run when bloom contributes, but must run
@@ -3335,9 +3345,19 @@ void VulkanDeferredRenderer::RecordBloom(const PostProcessParams& pp) {
                          std::max(pp.exposure, 0.0f);
     composite.toneMapper = static_cast<f32>(static_cast<u32>(pp.toneMapper));
     composite.autoExposure = autoExposure ? 1.0f : 0.0f;
+    composite.gradeEnabled = pp.gradingEnabled ? 1.0f : 0.0f;
+    composite.gradeSaturation = pp.gradingSaturation;
+    composite.gradeContrast = pp.gradingContrast;
+    composite.gradeGamma = pp.gradingGamma;
+    composite.gradeTintR = pp.gradingTint.x;
+    composite.gradeTintG = pp.gradingTint.y;
+    composite.gradeTintB = pp.gradingTint.z;
+    composite.gradeTemperature = pp.gradingTemperature;
+    composite.gradeTintStrength = pp.gradingTintStrength;
     if (BypassesPostProcess(m_viewMode)) {
         composite.bloomTint[3] = 0.0f;
         composite.pad = 1.0f;  // display the lighting output as-is
+        composite.gradeEnabled = 0.0f;  // raw buffer visualizations skip grading
     }
     vkCmdPushConstants(m_commandBuffer, m_bloomCompositeLayout,
                        VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(composite),

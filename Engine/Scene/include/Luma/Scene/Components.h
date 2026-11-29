@@ -289,7 +289,7 @@ struct PostProcessComponent {
     bool colorGradingEnabled = false;
     f32 colorGradingSaturation = 1.0f;
     f32 colorGradingContrast = 1.0f;
-    f32 colorGradingGamma = 2.2f;
+    f32 colorGradingGamma = 1.0f;  // 1.0 = neutral (enabling grading is a no-op until adjusted)
     Math::Vec3 colorGradingTint{1.0f, 1.0f, 1.0f};  // color multiply
     f32 colorGradingTemperature = 0.0f;   // -1..1 (blue..yellow shift)
     f32 colorGradingTintStrength = 0.0f;  // 0..1 strength of the tint

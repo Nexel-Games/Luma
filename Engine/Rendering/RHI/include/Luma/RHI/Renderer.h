@@ -241,6 +241,16 @@ struct PostProcessParams {
     f32 autoExposureSpeed = 3.0f;          // adaptation rate (EV-space, per s)
     f32 autoExposureMinLuminance = 0.03f;  // clamp on the adapted-to average
     f32 autoExposureMaxLuminance = 16.0f;  //   scene luminance (UE Min/Max Brightness)
+
+    // Color grading (applied to the exposed linear scene before tone mapping).
+    // Neutral values are a no-op; gradingEnabled=false bypasses entirely.
+    bool gradingEnabled = false;
+    f32 gradingSaturation = 1.0f;
+    f32 gradingContrast = 1.0f;
+    f32 gradingGamma = 1.0f;            // 1.0 = neutral
+    Math::Vec3 gradingTint{1.0f, 1.0f, 1.0f};
+    f32 gradingTemperature = 0.0f;      // -1..1 (cool..warm)
+    f32 gradingTintStrength = 0.0f;     // 0..1
 };
 
 // Editor viewport visualization (Unreal "View Mode"). Lit is the final
