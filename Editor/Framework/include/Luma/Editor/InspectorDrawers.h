@@ -104,6 +104,10 @@ public:
     void Note(std::string_view text, Slate::Color color);
 
 private:
+    // Feed a widget's edit lifecycle into panel.propertyEdit (undo tracking).
+    void ReportNumeric(const Slate::NumericResult& r);
+    void ReportDiscrete(bool changed);
+
     InspectorColorPickers& m_pickers;
 };
 

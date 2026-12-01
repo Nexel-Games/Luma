@@ -134,6 +134,7 @@ public:
     MeshHandle UploadMesh(u64 key, const MeshData& mesh) override;
     void ReleaseMesh(MeshHandle mesh) override;
     bool SetMeshLods(MeshHandle mesh, const std::vector<MeshLodData>& lods) override;
+    bool UpdateDynamicMesh(MeshHandle mesh, const MeshData& data) override;
     GpuTextureHandle UploadTexture(u64 key, const TextureUploadDesc& texture) override;
     void ReleaseTexture(GpuTextureHandle texture) override;
     MaterialHandle UpdateMaterial(u64 key, const CompiledMaterialGpu& material,
@@ -170,9 +171,10 @@ private:
         f32 dirRange[4];  // xyz direction, w range
         f32 color[4];     // rgb color, w intensity
         f32 spot[4];      // x cosInner, y cosOuter, z falloff exponent, w sourceRadius
-        f32 area[4];      // x sourceLength, y rectWidth, z rectHeight, w flags
+        f32 area[4];      // x sourceLength, y rectWidth, z rectHeight, w flags (1=one-sided)
+        f32 extra[4];     // xyz tube length axis (local X), w unused
     };
-    static_assert(sizeof(GpuLight) == 80, "GpuLight must match std430 Light (5*vec4)");
+    static_assert(sizeof(GpuLight) == 96, "GpuLight must match std430 Light (6*vec4)");
     static constexpr u32 kMaxLights = 16;  // forward/translucent pass UBO array cap
     // Deferred light SSBO capacity (>= the Epic tier's maxLights); the per-frame
     // light count is clamped to the active RenderQuality.maxSceneLights.

@@ -57,6 +57,13 @@ if(Vulkan_glslc_FOUND OR Vulkan_GLSLC_EXECUTABLE)
     message(STATUS "Luma: glslc -> ${Vulkan_GLSLC_EXECUTABLE}")
 endif()
 
+# Enable CTest before the engine modules so module-local tests (e.g.
+# Engine/CRXSH/tests) register their add_test() targets. The Tests/ tree below
+# re-asserts this harmlessly.
+if(LUMA_BUILD_TESTS)
+    enable_testing()
+endif()
+
 # ---------------------------------------------------------------------------
 # Engine modules
 # ---------------------------------------------------------------------------
@@ -106,6 +113,9 @@ endif()
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/Engine/Project/CMakeLists.txt)
     add_subdirectory(Engine/Project)
 endif()
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/Engine/Terrain/CMakeLists.txt)
+    add_subdirectory(Engine/Terrain)
+endif()
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/Engine/Scene/CMakeLists.txt)
     add_subdirectory(Engine/Scene)
 endif()
@@ -129,6 +139,16 @@ if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/Engine/AssetImport/CMakeLists.txt)
 endif()
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/Engine/Plugins/CMakeLists.txt)
     add_subdirectory(Engine/Plugins)
+endif()
+# Unified Engine API: the gameplay-facing surface shared by C++, Lua and XGraph.
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/Engine/API/CMakeLists.txt)
+    add_subdirectory(Engine/API)
+endif()
+# CRXSH Physics Framework: the engine-agnostic kernel (LumaCRXSH) plus the ECS /
+# Unified-API integration (LumaCRXSHEngine). After Engine/API because the
+# integration layer exposes PhysicsApi through Luma::EngineAPI.
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/Engine/CRXSH/CMakeLists.txt)
+    add_subdirectory(Engine/CRXSH)
 endif()
 # Luma Rig Builder: vendored core libs + the engine-facing Rig module.
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/LumaRig/CMakeLists.txt)
@@ -182,6 +202,9 @@ if(LUMA_BUILD_TOOLS AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/Tools/MaterialEditorS
 endif()
 if(LUMA_BUILD_TOOLS AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/Tools/ImportFixtureGen/CMakeLists.txt)
     add_subdirectory(Tools/ImportFixtureGen)
+endif()
+if(LUMA_BUILD_TOOLS AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/Tools/LandscapeMaterialGen/CMakeLists.txt)
+    add_subdirectory(Tools/LandscapeMaterialGen)
 endif()
 
 if(LUMA_BUILD_TESTS AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/Tests/CMakeLists.txt)

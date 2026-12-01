@@ -7,12 +7,15 @@
 #include <cmath>
 #include <cstdio>
 #include <iterator>
+#include <limits>
 #include <string>
 #include <unordered_set>
 #include <vector>
 
 #include "Luma/Core/Log.h"
 #include "Luma/Editor/EditorIcons.h"
+#include "Luma/Math/Transform.h"  // DecomposeTRS, EulerYXZDegrees
+#include "Luma/Rig/SoftFK.h"
 #include "Luma/Slate/Icons.h"
 #include "Luma/Slate/ViewportToolbar.h"
 
@@ -64,6 +67,101 @@ Slate::MenuEntryOptions Shortcut(std::string_view shortcut) {
     Slate::MenuEntryOptions o;
     o.shortcut = std::string(shortcut);
     return o;
+}
+
+// Projects a world point into the viewport rect using the same clip convention
+// as the level viewport (NDC y = +1 at the bottom, so no vertical flip). Returns
+// false when the point is behind the camera.
+bool ProjectToViewport(const Math::Mat4& view, const Math::Mat4& proj, const Rect& body,
+                       const Math::Vec3& p, f32& outX, f32& outY) {
+    const Math::Mat4 vp = proj * view;
+    const f32 x = vp.m[0] * p.x + vp.m[4] * p.y + vp.m[8] * p.z + vp.m[12];
+    const f32 y = vp.m[1] * p.x + vp.m[5] * p.y + vp.m[9] * p.z + vp.m[13];
+    const f32 w = vp.m[3] * p.x + vp.m[7] * p.y + vp.m[11] * p.z + vp.m[15];
+    if (w <= 1e-5f) return false;  // at or behind the camera plane
+    outX = body.x + (x / w * 0.5f + 0.5f) * body.w;
+    outY = body.y + (y / w * 0.5f + 0.5f) * body.h;
+    return true;
+}
+
+Color LineColor(const Math::Vec3& c) {
+    auto ch = [](f32 v) {
+        return static_cast<u8>(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f);
+    };
+    return Color::RGBA(ch(c.x), ch(c.y), ch(c.z), 255);
+}
+
+// --- Keyframe sampling / editing helpers ---------------------------------------------
+
+Math::Vec3 SampleVecKeys(const std::vector<LumaAnimationVectorKey>& keys, f64 t,
+                         const Math::Vec3& fallback) {
+    if (keys.empty()) return fallback;
+    if (t <= keys.front().timeSeconds) return keys.front().value;
+    if (t >= keys.back().timeSeconds) return keys.back().value;
+    for (size_t i = 1; i < keys.size(); ++i) {
+        if (t <= keys[i].timeSeconds) {
+            const LumaAnimationVectorKey& a = keys[i - 1];
+            const LumaAnimationVectorKey& b = keys[i];
+            const f64 span = b.timeSeconds - a.timeSeconds;
+            const f32 u = span > 1e-9 ? static_cast<f32>((t - a.timeSeconds) / span) : 0.0f;
+            return a.value + (b.value - a.value) * u;
+        }
+    }
+    return keys.back().value;
+}
+
+Math::Quat SampleQuatKeys(const std::vector<LumaAnimationRotationKey>& keys, f64 t,
+                          const Math::Quat& fallback) {
+    if (keys.empty()) return fallback;
+    if (t <= keys.front().timeSeconds) return keys.front().value;
+    if (t >= keys.back().timeSeconds) return keys.back().value;
+    for (size_t i = 1; i < keys.size(); ++i) {
+        if (t <= keys[i].timeSeconds) {
+            const LumaAnimationRotationKey& a = keys[i - 1];
+            const LumaAnimationRotationKey& b = keys[i];
+            const f64 span = b.timeSeconds - a.timeSeconds;
+            const f32 u = span > 1e-9 ? static_cast<f32>((t - a.timeSeconds) / span) : 0.0f;
+            return Math::Slerp(a.value, b.value, u);
+        }
+    }
+    return keys.back().value;
+}
+
+// Insert or replace a key at ~`t` (within `eps`), keeping the list time-sorted.
+void UpsertVecKey(std::vector<LumaAnimationVectorKey>& keys, f64 t, const Math::Vec3& v, f64 eps) {
+    for (auto& k : keys)
+        if (std::abs(k.timeSeconds - t) <= eps) {
+            k.value = v;
+            return;
+        }
+    size_t i = 0;
+    while (i < keys.size() && keys[i].timeSeconds < t) ++i;
+    keys.insert(keys.begin() + static_cast<std::ptrdiff_t>(i), {t, v});
+}
+
+void UpsertQuatKey(std::vector<LumaAnimationRotationKey>& keys, f64 t, const Math::Quat& v,
+                   f64 eps) {
+    for (auto& k : keys)
+        if (std::abs(k.timeSeconds - t) <= eps) {
+            k.value = v;
+            return;
+        }
+    size_t i = 0;
+    while (i < keys.size() && keys[i].timeSeconds < t) ++i;
+    keys.insert(keys.begin() + static_cast<std::ptrdiff_t>(i), {t, v});
+}
+
+template <class K>
+bool RemoveKeysAt(std::vector<K>& keys, f64 t, f64 eps) {
+    const size_t before = keys.size();
+    std::erase_if(keys, [&](const K& k) { return std::abs(k.timeSeconds - t) <= eps; });
+    return keys.size() != before;
+}
+
+bool MatApprox(const Math::Mat4& a, const Math::Mat4& b, f32 eps = 1e-4f) {
+    for (int i = 0; i < 16; ++i)
+        if (std::abs(a.m[i] - b.m[i]) > eps) return false;
+    return true;
 }
 
 // Details-panel layout, matching the level editor's Inspector: section header
@@ -130,7 +228,11 @@ struct DetailsLayout {
 
 }  // namespace
 
-RigBuilderWindow::RigBuilderWindow() { BuildLayout(); }
+RigBuilderWindow::RigBuilderWindow() {
+    BuildLayout();
+    m_gizmo.SetMode(GizmoMode::Rotate);   // posing is mostly rotation
+    m_gizmo.SetSpace(GizmoSpace::Local);  // rotate about the bone's own axes
+}
 
 void RigBuilderWindow::BuildLayout() {
     m_dock = std::make_unique<Slate::DockSpace>();
@@ -158,6 +260,8 @@ void RigBuilderWindow::BuildLayout() {
                images.Find("TabOutputLog"));
     d.AddPanel("animation", "Animation",
                [this](Slate::Context& ui, const Rect& r) { DrawAnimationPanel(ui, r); });
+    d.AddPanel("timeline", "Timeline",
+               [this](Slate::Context& ui, const Rect& r) { DrawTimelinePanel(ui, r); });
 
     // Level-editor arrangement: tree on the left, Details on the right, logs
     // under the viewport.
@@ -169,8 +273,9 @@ void RigBuilderWindow::BuildLayout() {
     d.DockWith("details", "viewport", Slate::DockDir::Right, 0.24f);
     d.DockWith("console", "viewport", Slate::DockDir::Down, 0.26f);
     d.DockWith("animation", "console", Slate::DockDir::Center, 0.5f);
+    d.DockWith("timeline", "console", Slate::DockDir::Center, 0.5f);
     d.FocusPanel("skeleton");
-    d.FocusPanel("console");
+    d.FocusPanel("timeline");
 }
 
 void RigBuilderWindow::Draw(Slate::Context& ui, const Rect& area) {
@@ -231,6 +336,7 @@ void RigBuilderWindow::Draw(Slate::Context& ui, const Rect& area) {
     // Advance playback and evaluate the current frame's pose before any panel
     // draws (both the viewport and the Animation panel read it this frame).
     UpdateAnimation();
+    UpdateAuthoring();  // authored-clip playback drives the edit pose when no reference clip plays
 
     Slate::Theme& t = ui.theme();
     ui.Panel(area, t.windowBg);
@@ -272,42 +378,418 @@ void RigBuilderWindow::UpdateAnimation() {
     }
     m_animDuration = duration;
 
-    // Move the control gizmos onto the animated bones: compose each joint's
-    // world transform from the local pose, then drive each control from the
-    // world position of the bone it controls (bone-driven controls only).
+    // Move the control gizmos onto the animated bones, so the controls ride the
+    // animation. When a clip is playing it owns the pose, so clear any manual
+    // edits (posing resumes from this frame when playback stops).
     m_posedControls.clear();
     const int jointCount = static_cast<int>(m_character.joints.size());
     if (!m_animPose.empty() && m_rig.success &&
         static_cast<int>(m_animPose.size()) == jointCount && jointCount > 0) {
-        std::vector<Math::Mat4> world(static_cast<size_t>(jointCount), Math::Mat4::Identity());
-        std::vector<Math::Vec3> worldPos(static_cast<size_t>(jointCount));
-        bool ordered = true;
-        for (int i = 0; i < jointCount && ordered; ++i) {
-            const int p = m_character.joints[static_cast<size_t>(i)].parentIndex;
-            if (p >= 0 && p < i) {
-                world[static_cast<size_t>(i)] =
-                    world[static_cast<size_t>(p)] * m_animPose[static_cast<size_t>(i)];
-            } else if (p < 0) {
-                world[static_cast<size_t>(i)] = m_animPose[static_cast<size_t>(i)];
-            } else {
-                ordered = false;  // joints must precede their children
-            }
-            const Math::Mat4& m = world[static_cast<size_t>(i)];
-            worldPos[static_cast<size_t>(i)] = {m.m[12], m.m[13], m.m[14]};
+        m_poseEdit.clear();
+        std::vector<Math::Mat4> world;
+        ComposeJointWorld(m_animPose, world);
+        m_posedControls = ControlsOnPose(world);
+    }
+}
+
+// --- Posing (move/rotate controls) ---------------------------------------------------
+
+const std::vector<Math::Mat4>& RigBuilderWindow::EffectivePose() const {
+    if (!m_animPose.empty()) return m_animPose;  // a playing clip owns the pose
+    return m_poseEdit;                           // user edits (empty = bind pose)
+}
+
+void RigBuilderWindow::EnsurePoseEdit() {
+    const int n = static_cast<int>(m_character.joints.size());
+    if (m_poseFor != m_character.name) {
+        m_poseEdit.clear();
+        m_poseFor = m_character.name;
+    }
+    if (static_cast<int>(m_poseEdit.size()) != n) {
+        m_poseEdit.resize(static_cast<size_t>(std::max(n, 0)));
+        for (int i = 0; i < n; ++i)
+            m_poseEdit[static_cast<size_t>(i)] = m_character.joints[static_cast<size_t>(i)].localBind;
+    }
+}
+
+void RigBuilderWindow::ComposeJointWorld(const std::vector<Math::Mat4>& localPose,
+                                         std::vector<Math::Mat4>& outWorld) const {
+    const int n = static_cast<int>(m_character.joints.size());
+    outWorld.assign(static_cast<size_t>(std::max(n, 0)), Math::Mat4::Identity());
+    const bool haveLocal = static_cast<int>(localPose.size()) == n;
+    for (int i = 0; i < n; ++i) {
+        const Math::Mat4& local = haveLocal
+                                      ? localPose[static_cast<size_t>(i)]
+                                      : m_character.joints[static_cast<size_t>(i)].localBind;
+        const int p = m_character.joints[static_cast<size_t>(i)].parentIndex;
+        outWorld[static_cast<size_t>(i)] =
+            (p >= 0 && p < i) ? outWorld[static_cast<size_t>(p)] * local : local;
+    }
+}
+
+std::vector<Rig::RigControl> RigBuilderWindow::ControlsOnPose(
+    const std::vector<Math::Mat4>& world) const {
+    if (!m_rig.success) return {};
+    const int n = static_cast<int>(m_character.joints.size());
+    std::vector<Rig::RigControl> out = m_rig.controls;
+    if (static_cast<int>(world.size()) != n || n == 0) return out;
+    for (Rig::RigControl& c : out) {
+        if (c.drivenJoint < 0 || c.drivenJoint >= n) continue;  // pole vectors
+        const Math::Mat4& m = world[static_cast<size_t>(c.drivenJoint)];
+        c.restPosition = {m.m[12], m.m[13], m.m[14]};
+        const int p = m_character.joints[static_cast<size_t>(c.drivenJoint)].parentIndex;
+        if (p >= 0 && p < n) {
+            const Math::Mat4& pm = world[static_cast<size_t>(p)];
+            const Math::Vec3 d = c.restPosition - Math::Vec3{pm.m[12], pm.m[13], pm.m[14]};
+            const f32 len = std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
+            if (len > 1e-5f) c.restDirection = {d.x / len, d.y / len, d.z / len};
         }
-        if (ordered) {
-            m_posedControls = m_rig.controls;
-            for (Rig::RigControl& c : m_posedControls) {
-                if (c.drivenJoint < 0 || c.drivenJoint >= jointCount) continue;  // pole vectors
-                c.restPosition = worldPos[static_cast<size_t>(c.drivenJoint)];
-                const int p = m_character.joints[static_cast<size_t>(c.drivenJoint)].parentIndex;
-                if (p >= 0 && p < jointCount) {
-                    const Math::Vec3 d = c.restPosition - worldPos[static_cast<size_t>(p)];
-                    const f32 len = std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
-                    if (len > 1e-5f) c.restDirection = {d.x / len, d.y / len, d.z / len};
-                }
+    }
+    return out;
+}
+
+int RigBuilderWindow::PickControl(Slate::Context& ui, const Rect& body,
+                                  const std::vector<Math::Mat4>& world) const {
+    if (!m_haveCamera || !m_rig.success) return -1;
+    const Slate::Vec2 mouse = ui.mouse();
+    const int n = static_cast<int>(m_character.joints.size());
+    int best = -1;
+    f32 bestD2 = 16.0f * 16.0f;  // pick radius (px)
+    for (int ci = 0; ci < static_cast<int>(m_rig.controls.size()); ++ci) {
+        const Rig::RigControl& c = m_rig.controls[static_cast<size_t>(ci)];
+        Math::Vec3 wp = c.restPosition;  // pole vectors keep their bind position
+        if (c.drivenJoint >= 0 && c.drivenJoint < n && static_cast<int>(world.size()) == n) {
+            const Math::Mat4& m = world[static_cast<size_t>(c.drivenJoint)];
+            wp = {m.m[12], m.m[13], m.m[14]};
+        }
+        f32 sx = 0.0f, sy = 0.0f;
+        if (!ProjectToViewport(m_camView, m_camProj, body, wp, sx, sy)) continue;
+        const f32 dx = sx - mouse.x, dy = sy - mouse.y;
+        const f32 d2 = dx * dx + dy * dy;
+        if (d2 < bestD2) {
+            bestD2 = d2;
+            best = ci;
+        }
+    }
+    return best;
+}
+
+bool RigBuilderWindow::UpdateGizmo(Slate::Context& ui, const Rect& body,
+                                   std::vector<Math::Mat4>& world) {
+    if (!m_haveCamera || !m_rig.success || !m_animPose.empty()) return false;
+    if (m_selectedControl < 0 || m_selectedControl >= static_cast<int>(m_rig.controls.size()))
+        return false;
+    const int dj = m_rig.controls[static_cast<size_t>(m_selectedControl)].drivenJoint;
+    const int n = static_cast<int>(m_character.joints.size());
+    if (dj < 0 || dj >= n || static_cast<int>(world.size()) != n) return false;
+
+    Math::Vec3 pos, scl;
+    Math::Quat rot;
+    if (!Math::DecomposeTRS(world[static_cast<size_t>(dj)], pos, rot, scl)) return false;
+    GizmoTransform cur{pos, Math::EulerYXZDegrees(rot), scl};
+
+    const Slate::Vec2 mouse = ui.mouse();
+    const bool inView = body.Contains(mouse) && !ui.inputBlocked();
+    GizmoInput in;
+    in.view = m_camView;
+    in.proj = m_camProj;
+    in.viewportX = body.x;
+    in.viewportY = body.y;
+    in.viewportW = body.w;
+    in.viewportH = body.h;
+    in.mouseX = mouse.x;
+    in.mouseY = mouse.y;
+    in.scale = m_camGizmoScale;
+    in.leftDown = (inView || m_gizmo.Dragging()) && ui.isMouseDown(0);
+    in.leftPressed = inView && ui.mousePressed(0);
+
+    GizmoTransform next;
+    if (m_gizmo.Update(cur, in, next)) {
+        EnsurePoseEdit();
+        const int p = m_character.joints[static_cast<size_t>(dj)].parentIndex;
+        const Math::Mat4 parentWorld =
+            (p >= 0 && p < n) ? world[static_cast<size_t>(p)] : Math::Mat4::Identity();
+        const Math::Mat4 desiredWorld = Math::Translate(next.position) *
+                                        Math::RotateY(Math::Radians(next.rotationEuler.y)) *
+                                        Math::RotateX(Math::Radians(next.rotationEuler.x)) *
+                                        Math::RotateZ(Math::Radians(next.rotationEuler.z)) *
+                                        Math::Scale(next.scale);
+        if (m_gizmo.Mode() == GizmoMode::Rotate && m_softFK > 0.0f) {
+            // Soft FK: bleed the rotation down the parent chain for a natural bend.
+            ApplySoftFKRotation(dj, desiredWorld, world);
+        } else {
+            // world = parentWorld * local  =>  local = parentWorld^-1 * world.
+            m_poseEdit[static_cast<size_t>(dj)] = Math::Inverse(parentWorld) * desiredWorld;
+        }
+        ComposeJointWorld(m_poseEdit, world);  // reflect the edit this frame
+    }
+    return m_gizmo.Dragging() || m_gizmo.Hovered() != GizmoHandle::None;
+}
+
+void RigBuilderWindow::ApplySoftFKRotation(int dj, const Math::Mat4& desiredWorld,
+                                           std::vector<Math::Mat4>& world) {
+    const int n = static_cast<int>(m_character.joints.size());
+    EnsurePoseEdit();
+    auto parentOf = [&](int b) { return m_character.joints[static_cast<size_t>(b)].parentIndex; };
+
+    // Affected chain: driven joint, then up to kDepth ancestors (stop at root).
+    constexpr int kDepth = 3;
+    int chain[kDepth + 1];
+    int count = 0;
+    chain[count++] = dj;
+    for (int d = 0, cur = parentOf(dj); d < kDepth && cur >= 0; ++d, cur = parentOf(cur))
+        chain[count++] = cur;
+
+    Math::Mat4 chainWorld[kDepth + 1];
+    Math::Mat4 outWorld[kDepth + 1];
+    for (int ci = 0; ci < count; ++ci) chainWorld[ci] = world[static_cast<size_t>(chain[ci])];
+
+    // Shared, unit-tested distribution (shortest-arc; shares sum to the full
+    // rotation at the driven joint).
+    Rig::SoftFKDistribute({chainWorld, static_cast<size_t>(count)}, desiredWorld, m_softFK,
+                          {outWorld, static_cast<size_t>(count)});
+
+    // Commit: write each chain bone's local from its edited world. A chain
+    // bone's parent is the next chain entry (or an unedited bone / root).
+    for (int ci = count - 1; ci >= 0; --ci) {
+        const int b = chain[ci];
+        const int p = parentOf(b);
+        const Math::Mat4 parentW = (ci + 1 < count)  ? outWorld[ci + 1]
+                                   : (p >= 0 && p < n) ? world[static_cast<size_t>(p)]
+                                                       : Math::Mat4::Identity();
+        m_poseEdit[static_cast<size_t>(b)] = Math::Inverse(parentW) * outWorld[ci];
+        world[static_cast<size_t>(b)] = outWorld[ci];
+    }
+}
+
+void RigBuilderWindow::DrawGizmoOverlay(Slate::Context& ui, const Rect& body,
+                                        const std::vector<Math::Mat4>& world) const {
+    if (!m_haveCamera || !m_rig.success || !m_animPose.empty()) return;
+    if (m_selectedControl < 0 || m_selectedControl >= static_cast<int>(m_rig.controls.size()))
+        return;
+    const int dj = m_rig.controls[static_cast<size_t>(m_selectedControl)].drivenJoint;
+    const int n = static_cast<int>(m_character.joints.size());
+    if (dj < 0 || dj >= n || static_cast<int>(world.size()) != n) return;
+    Math::Vec3 pos, scl;
+    Math::Quat rot;
+    if (!Math::DecomposeTRS(world[static_cast<size_t>(dj)], pos, rot, scl)) return;
+    GizmoTransform t{pos, Math::EulerYXZDegrees(rot), {1.0f, 1.0f, 1.0f}};
+    // BuildLines mutates the gizmo's scratch buffer; m_gizmo is mutable-safe to
+    // call here because this only reads back the produced geometry.
+    const std::vector<LineVertex>& lines =
+        const_cast<TransformGizmo&>(m_gizmo).BuildLines(t, m_camGizmoScale, m_camView);
+    Slate::DrawList& dl = ui.drawList();
+    dl.PushClip(body);
+    for (size_t i = 0; i + 1 < lines.size(); i += 2) {
+        f32 ax = 0, ay = 0, bx = 0, by = 0;
+        if (!ProjectToViewport(m_camView, m_camProj, body, lines[i].position, ax, ay)) continue;
+        if (!ProjectToViewport(m_camView, m_camProj, body, lines[i + 1].position, bx, by)) continue;
+        dl.AddLine({ax, ay}, {bx, by}, LineColor(lines[i].color), 2.0f);
+    }
+    dl.PopClip();
+}
+
+void RigBuilderWindow::ResetPose() {
+    m_poseEdit.clear();
+    m_poseFor.clear();
+}
+
+// --- Animation authoring (keyframe timeline) -----------------------------------------
+
+void RigBuilderWindow::EvaluateAuthorPose(f64 time, std::vector<Math::Mat4>& outLocal) const {
+    const int n = static_cast<int>(m_character.joints.size());
+    outLocal.resize(static_cast<size_t>(std::max(n, 0)));
+    for (int j = 0; j < n; ++j)
+        outLocal[static_cast<size_t>(j)] = m_character.joints[static_cast<size_t>(j)].localBind;
+    for (const LumaAnimationTrack& track : m_authorClip.tracks) {
+        const int j = static_cast<int>(track.jointIndex);
+        if (j < 0 || j >= n) continue;
+        Math::Vec3 bt, bs;
+        Math::Quat br;
+        if (!Math::DecomposeTRS(m_character.joints[static_cast<size_t>(j)].localBind, bt, br, bs)) {
+            bt = {};
+            br = Math::Quat::Identity();
+            bs = {1.0f, 1.0f, 1.0f};
+        }
+        const Math::Vec3 tr = SampleVecKeys(track.translations, time, bt);
+        const Math::Quat ro = SampleQuatKeys(track.rotations, time, br);
+        const Math::Vec3 sc = SampleVecKeys(track.scales, time, bs);
+        outLocal[static_cast<size_t>(j)] = Math::Translate(tr) * ro.ToMat4() * Math::Scale(sc);
+    }
+}
+
+void RigBuilderWindow::SeedPoseFromAuthor() {
+    if (m_character.joints.empty()) {
+        m_poseEdit.clear();
+        return;
+    }
+    EvaluateAuthorPose(m_playhead, m_poseEdit);
+    m_poseFor = m_character.name;
+}
+
+void RigBuilderWindow::SetKeyAtPlayhead(bool selectedOnly) {
+    const int n = static_cast<int>(m_character.joints.size());
+    if (n == 0) return;
+    EnsurePoseEdit();  // m_poseEdit sized (seeded from bind if it was empty)
+    const f64 frame = 1.0 / std::max(m_authorFps, 1);
+    const f64 t = std::max(0.0, std::round(m_playhead / frame) * frame);  // snap to a frame
+    const f64 eps = frame * 0.49;
+    auto trackFor = [&](int j) -> LumaAnimationTrack& {
+        for (LumaAnimationTrack& tk : m_authorClip.tracks)
+            if (static_cast<int>(tk.jointIndex) == j) return tk;
+        LumaAnimationTrack tk;
+        tk.jointIndex = static_cast<u32>(j);
+        m_authorClip.tracks.push_back(std::move(tk));
+        return m_authorClip.tracks.back();
+    };
+    auto keyJoint = [&](int j) {
+        Math::Vec3 tr, sc;
+        Math::Quat ro;
+        if (!Math::DecomposeTRS(m_poseEdit[static_cast<size_t>(j)], tr, ro, sc)) return;
+        LumaAnimationTrack& track = trackFor(j);
+        UpsertVecKey(track.translations, t, tr, eps);
+        UpsertQuatKey(track.rotations, t, ro, eps);
+        UpsertVecKey(track.scales, t, sc, eps);
+    };
+    if (selectedOnly) {
+        if (m_selectedControl >= 0 && m_selectedControl < static_cast<int>(m_rig.controls.size())) {
+            const int dj = m_rig.controls[static_cast<size_t>(m_selectedControl)].drivenJoint;
+            if (dj >= 0 && dj < n) keyJoint(dj);
+        }
+    } else {
+        for (int j = 0; j < n; ++j) {
+            const bool differs =
+                !MatApprox(m_poseEdit[static_cast<size_t>(j)],
+                           m_character.joints[static_cast<size_t>(j)].localBind);
+            if (differs || JointHasKeyAt(j, -1.0)) keyJoint(j);
+        }
+    }
+    m_authorClip.durationSeconds = std::max(m_authorClip.durationSeconds, t);
+    m_authorDuration = std::max(m_authorDuration, t + frame);
+    m_authorFor = m_character.name;
+    if (m_authorClip.name.empty()) m_authorClip.name = m_character.name + "_Anim";
+}
+
+void RigBuilderWindow::DeleteKeyAtPlayhead(bool selectedOnly) {
+    const int n = static_cast<int>(m_character.joints.size());
+    const f64 frame = 1.0 / std::max(m_authorFps, 1);
+    const f64 t = std::round(m_playhead / frame) * frame;
+    const f64 eps = frame * 0.49;
+    int only = -1;
+    if (selectedOnly && m_selectedControl >= 0 &&
+        m_selectedControl < static_cast<int>(m_rig.controls.size()))
+        only = m_rig.controls[static_cast<size_t>(m_selectedControl)].drivenJoint;
+    for (LumaAnimationTrack& tk : m_authorClip.tracks) {
+        if (only >= 0 && static_cast<int>(tk.jointIndex) != only) continue;
+        RemoveKeysAt(tk.translations, t, eps);
+        RemoveKeysAt(tk.rotations, t, eps);
+        RemoveKeysAt(tk.scales, t, eps);
+    }
+    std::erase_if(m_authorClip.tracks, [](const LumaAnimationTrack& tk) {
+        return tk.translations.empty() && tk.rotations.empty() && tk.scales.empty();
+    });
+    (void)n;
+    SeedPoseFromAuthor();
+}
+
+bool RigBuilderWindow::JointHasKeyAt(int joint, f64 time) const {
+    const f64 frame = 1.0 / std::max(m_authorFps, 1);
+    const f64 eps = frame * 0.49;
+    for (const LumaAnimationTrack& tk : m_authorClip.tracks) {
+        if (static_cast<int>(tk.jointIndex) != joint) continue;
+        if (time < 0.0)  // any key at all
+            return !tk.translations.empty() || !tk.rotations.empty() || !tk.scales.empty();
+        for (const auto& k : tk.rotations)
+            if (std::abs(k.timeSeconds - time) <= eps) return true;
+        for (const auto& k : tk.translations)
+            if (std::abs(k.timeSeconds - time) <= eps) return true;
+    }
+    return false;
+}
+
+bool RigBuilderWindow::AnyKeyAt(f64 time) const {
+    const f64 frame = 1.0 / std::max(m_authorFps, 1);
+    const f64 eps = frame * 0.49;
+    for (const LumaAnimationTrack& tk : m_authorClip.tracks) {
+        for (const auto& k : tk.rotations)
+            if (std::abs(k.timeSeconds - time) <= eps) return true;
+        for (const auto& k : tk.translations)
+            if (std::abs(k.timeSeconds - time) <= eps) return true;
+    }
+    return false;
+}
+
+void RigBuilderWindow::SaveAnimation() {
+    if (m_authorClip.tracks.empty()) {
+        Log(2, "Nothing to save: pose and keyframe the character first.");
+        return;
+    }
+    if (!saveAnimation) {
+        Log(3, "Saving animation is not available.");
+        return;
+    }
+    if (m_authorClip.name.empty()) m_authorClip.name = m_character.name + "_Anim";
+    m_authorClip.durationSeconds = std::max(m_authorClip.durationSeconds, m_authorDuration);
+    const std::string path = saveAnimation(m_authorClip);
+    if (path.empty())
+        Log(3, "Could not save the animation clip.");
+    else
+        Log(1, "Saved animation '" + m_authorClip.name + "' to " + path);
+}
+
+void RigBuilderWindow::StepToKey(bool forward) {
+    const f64 frame = 1.0 / std::max(m_authorFps, 1);
+    const f64 eps = frame * 0.49;
+    f64 best = forward ? std::numeric_limits<f64>::max() : -std::numeric_limits<f64>::max();
+    bool found = false;
+    auto consider = [&](f64 kt) {
+        if (forward && kt > m_playhead + eps && kt < best) {
+            best = kt;
+            found = true;
+        } else if (!forward && kt < m_playhead - eps && kt > best) {
+            best = kt;
+            found = true;
+        }
+    };
+    for (const LumaAnimationTrack& tk : m_authorClip.tracks) {
+        for (const auto& k : tk.rotations) consider(k.timeSeconds);
+        for (const auto& k : tk.translations) consider(k.timeSeconds);
+    }
+    if (found) {
+        m_playhead = std::clamp(best, 0.0, m_authorDuration);
+        m_authorPlaying = false;
+        SeedPoseFromAuthor();
+    }
+}
+
+void RigBuilderWindow::UpdateAuthoring() {
+    const f64 now =
+        std::chrono::duration<f64>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    const f64 dt = (m_lastAuthorTick < 0.0) ? 0.0 : std::clamp(now - m_lastAuthorTick, 0.0, 0.1);
+    m_lastAuthorTick = now;
+    if (!m_character.valid) {
+        m_authorPlaying = false;
+        return;
+    }
+    if (m_authorFor != m_character.name) {  // a different character opened
+        m_authorClip = {};
+        m_authorFor = m_character.name;
+        m_playhead = 0.0;
+        m_authorPlaying = false;
+    }
+    if (!m_animPose.empty()) return;  // a reference clip is playing; it owns the pose
+    if (m_authorPlaying) {
+        m_playhead += dt;
+        const f64 dur = std::max(m_authorDuration, 1e-3);
+        if (m_playhead >= dur) {
+            if (m_authorLoop)
+                m_playhead = std::fmod(m_playhead, dur);
+            else {
+                m_playhead = dur;
+                m_authorPlaying = false;
             }
         }
+        SeedPoseFromAuthor();
     }
 }
 
@@ -565,15 +1047,46 @@ void RigBuilderWindow::DrawViewportPanel(Slate::Context& ui, const Rect& body) {
                     Pill::DropPillWidth(ui, camLabel, Pill::kPillIcon), Pill::kPillH};
     const Rect showR{camR.Right() + 4.0f, camR.y, Pill::DropPillWidth(ui, "Show", Pill::kPillIcon),
                      Pill::kPillH};
+    const bool canPose = m_rig.success;
+    const char* poseLabel = m_gizmo.Mode() == GizmoMode::Rotate ? "Rotate" : "Move";
+    const Rect poseR{showR.Right() + 4.0f, camR.y,
+                     Pill::DropPillWidth(ui, "Rotate", Pill::kPillIcon), Pill::kPillH};
     const std::string bones = std::to_string(m_character.joints.size()) + " Bones";
     const f32 bonesW = ui.uiFont().Measure(bones).x + 24.0f;
     const Rect bonesR{body.Right() - Pill::kInset - bonesW, camR.y, bonesW, Pill::kPillH};
-    const bool overToolbar = camR.Contains(ui.mouse()) || showR.Contains(ui.mouse());
+    const bool overToolbar = camR.Contains(ui.mouse()) || showR.Contains(ui.mouse()) ||
+                             (canPose && poseR.Contains(ui.mouse()));
 
-    // Camera input: LMB orbit, wheel zoom, F frame, R reset.
+    // Joint world transforms for the pose the viewport shows (bind, an animation
+    // frame, or the user's edits). The gizmo, picking and the control overlay all
+    // work against these, using the camera from the last render.
+    std::vector<Math::Mat4> world;
+    ComposeJointWorld(EffectivePose(), world);
+
+    // Transform gizmo on the selected control (move/rotate the bone it drives),
+    // then picking: a click near a control selects it. Both take priority over
+    // the camera, so dragging a handle or grabbing a control never orbits.
+    const bool poseable = m_showControls && m_rig.success && m_animPose.empty();
+    bool gizmoBusy = false;
+    m_pickedThisPress = false;
+    if (poseable) {
+        gizmoBusy = UpdateGizmo(ui, body, world);
+        if (!gizmoBusy && body.Contains(ui.mouse()) && !overToolbar && !ui.inputBlocked() &&
+            ui.mousePressed(0)) {
+            const int hit = PickControl(ui, body, world);
+            if (hit >= 0) {
+                m_selectedControl = hit;
+                m_pickedThisPress = true;
+            }
+        }
+    }
+
+    // Camera input: LMB orbit (when not posing), wheel zoom, F frame, R reset,
+    // W/E switch the gizmo between Move and Rotate.
     const bool hovered = body.Contains(ui.mouse()) && !ui.inputBlocked();
-    if (hovered && !overToolbar && ui.mousePressed(0)) m_orbiting = true;
-    if (!ui.isMouseDown(0)) m_orbiting = false;
+    if (hovered && !overToolbar && !gizmoBusy && !m_pickedThisPress && ui.mousePressed(0))
+        m_orbiting = true;
+    if (!ui.isMouseDown(0) || gizmoBusy) m_orbiting = false;
     if (m_orbiting) {
         m_yaw -= ui.mouseDelta().x * 0.01f;
         m_pitch = std::clamp(m_pitch + ui.mouseDelta().y * 0.01f, -1.45f, 1.45f);
@@ -583,9 +1096,16 @@ void RigBuilderWindow::DrawViewportPanel(Slate::Context& ui, const Rect& body) {
         m_zoom = std::clamp(m_zoom * (1.0f - 0.1f * ui.scrollDelta()), 0.2f, 8.0f);
     }
     if (hovered && !ui.textFieldFocused()) {
-        if (ui.keyPressed(70)) FrameCharacter();  // F
-        if (ui.keyPressed(82)) ResetCamera();     // R
+        if (ui.keyPressed(70)) FrameCharacter();           // F
+        if (ui.keyPressed(82)) ResetCamera();              // R
+        if (ui.keyPressed(87)) m_gizmo.SetMode(GizmoMode::Translate);  // W
+        if (ui.keyPressed(69)) m_gizmo.SetMode(GizmoMode::Rotate);     // E
+        if (m_rig.success && ui.keyPressed(83)) SetKeyAtPlayhead(false);  // S: key the whole pose
     }
+
+    // Controls ride the posed bones (bind/anim/edited) so they track the mesh.
+    const std::vector<Rig::RigControl> posedControls = ControlsOnPose(world);
+    const std::vector<Math::Mat4>& pose = EffectivePose();
 
     TextureHandle tex = 0;
     if (renderViewport) {
@@ -603,15 +1123,19 @@ void RigBuilderWindow::DrawViewportPanel(Slate::Context& ui, const Rect& body) {
         req.showGrid = m_showGrid;
         req.showControls = m_showControls && m_rig.success;
         if (req.showControls)
-            req.controls = m_posedControls.empty() ? m_rig.controls : m_posedControls;
-        if (!m_animPose.empty()) req.pose = m_animPose;  // animated frame (else bind pose)
+            req.controls = posedControls.empty() ? m_rig.controls : posedControls;
+        if (!pose.empty()) req.pose = pose;  // animated/edited frame (else bind pose)
         tex = renderViewport(req);
     }
+    // Camera of the frame just rendered, so the gizmo overlay and next frame's
+    // picking line up with the image.
+    if (viewportCamera) m_haveCamera = viewportCamera(m_camView, m_camProj, m_camGizmoScale);
     if (tex) {
         ui.Image(tex, body);
     } else {
         ui.Panel(body, t.surface0);
     }
+    if (poseable) DrawGizmoOverlay(ui, body, world);
 
     // Brand mark, faint, bottom-right over the viewport, matching the Material,
     // Animation Blueprint, Canvas and other editor windows.
@@ -664,14 +1188,59 @@ void RigBuilderWindow::DrawViewportPanel(Slate::Context& ui, const Rect& body) {
     }
     ui.Tooltip(showId ^ 0x71Full, showR, "Show\nToggle the mesh, the bone overlay and the floor grid.");
 
-    if (bonesR.x > showR.Right() + 8.0f) {
+    // Pose pill: the transform tool (Move / Rotate) for the selected control,
+    // plus Reset Pose. Only meaningful once a rig is built.
+    if (canPose) {
+        const u64 poseId = ID("rigbuilder.vp.pose");
+        const Icon poseIcon = m_gizmo.Mode() == GizmoMode::Rotate ? Icon::Refresh : Icon::Plus;
+        if (Pill::DropPill(ui, poseId, poseR, 0, poseIcon, poseLabel, ui.IsMenuOpen(poseId))) {
+            Slate::MenuBuilder b;
+            b.BeginSection("Transform Tool");
+            b.AddEntry("Move", Icon::Plus, [this] { m_gizmo.SetMode(GizmoMode::Translate); },
+                       Checked(m_gizmo.Mode() == GizmoMode::Translate, "W"));
+            b.AddEntry("Rotate", Icon::Refresh, [this] { m_gizmo.SetMode(GizmoMode::Rotate); },
+                       Checked(m_gizmo.Mode() == GizmoMode::Rotate, "E"));
+            b.EndSection();
+            b.BeginSection("Soft FK");
+            {
+                Slate::MenuEntryOptions soft;
+                soft.tooltip = "How much a rotation bleeds into neighbouring bones, so one\n"
+                               "control bends the whole region (head turn flows into the neck).";
+                b.AddEntry("Off", Icon::None, [this] { m_softFK = 0.0f; },
+                           Checked(m_softFK <= 0.0f));
+                b.AddEntry("Subtle", Icon::None, [this] { m_softFK = 0.25f; },
+                           Checked(m_softFK > 0.0f && m_softFK < 0.4f));
+                b.AddEntry("Natural", Icon::None, [this] { m_softFK = 0.5f; },
+                           Checked(m_softFK >= 0.4f && m_softFK < 0.65f));
+                b.AddEntry("Strong", Icon::None, [this] { m_softFK = 0.8f; },
+                           Checked(m_softFK >= 0.65f));
+            }
+            b.EndSection();
+            b.AddSeparator();
+            {
+                Slate::MenuEntryOptions reset;
+                reset.enabled = !m_poseEdit.empty();
+                reset.tooltip = "Return every bone to the bind pose.";
+                b.AddEntry("Reset Pose", Icon::Reset, [this] { ResetPose(); }, reset);
+            }
+            ui.OpenMenuBelow(poseId, poseR, b.Build());
+        }
+        ui.Tooltip(poseId ^ 0x71Full, poseR,
+                   "Transform Tool\nSelect a control, then Move (W) or Rotate (E) it to pose "
+                   "the character.");
+    }
+
+    const f32 leftPillsRight = canPose ? poseR.Right() : showR.Right();
+    if (bonesR.x > leftPillsRight + 8.0f) {
         Pill::PillChrome(ui, bonesR, false, false, ID("rigbuilder.vp.bones"));
         ui.LabelIn(bonesR, bones, t.text, Align::Center);
     }
 
     const Slate::Font& f = ui.uiFont();
-    ui.drawList().AddText(f, {body.x + 12.0f, body.Bottom() - f.LineHeight() - 8.0f},
-                          "LMB Orbit    Wheel Zoom    F Frame    R Reset", t.textDim);
+    const char* hint = canPose ? "LMB Orbit / Pick    Wheel Zoom    W Move    E Rotate    F Frame"
+                               : "LMB Orbit    Wheel Zoom    F Frame    R Reset";
+    ui.drawList().AddText(f, {body.x + 12.0f, body.Bottom() - f.LineHeight() - 8.0f}, hint,
+                          t.textDim);
 }
 
 void RigBuilderWindow::DrawSkeletonPanel(Slate::Context& ui, const Rect& body) {
@@ -1160,6 +1729,287 @@ void RigBuilderWindow::DrawAnimationPanel(Slate::Context& ui, const Rect& body) 
                    posed ? "Playing through the Luma rig \xe2\x80\x94 retargeted to this character."
                          : "This clip could not be posed on this character.",
                    posed ? t.textDim : t.warning);
+    }
+}
+
+void RigBuilderWindow::DrawTimelinePanel(Slate::Context& ui, const Rect& body) {
+    Slate::Theme& t = ui.theme();
+    if (!m_character.valid || !m_rig.success) {
+        DrawPendingPanel(ui, body, "Timeline",
+                         m_character.valid
+                             ? "Build the rig (Rig menu), then pose and key\nthe character here."
+                             : "Select a character and build its rig\nto author animation.");
+        return;
+    }
+    const f64 dur = std::max(m_authorDuration, 1e-3);
+    const f64 frame = 1.0 / std::max(m_authorFps, 1);
+    const int curFrame = static_cast<int>(std::lround(m_playhead / frame));
+    const int totalFrames = static_cast<int>(std::lround(dur / frame));
+    Slate::DrawList& dl = ui.drawList();
+
+    // AAA sequencer palette (derived so it reads in light + dark themes).
+    const Color kKeyFill = Color::RGBA(247, 178, 86, 255);    // luma-orange keyframe
+    const Color kKeySel = Color::RGBA(255, 214, 140, 255);    // selected-track keyframe
+    const Color kKeyEdge = Color::RGBA(22, 17, 11, 230);      // crisp dark outline
+    const Color kMaster = Color::RGBA(206, 212, 226, 255);    // summary-row keyframe
+    const Color kMasterEdge = Color::RGBA(18, 20, 26, 230);
+    const Color kZebra = Color::RGBA(255, 255, 255, 8);       // faint row stripe
+    const Color kRange = Color::RGBA(255, 255, 255, 10);      // clip range band
+    const Color kPlayBand = Color::RGBA(248, 170, 72, 26);    // playhead column glow
+    const Color kMinorTick = Color::RGBA(255, 255, 255, 20);
+
+    // ---- Transport bar (gradient header with a soft drop shadow) --------------------
+    const Rect bar{body.x, body.y, body.w, 38.0f};
+    dl.AddRectFilledGradient(bar, t.surface2, t.surface1);
+    dl.AddRectFilled({bar.x, bar.Bottom() - 1.0f, bar.w, 1.0f}, t.separator);
+    f32 bx = bar.x + 8.0f;
+    const f32 by = bar.y + 6.0f;
+    const f32 bh = 26.0f;
+    auto group = [&](f32 pad) { bx += pad; };
+    auto sep = [&]() {
+        dl.AddRectFilled({bx + 2.0f, by + 2.0f, 1.0f, bh - 4.0f}, t.separator);
+        bx += 9.0f;
+    };
+    auto btn = [&](std::string_view id, Icon icon, std::string label, Color tint, bool on,
+                   std::string_view tip, f32 extra = 0.0f) -> bool {
+        const f32 w = 28.0f + extra + (label.empty() ? 0.0f : ui.uiFont().Measure(label).x + 8.0f);
+        const Rect r{bx, by, w, bh};
+        const bool c = ui.IconTextButton(ID(id), r, icon, label, tint, on);
+        if (!tip.empty()) ui.Tooltip(ID(std::string(id) + ".t"), r, tip);
+        bx = r.Right() + 3.0f;
+        return c;
+    };
+    // Playback cluster.
+    if (btn("rb.tl.start", Icon::None, "|<", t.textDim, false, "To Start")) {
+        m_playhead = 0.0;
+        m_authorPlaying = false;
+        SeedPoseFromAuthor();
+    }
+    if (btn("rb.tl.prev", Icon::None, "<", t.textDim, false, "Previous Key")) StepToKey(false);
+    if (btn("rb.tl.play", m_authorPlaying ? Icon::Pause : Icon::Play, "", t.success, m_authorPlaying,
+            m_authorPlaying ? "Pause" : "Play", 6.0f))
+        m_authorPlaying = !m_authorPlaying;
+    if (btn("rb.tl.next", Icon::None, ">", t.textDim, false, "Next Key")) StepToKey(true);
+    if (btn("rb.tl.end", Icon::None, ">|", t.textDim, false, "To End")) {
+        m_playhead = dur;
+        m_authorPlaying = false;
+        SeedPoseFromAuthor();
+    }
+    if (btn("rb.tl.loop", Icon::Refresh, "", m_authorLoop ? t.accent : t.textDim, m_authorLoop,
+            "Loop"))
+        m_authorLoop = !m_authorLoop;
+    sep();
+    // Keying cluster.
+    if (btn("rb.tl.key", Icon::Plus, "Key", t.accent, false,
+            "Set Key (S)\nKeyframe the whole current pose at the playhead."))
+        SetKeyAtPlayhead(false);
+    if (btn("rb.tl.keysel", Icon::Plus, "Sel", t.text, m_selectedControl >= 0,
+            "Key Selected\nKeyframe only the selected control's bone."))
+        SetKeyAtPlayhead(true);
+    if (btn("rb.tl.del", Icon::Trash, "", t.warning, false,
+            "Delete Key\nRemove keys at the playhead."))
+        DeleteKeyAtPlayhead(false);
+    sep();
+    if (btn("rb.tl.save", Icon::Save, "Save", m_authorClip.tracks.empty() ? t.textDisabled : t.success,
+            false, "Save Animation\nWrite this clip to the project as a .lanim asset."))
+        SaveAnimation();
+    sep();
+    // Frame-rate + duration cluster.
+    if (btn("rb.tl.fps", Icon::None, std::to_string(m_authorFps) + " fps", t.textDim, false,
+            "Frame rate (click to cycle 24 / 30 / 60)"))
+        m_authorFps = m_authorFps == 24 ? 30 : (m_authorFps == 30 ? 60 : 24);
+    if (btn("rb.tl.durm", Icon::Minus, "", t.textDim, false, "Shorten clip"))
+        m_authorDuration = std::max(frame * 2.0, m_authorDuration - 0.5);
+    {
+        char db[24];
+        std::snprintf(db, sizeof(db), "%.1fs", m_authorDuration);
+        ui.LabelIn({bx, by, 36.0f, bh}, db, t.textDim, Align::Center);
+        bx += 38.0f;
+    }
+    if (btn("rb.tl.durp", Icon::Plus, "", t.textDim, false, "Lengthen clip"))
+        m_authorDuration += 0.5;
+    group(0.0f);
+    // Clip-name chip (like Unreal's sequence name), left of the timecode.
+    const f32 tcW = 150.0f;
+    {
+        const std::string clip =
+            m_authorClip.name.empty() ? (m_character.name + "_Anim*") : (m_authorClip.name + "*");
+        const f32 cw = std::min(ui.uiFont().Measure(clip).x + 18.0f, 180.0f);
+        const Rect cc{bar.Right() - tcW - 8.0f - 8.0f - cw, by, cw, bh};
+        dl.AddRectFilledRounded(cc, t.surface3, 5.0f);
+        Slate::DrawIcon(ui, {cc.x + 7.0f, cc.y + (bh - 13.0f) * 0.5f, 13.0f, 13.0f},
+                        Icon::AnimationClip, t.textDim);
+        ui.LabelIn({cc.x + 24.0f, cc.y, cw - 28.0f, bh}, clip, t.text);
+    }
+    // Timecode read-out: a recessed rounded chip, frame count in the accent.
+    {
+        const Rect tc{bar.Right() - tcW - 8.0f, by, tcW, bh};
+        dl.AddRectFilledRounded(tc, t.recessed, 5.0f);
+        dl.AddRectOutlineRounded(tc, t.outline, 1.0f, 5.0f);
+        ui.LabelIn({tc.x + 10.0f, tc.y, 44.0f, tc.h}, "FRAME", t.textDisabled);
+        char fbuf[20];
+        std::snprintf(fbuf, sizeof(fbuf), "%03d / %03d", curFrame, totalFrames);
+        ui.LabelIn({tc.x + 50.0f, tc.y, tcW - 58.0f, tc.h}, fbuf, t.accent, Align::Right);
+    }
+
+    // ---- Time ruler -----------------------------------------------------------------
+    const f32 labelW = 146.0f;
+    const Rect ruler{body.x, bar.Bottom(), body.w, 24.0f};
+    dl.AddRectFilledGradient(ruler, t.surface2, t.surface1);
+    const f32 trackX0 = body.x + labelW;
+    const f32 trackW = std::max(body.Right() - 10.0f - trackX0, 10.0f);
+    auto timeToX = [&](f64 tt) { return trackX0 + static_cast<f32>(tt / dur) * trackW; };
+    auto xToTime = [&](f32 x) {
+        return std::clamp(static_cast<f64>(x - trackX0) / trackW, 0.0, 1.0) * dur;
+    };
+    const f32 rangeH = 14.0f;  // bottom range strip (sequencer minimap)
+    const Rect area{body.x, ruler.Bottom(), body.w,
+                    std::max(body.Bottom() - rangeH - ruler.Bottom(), 0.0f)};
+
+    // Clip-range band (0..duration) behind the ruler and tracks.
+    dl.AddRectFilled({timeToX(0.0), ruler.y, timeToX(dur) - timeToX(0.0), ruler.h + area.h}, kRange);
+
+    // Frame-numbered ruler (Unreal Sequencer style): minor tick per frame, a
+    // major tick + padded frame label at a "nice" interval that stays readable.
+    dl.PushClip({trackX0 - 1.0f, ruler.y, trackW + 10.0f, ruler.h});
+    const f32 pxPerFrame = trackW / static_cast<f32>(std::max(totalFrames, 1));
+    int labelStep = 1;
+    for (int n : {1, 2, 5, 10, 15, 20, 30, 60, 120, 300, 600}) {
+        labelStep = n;
+        if (static_cast<f32>(n) * pxPerFrame >= 56.0f) break;
+    }
+    for (int fr = 0; fr <= totalFrames; ++fr) {
+        const f32 x = timeToX(fr * frame);
+        if (fr % labelStep == 0) {
+            dl.AddRectFilled({x, ruler.y + 6.0f, 1.0f, ruler.h - 6.0f}, t.outline);
+            char lb[12];
+            std::snprintf(lb, sizeof(lb), "%04d", fr);
+            dl.AddText(ui.uiFont(), {x + 4.0f, ruler.y + 4.0f}, lb, t.textDim);
+        } else {
+            dl.AddRectFilled({x, ruler.Bottom() - 4.0f, 1.0f, 4.0f}, kMinorTick);
+        }
+    }
+    dl.PopClip();
+    dl.AddRectFilled({ruler.x, ruler.Bottom() - 1.0f, ruler.w, 1.0f}, t.separator);
+
+    // ---- Track area -----------------------------------------------------------------
+    dl.AddRectFilled(area, t.surface0);
+    const int selJoint =
+        (m_selectedControl >= 0 && m_selectedControl < static_cast<int>(m_rig.controls.size()))
+            ? m_rig.controls[static_cast<size_t>(m_selectedControl)].drivenJoint
+            : -1;
+    auto diamond = [&](f32 cx, f32 cy, f32 r, Color fill, Color edge) {
+        const Slate::Vec2 pts[4] = {
+            {cx, cy - r}, {cx + r, cy}, {cx, cy + r}, {cx - r, cy}};
+        dl.AddConvexPolyFilled(pts, 4, fill);
+        for (int i = 0; i < 4; ++i) dl.AddLine(pts[i], pts[(i + 1) % 4], edge, 1.0f);
+    };
+
+    dl.PushClip(area);
+    // Track-name header column (slightly raised) with a divider.
+    dl.AddRectFilled({area.x, area.y, labelW, area.h}, t.surface1);
+    const f32 masterH = 24.0f;
+    const f32 rowH = 22.0f;
+    f32 ry = area.y;
+    // Master / summary row.
+    dl.AddRectFilled({area.x, ry, area.w, masterH}, kZebra);
+    Slate::DrawIcon(ui, {area.x + 8.0f, ry + (masterH - 14.0f) * 0.5f, 14.0f, 14.0f}, Icon::Cube,
+                    t.text);
+    ui.LabelIn({area.x + 28.0f, ry, labelW - 34.0f, masterH}, "Summary", t.text);
+    for (const LumaAnimationTrack& tk : m_authorClip.tracks)
+        for (const auto& k : tk.rotations)
+            diamond(timeToX(k.timeSeconds), ry + masterH * 0.5f, 4.5f, kMaster, kMasterEdge);
+    dl.AddRectFilled({area.x, area.y + masterH, area.w, 1.0f}, t.separator);
+
+    // Per-bone rows: a vertically scrolling list below the pinned Summary row.
+    const f32 rowsTop = area.y + masterH + 1.0f;
+    const f32 viewH = std::max(area.Bottom() - rowsTop, 0.0f);
+    const f32 contentH = static_cast<f32>(m_authorClip.tracks.size()) * rowH;
+    const f32 maxScroll = std::max(0.0f, contentH - viewH);
+    const Rect rowsRect{area.x, rowsTop, area.w, viewH};
+    if (rowsRect.Contains(ui.mouse()) && ui.scrollDelta() != 0.0f)
+        m_timelineScroll -= ui.scrollDelta() * rowH;
+    m_timelineScroll = std::clamp(m_timelineScroll, 0.0f, maxScroll);
+
+    dl.PushClip(rowsRect);
+    ry = rowsTop - m_timelineScroll;
+    int rowIdx = 0;
+    for (const LumaAnimationTrack& tk : m_authorClip.tracks) {
+        if (ry + rowH >= rowsTop && ry <= area.Bottom()) {  // only draw visible rows
+            const int j = static_cast<int>(tk.jointIndex);
+            const bool sel = j == selJoint;
+            const Rect row{area.x, ry, area.w, rowH};
+            if (sel)
+                dl.AddRectFilled(row, kPlayBand);
+            else if (rowIdx % 2 == 1)
+                dl.AddRectFilled(row, kZebra);
+            if (sel) dl.AddRectFilled({area.x, ry, 3.0f, rowH}, t.accent);  // selection bar
+            const std::string name = (j >= 0 && j < static_cast<int>(m_character.joints.size()))
+                                         ? m_character.joints[static_cast<size_t>(j)].name
+                                         : std::string("joint ") + std::to_string(j);
+            Slate::DrawIcon(ui, {area.x + 12.0f, ry + (rowH - 12.0f) * 0.5f, 12.0f, 12.0f},
+                            Icon::Skeleton, sel ? t.accent : t.textDim);
+            ui.LabelIn({area.x + 30.0f, ry, labelW - 36.0f, rowH}, name, sel ? t.text : t.textDim);
+            for (const auto& k : tk.rotations)
+                diamond(timeToX(k.timeSeconds), ry + rowH * 0.5f, 4.5f, sel ? kKeySel : kKeyFill,
+                        kKeyEdge);
+            dl.AddRectFilled({area.x, ry + rowH - 1.0f, area.w, 1.0f}, Color::RGBA(255, 255, 255, 6));
+        }
+        ry += rowH;
+        ++rowIdx;
+    }
+    dl.PopClip();
+
+    // Scrollbar on the right edge when the list overflows.
+    if (maxScroll > 0.0f && viewH > 0.0f) {
+        const f32 thumbH = std::max(viewH * viewH / contentH, 18.0f);
+        const f32 thumbY = rowsTop + (viewH - thumbH) * (m_timelineScroll / maxScroll);
+        dl.AddRectFilledRounded({area.Right() - 5.0f, thumbY, 3.0f, thumbH}, t.outline, 1.5f);
+    }
+
+    dl.AddRectFilled({area.x + labelW, area.y, 1.0f, area.h}, t.separator);  // column divider
+    if (m_authorClip.tracks.empty()) {
+        ui.LabelIn({area.x + labelW + 16.0f, area.y + masterH + 12.0f, area.w - labelW - 32.0f, rowH},
+                   "Pose the character, then press S (or Key) to add the first keyframe.",
+                   t.textDim);
+    }
+    dl.PopClip();
+
+    // ---- Playhead -------------------------------------------------------------------
+    const f32 px = timeToX(m_playhead);
+    dl.AddRectFilled({px - 0.5f, ruler.Bottom(), 1.5f, area.h}, kPlayBand);  // faint column
+    dl.AddLine({px, ruler.y + 2.0f}, {px, area.Bottom()}, t.accent, 1.5f);
+    // Rounded frame tag with a downward point, sitting in the ruler.
+    {
+        char tag[8];
+        std::snprintf(tag, sizeof(tag), "%d", curFrame);
+        const f32 tw = std::max(ui.uiFont().Measure(tag).x + 12.0f, 20.0f);
+        const Rect tagR{px - tw * 0.5f, ruler.y + 1.0f, tw, ruler.h - 4.0f};
+        dl.AddRectFilledRounded(tagR, t.accent, 3.0f);
+        const Slate::Vec2 tip[3] = {{px - 4.0f, tagR.Bottom()},
+                                    {px + 4.0f, tagR.Bottom()},
+                                    {px, tagR.Bottom() + 4.0f}};
+        dl.AddConvexPolyFilled(tip, 3, t.accent);
+        ui.LabelIn(tagR, tag, t.surface0, Align::Center);
+    }
+
+    // ---- Bottom range strip (sequencer minimap) -------------------------------------
+    const Rect rangeBar{body.x, area.Bottom(), body.w, rangeH};
+    dl.AddRectFilledGradient(rangeBar, t.surface1, t.surface2);
+    dl.AddRectFilled({rangeBar.x, rangeBar.y, rangeBar.w, 1.0f}, t.separator);
+    const Rect win{trackX0, rangeBar.y + 3.0f, trackW, rangeH - 6.0f};
+    dl.AddRectFilledRounded(win, t.surface4, 3.0f);
+    dl.AddRectOutlineRounded(win, t.outline, 1.0f, 3.0f);
+    const f32 mpx = trackX0 + static_cast<f32>(m_playhead / dur) * trackW;
+    dl.AddRectFilled({mpx - 1.0f, rangeBar.y + 2.0f, 2.0f, rangeH - 4.0f}, t.accent);
+
+    // Scrub by dragging in the ruler / track area (past the label column).
+    const Rect scrubArea{trackX0, ruler.y, trackW + 10.0f, area.Bottom() - ruler.y};
+    if (scrubArea.Contains(ui.mouse()) && ui.isMouseDown(0) && !ui.inputBlocked()) {
+        const f64 tt = std::round(xToTime(ui.mouse().x) / frame) * frame;
+        m_playhead = std::clamp(tt, 0.0, dur);
+        m_authorPlaying = false;
+        SeedPoseFromAuthor();
     }
 }
 

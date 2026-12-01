@@ -1,0 +1,644 @@
+#include "Luma/CRXSH/Engine/PhysicsSceneSystem.h"
+
+#include <algorithm>
+#include <cstdint>
+#include <unordered_map>
+
+#include "Luma/CRXSH/Engine/PhysicsComponents.h"
+#include "Luma/CRXSH/Engine/PhysicsConvert.h"
+#include "Luma/Scene/Components.h"
+#include "Luma/Scene/Scene.h"
+
+#include <Luma/CRXSH/Collision/CollisionEvents.hpp>
+#include "Luma/RHI/MeshData.h"
+
+#include <Luma/CRXSH/Core/PhysicsWorld.hpp>
+#include <Luma/CRXSH/Gameplay/CharacterController.hpp>
+#include <Luma/CRXSH/Particles/ClothSimulator.hpp>
+#include <Luma/CRXSH/SoftBody/SoftBodySimulator.hpp>
+#include <Luma/CRXSH/Vehicles/RaycastVehicle.hpp>
+
+namespace Luma {
+
+namespace {
+
+CRXSH::MotionType ToKernelMotion(BodyMotionType m) {
+    switch (m) {
+        case BodyMotionType::Static:    return CRXSH::MotionType::Static;
+        case BodyMotionType::Kinematic: return CRXSH::MotionType::Kinematic;
+        case BodyMotionType::Dynamic:   return CRXSH::MotionType::Dynamic;
+    }
+    return CRXSH::MotionType::Static;
+}
+
+PhysicsEventType ToEngineEvent(CRXSH::Collision::CollisionEventType t) {
+    using K = CRXSH::Collision::CollisionEventType;
+    switch (t) {
+        case K::CollisionEnter: return PhysicsEventType::CollisionEnter;
+        case K::CollisionStay:  return PhysicsEventType::CollisionStay;
+        case K::CollisionExit:  return PhysicsEventType::CollisionExit;
+        case K::TriggerEnter:   return PhysicsEventType::TriggerEnter;
+        case K::TriggerStay:    return PhysicsEventType::TriggerStay;
+        case K::TriggerExit:    return PhysicsEventType::TriggerExit;
+    }
+    return PhysicsEventType::CollisionEnter;
+}
+
+void ApplyFilter(const entt::registry& reg, entt::entity e, CRXSH::Collision::ColliderDesc& out) {
+    auto set = [&out](bool isTrigger, u32 layer, u32 mask) {
+        out.filter.layer = layer;
+        out.filter.mask = mask;
+        out.filter.isSensor = isTrigger;
+    };
+    if (const auto* c = reg.try_get<BoxColliderComponent>(e))      set(c->isTrigger, c->layer, c->collidesWith);
+    else if (const auto* s = reg.try_get<SphereColliderComponent>(e))  set(s->isTrigger, s->layer, s->collidesWith);
+    else if (const auto* p = reg.try_get<CapsuleColliderComponent>(e)) set(p->isTrigger, p->layer, p->collidesWith);
+}
+
+// Builds the collider for an entity, baking entity scale into the shape. Returns
+// false if the entity carries no (supported) collider component.
+bool BuildCollider(const entt::registry& reg, entt::entity e, const Math::Vec3& scale,
+                   CRXSH::Collision::ColliderDesc& out) {
+    const f32 maxScale = std::max({std::fabs(scale.x), std::fabs(scale.y), std::fabs(scale.z)});
+    const f32 maxXZ = std::max(std::fabs(scale.x), std::fabs(scale.z));
+
+    bool built = false;
+    if (const auto* box = reg.try_get<BoxColliderComponent>(e)) {
+        CRXSH::Collision::BoxShape shape;
+        shape.halfExtents = CRXSH::Math::Vec3{box->halfExtents.x * std::fabs(scale.x),
+                                              box->halfExtents.y * std::fabs(scale.y),
+                                              box->halfExtents.z * std::fabs(scale.z)};
+        out.shape = shape;
+        out.friction = box->friction;
+        out.restitution = box->restitution;
+        built = true;
+    } else if (const auto* sphere = reg.try_get<SphereColliderComponent>(e)) {
+        out.shape = CRXSH::Collision::SphereShape{sphere->radius * maxScale};
+        out.friction = sphere->friction;
+        out.restitution = sphere->restitution;
+        built = true;
+    } else if (const auto* cap = reg.try_get<CapsuleColliderComponent>(e)) {
+        out.shape = CRXSH::Collision::CapsuleShape{cap->radius * maxXZ,
+                                                   cap->halfHeight * std::fabs(scale.y)};
+        out.friction = cap->friction;
+        out.restitution = cap->restitution;
+        built = true;
+    }
+    if (built) ApplyFilter(reg, e, out);
+    return built;
+}
+
+bool HasAnyCollider(const entt::registry& reg, entt::entity e) {
+    return reg.all_of<BoxColliderComponent>(e) || reg.all_of<SphereColliderComponent>(e) ||
+           reg.all_of<CapsuleColliderComponent>(e);
+}
+
+}  // namespace
+
+// Per-session listener: translates kernel collision events (body handles) into
+// engine events (entities) and queues them for DrainContactEvents.
+class CrxshEventCollector : public CRXSH::Collision::ICollisionEventListener {
+public:
+    void onCollisionEvent(const CRXSH::Collision::CollisionEvent& ev) override {
+        PhysicsContactEvent out;
+        out.type = ToEngineEvent(ev.type);
+        out.a = EntityFor(ev.bodyA);
+        out.b = EntityFor(ev.bodyB);
+        if (ev.manifold.pointCount > 0) {
+            out.point = CRXSH::EngineBridge::ToEngine(ev.manifold.points[0].position);
+            out.normal = CRXSH::EngineBridge::ToEngine(ev.manifold.points[0].normal);
+        }
+        queue.push_back(out);
+    }
+
+    Entity EntityFor(CRXSH::BodyHandle h) const {
+        auto it = reverse.find(h);
+        return it == reverse.end() ? kNullEntity : it->second;
+    }
+
+    std::unordered_map<CRXSH::BodyHandle, Entity> reverse;
+    std::vector<PhysicsContactEvent> queue;
+};
+
+struct PhysicsSceneSystem::Session {
+    std::unique_ptr<CRXSH::PhysicsWorld> world;
+    std::unique_ptr<CrxshEventCollector> events;
+    struct BodyRef {
+        CRXSH::BodyHandle handle{};
+        BodyMotionType motion = BodyMotionType::Static;
+    };
+    std::unordered_map<std::uint32_t, BodyRef> bodies;  // entity value -> body
+    std::unordered_map<std::uint32_t, std::unique_ptr<CRXSH::Gameplay::KinematicCharacterController>>
+        characters;  // entity value -> controller
+    std::unordered_map<std::uint32_t, std::unique_ptr<CRXSH::Vehicles::RaycastVehicle>>
+        vehicles;  // entity value -> vehicle (chassis is the entity's rigid body)
+    std::unordered_map<std::uint32_t, CRXSH::ClothHandle> cloths;  // entity value -> cloth
+    std::unordered_map<std::uint32_t, CRXSH::SoftBodyHandle> softBodies;  // entity value -> soft body
+};
+
+namespace {
+// Scene -> the physics system simulating it (main-thread only).
+std::unordered_map<Scene*, PhysicsSceneSystem*>& ActiveMap() {
+    static std::unordered_map<Scene*, PhysicsSceneSystem*> map;
+    return map;
+}
+}  // namespace
+
+PhysicsSceneSystem* ActivePhysicsSystem(Scene& scene) {
+    auto& map = ActiveMap();
+    auto it = map.find(&scene);
+    return it == map.end() ? nullptr : it->second;
+}
+
+PhysicsSceneSystem::PhysicsSceneSystem(Math::Vec3 gravity) : m_gravity(gravity) {}
+
+PhysicsSceneSystem::~PhysicsSceneSystem() {
+    auto& map = ActiveMap();
+    for (auto it = map.begin(); it != map.end();) {
+        it = (it->second == this) ? map.erase(it) : std::next(it);
+    }
+}
+
+PhysicsSceneSystem::Session* PhysicsSceneSystem::FindSession(Scene& scene) {
+    auto it = m_sessions.find(&scene);
+    return it == m_sessions.end() ? nullptr : it->second.get();
+}
+const PhysicsSceneSystem::Session* PhysicsSceneSystem::FindSession(Scene& scene) const {
+    auto it = m_sessions.find(&scene);
+    return it == m_sessions.end() ? nullptr : it->second.get();
+}
+
+void PhysicsSceneSystem::OnPlayBegin(Scene& scene) {
+    auto session = std::make_unique<Session>();
+
+    CRXSH::PhysicsWorldDesc desc;
+    desc.gravity = CRXSH::EngineBridge::ToKernel(m_gravity);
+    session->world = std::make_unique<CRXSH::PhysicsWorld>(desc);
+    session->events = std::make_unique<CrxshEventCollector>();
+
+    entt::registry& reg = scene.Registry();
+    auto view = reg.view<TransformComponent>();
+    for (entt::entity e : view) {
+        const bool hasBody = reg.all_of<RigidBodyComponent>(e);
+        const bool hasCollider = HasAnyCollider(reg, e);
+        if (!hasBody && !hasCollider) continue;
+
+        const TransformComponent& tc = view.get<TransformComponent>(e);
+
+        CRXSH::RigidBodyDesc bodyDesc;
+        bodyDesc.transform = CRXSH::EngineBridge::ToKernelTransform(tc.position, tc.rotationEuler);
+
+        BodyMotionType motion = BodyMotionType::Static;
+        if (const auto* rb = reg.try_get<RigidBodyComponent>(e)) {
+            motion = rb->motionType;
+            bodyDesc.mass = (rb->motionType == BodyMotionType::Dynamic && rb->mass <= 0.0f)
+                                ? 1.0f
+                                : rb->mass;
+            bodyDesc.linearDamping = rb->linearDamping;
+            bodyDesc.angularDamping = rb->angularDamping;
+            bodyDesc.gravityEnabled = rb->gravityEnabled;
+        }
+        bodyDesc.motionType = ToKernelMotion(motion);
+
+        auto created = session->world->createBody(bodyDesc);
+        if (!created.isSuccess()) continue;
+        const CRXSH::BodyHandle handle = created.value();
+
+        CRXSH::Collision::ColliderDesc collider;
+        if (BuildCollider(reg, e, tc.scale, collider)) {
+            session->world->setBodyCollider(handle, collider);
+        }
+
+        session->bodies.emplace(static_cast<std::uint32_t>(e), Session::BodyRef{handle, motion});
+        session->events->reverse.emplace(handle, e);
+    }
+
+    // Second pass: joints (all bodies exist now). Connected bodies are resolved
+    // by entity name; empty name anchors to the world via a static anchor body.
+    {
+        std::unordered_map<std::string, entt::entity> byName;
+        for (auto [ne, nc] : reg.view<NameComponent>().each()) byName.emplace(nc.name, ne);
+
+        auto refOf = [&](entt::entity ent) -> const Session::BodyRef* {
+            auto it = session->bodies.find(static_cast<std::uint32_t>(ent));
+            return it == session->bodies.end() ? nullptr : &it->second;
+        };
+
+        auto jview = reg.view<JointComponent>();
+        for (entt::entity e : jview) {
+            const Session::BodyRef* a = refOf(e);
+            if (!a) continue;  // the jointed entity must itself be a body
+            const JointComponent& jc = jview.get<JointComponent>(e);
+
+            CRXSH::BodyHandle bodyB{};
+            if (jc.connectedEntity.empty()) {
+                CRXSH::RigidBodyDesc anchor;
+                anchor.motionType = CRXSH::MotionType::Static;
+                anchor.transform = CRXSH::Math::Transform{
+                    CRXSH::EngineBridge::ToKernel(jc.connectedAnchor), CRXSH::Math::Quat::identity()};
+                auto res = session->world->createBody(anchor);
+                if (!res.isSuccess()) continue;
+                bodyB = res.value();
+            } else {
+                auto nit = byName.find(jc.connectedEntity);
+                if (nit == byName.end()) continue;
+                const Session::BodyRef* b = refOf(nit->second);
+                if (!b) continue;
+                bodyB = b->handle;
+            }
+
+            const CRXSH::Math::Vec3 anchorA = CRXSH::EngineBridge::ToKernel(jc.localAnchor);
+            const CRXSH::Math::Vec3 anchorB = jc.connectedEntity.empty()
+                                                  ? CRXSH::Math::Vec3::zero()
+                                                  : CRXSH::EngineBridge::ToKernel(jc.connectedAnchor);
+            const CRXSH::Math::Vec3 axis = CRXSH::EngineBridge::ToKernel(jc.axis);
+
+            switch (jc.kind) {
+                case JointKind::Distance: {
+                    CRXSH::Dynamics::DistanceJointDesc d;
+                    d.bodyA = a->handle;        d.bodyB = bodyB;
+                    d.localAnchorA = anchorA;   d.localAnchorB = anchorB;
+                    d.targetDistance = jc.distance;
+                    d.stiffness = jc.stiffness; d.damping = jc.damping;
+                    session->world->createDistanceJoint(d);
+                    break;
+                }
+                case JointKind::BallSocket: {
+                    CRXSH::Dynamics::BallSocketJointDesc d;
+                    d.bodyA = a->handle;        d.bodyB = bodyB;
+                    d.localAnchorA = anchorA;   d.localAnchorB = anchorB;
+                    session->world->createBallSocketJoint(d);
+                    break;
+                }
+                case JointKind::Hinge: {
+                    CRXSH::Dynamics::HingeJointDesc d;
+                    d.bodyA = a->handle;        d.bodyB = bodyB;
+                    d.localAnchorA = anchorA;   d.localAnchorB = anchorB;
+                    d.localAxisA = axis;        d.localAxisB = axis;
+                    d.enableLimit = jc.enableLimit;
+                    d.minAngle = Math::Radians(jc.lowerLimit);
+                    d.maxAngle = Math::Radians(jc.upperLimit);
+                    d.enableMotor = jc.enableMotor;
+                    d.motorTargetVelocity = Math::Radians(jc.motorTargetVelocity);
+                    d.maxMotorTorque = jc.maxMotorForce;
+                    session->world->createHingeJoint(d);
+                    break;
+                }
+                case JointKind::Slider: {
+                    CRXSH::Dynamics::SliderJointDesc d;
+                    d.bodyA = a->handle;        d.bodyB = bodyB;
+                    d.localAnchorA = anchorA;   d.localAnchorB = anchorB;
+                    d.localAxisA = axis;
+                    d.enableLimit = jc.enableLimit;
+                    d.minDistance = jc.lowerLimit;
+                    d.maxDistance = jc.upperLimit;
+                    d.enableMotor = jc.enableMotor;
+                    d.motorTargetVelocity = jc.motorTargetVelocity;
+                    d.maxMotorForce = jc.maxMotorForce;
+                    session->world->createSliderJoint(d);
+                    break;
+                }
+            }
+        }
+    }
+
+    // Character controllers (kinematic capsules, separate from rigid bodies).
+    for (auto [e, cc, tc] : reg.view<PhysicsCharacterControllerComponent, TransformComponent>().each()) {
+        CRXSH::Gameplay::CharacterControllerDesc d;
+        d.position = CRXSH::EngineBridge::ToKernel(tc.position);
+        d.height = cc.height;
+        d.radius = cc.radius;
+        d.stepOffset = cc.stepOffset;
+        d.slopeLimitDegrees = cc.slopeLimitDeg;
+        d.walkSpeed = cc.walkSpeed;
+        d.jumpSpeed = cc.jumpSpeed;
+        d.airControl = cc.airControl;
+        d.skinWidth = cc.skinWidth;
+        session->characters.emplace(
+            static_cast<std::uint32_t>(e),
+            std::make_unique<CRXSH::Gameplay::KinematicCharacterController>(d));
+    }
+
+    // Vehicles (chassis = the entity's own dynamic rigid body; built last so the
+    // chassis body already exists).
+    for (auto [e, vc] : reg.view<VehicleComponent>().each()) {
+        const Session::BodyRef* chassis = [&]() -> const Session::BodyRef* {
+            auto it = session->bodies.find(static_cast<std::uint32_t>(e));
+            return it == session->bodies.end() ? nullptr : &it->second;
+        }();
+        if (!chassis) continue;  // a vehicle needs a chassis rigid body
+
+        CRXSH::Vehicles::VehicleDesc vd;
+        vd.chassisBody = chassis->handle;
+        vd.maxDriveTorque = vc.maxDriveTorque;
+        vd.maxBrakeTorque = vc.maxBrakeTorque;
+        vd.maxSteerAngle = Math::Radians(vc.maxSteerAngleDeg);
+
+        const f32 hx = vc.trackWidth * 0.5f;
+        const f32 hz = vc.wheelBase * 0.5f;
+        auto addWheel = [&](f32 x, f32 z, bool steering) {
+            CRXSH::Vehicles::WheelConfig w;
+            w.localMountPosition = CRXSH::Math::Vec3{x, -vc.wheelMountHeight, z};
+            w.suspensionRestLength = vc.suspensionRestLength;
+            w.suspensionStiffness = vc.suspensionStiffness;
+            w.suspensionDamping = vc.suspensionDamping;
+            w.wheelRadius = vc.wheelRadius;
+            w.frictionSlip = vc.frictionSlip;
+            w.sideFrictionStiffness = vc.sideFrictionStiffness;
+            w.isSteering = steering;
+            w.isDriven = true;  // all-wheel drive
+            vd.wheels.push_back(w);
+        };
+        addWheel(-hx, hz, true);    // front-left (steers)
+        addWheel(hx, hz, true);     // front-right (steers)
+        addWheel(-hx, -hz, false);  // rear-left
+        addWheel(hx, -hz, false);   // rear-right
+
+        session->vehicles.emplace(static_cast<std::uint32_t>(e),
+                                  std::make_unique<CRXSH::Vehicles::RaycastVehicle>(vd));
+    }
+
+    // Cloth sheets (XPBD; stepped inside world->step, surface read back on demand).
+    for (auto [e, cloth, tc] : reg.view<ClothComponent, TransformComponent>().each()) {
+        CRXSH::Particles::ClothDesc d;
+        d.resolutionX = cloth.resolutionX;
+        d.resolutionZ = cloth.resolutionZ;
+        d.width = cloth.width;
+        d.height = cloth.height;
+        d.origin = CRXSH::EngineBridge::ToKernel(tc.position);
+        d.orientation = cloth.orientation == 1 ? CRXSH::Particles::ClothOrientation::VerticalXY
+                                               : CRXSH::Particles::ClothOrientation::HorizontalXZ;
+        d.totalMass = cloth.totalMass;
+        d.bendingCompliance = cloth.bendingCompliance;
+        d.damping = cloth.damping;
+        d.airDrag = cloth.airDrag;
+        d.solverIterations = cloth.solverIterations;
+        d.pinTopEdge = cloth.pinTopEdge;
+        d.pinCornersOnly = cloth.pinCornersOnly;
+        d.groundCollision = cloth.groundCollision;
+        d.groundY = cloth.groundY;
+        d.collideWithRigidBodies = cloth.collideWithRigidBodies;
+        d.preset = CRXSH::Particles::ClothMaterialPreset::Custom;  // honour explicit fields
+        auto res = session->world->createCloth(d);
+        if (res.isSuccess()) session->cloths.emplace(static_cast<std::uint32_t>(e), res.value());
+    }
+
+    // Soft bodies (XPBD tetrahedral volumes; stepped inside world->step).
+    for (auto [e, sb, tc] : reg.view<SoftBodyComponent, TransformComponent>().each()) {
+        CRXSH::SoftBody::SoftBodyDesc d;
+        d.center = CRXSH::EngineBridge::ToKernel(tc.position);
+        d.halfExtents = CRXSH::EngineBridge::ToKernel(sb.halfExtents);
+        d.resolutionX = sb.resolutionX;
+        d.resolutionY = sb.resolutionY;
+        d.resolutionZ = sb.resolutionZ;
+        d.totalMass = sb.totalMass;
+        d.stiffness = sb.stiffness;
+        d.edgeCompliance = sb.edgeCompliance;
+        d.volumePreservation = sb.volumePreservation;
+        d.volumeCompliance = sb.volumeCompliance;
+        d.damping = sb.damping;
+        d.solverIterations = sb.solverIterations;
+        d.groundCollision = sb.groundCollision;
+        d.groundY = sb.groundY;
+        d.collideWithRigidBodies = sb.collideWithRigidBodies;
+        d.preset = CRXSH::SoftBody::SoftBodyMaterialPreset::Custom;  // honour explicit fields
+        auto res = session->world->createSoftBody(d);
+        if (res.isSuccess()) session->softBodies.emplace(static_cast<std::uint32_t>(e), res.value());
+    }
+
+    session->world->setCollisionEventListener(session->events.get());
+    m_sessions[&scene] = std::move(session);
+    ActiveMap()[&scene] = this;
+}
+
+void PhysicsSceneSystem::FixedUpdate(Scene& scene, f64 dt) {
+    Session* session = FindSession(scene);
+    if (!session || !session->world) return;
+
+    entt::registry& reg = scene.Registry();
+
+    for (auto& [raw, ref] : session->bodies) {
+        if (ref.motion != BodyMotionType::Kinematic) continue;
+        const entt::entity e{raw};
+        if (!reg.valid(e)) continue;
+        if (const auto* tc = reg.try_get<TransformComponent>(e)) {
+            session->world->setBodyTransform(
+                ref.handle, CRXSH::EngineBridge::ToKernelTransform(tc->position, tc->rotationEuler));
+        }
+    }
+
+    // Vehicles apply suspension/drive/steer forces to their chassis before the step.
+    for (auto& [raw, vehicle] : session->vehicles) {
+        const entt::entity e{raw};
+        if (!reg.valid(e)) continue;
+        if (const auto* vc = reg.try_get<VehicleComponent>(e)) {
+            vehicle->setThrottle(static_cast<CRXSH::Real>(vc->throttle));
+            vehicle->setSteer(static_cast<CRXSH::Real>(vc->steer));
+            vehicle->setBrake(static_cast<CRXSH::Real>(vc->brake));
+        }
+        vehicle->update(static_cast<CRXSH::Real>(dt), *session->world);
+    }
+
+    session->world->step(static_cast<CRXSH::Real>(dt));
+
+    for (auto& [raw, ref] : session->bodies) {
+        if (ref.motion != BodyMotionType::Dynamic) continue;
+        const entt::entity e{raw};
+        if (!reg.valid(e)) continue;
+        auto* tc = reg.try_get<TransformComponent>(e);
+        if (!tc) continue;
+        auto xf = session->world->getBodyTransform(ref.handle);
+        if (!xf.isSuccess()) continue;
+        tc->position = CRXSH::EngineBridge::ToEngine(xf.value().position);
+        tc->rotationEuler =
+            CRXSH::EngineBridge::QuatToEulerDegYXZ(CRXSH::EngineBridge::ToEngineQuat(xf.value().rotation));
+    }
+
+    // Character controllers: consume this frame's input, move against the world,
+    // write the resulting position back to the Transform.
+    for (auto& [raw, controller] : session->characters) {
+        const entt::entity e{raw};
+        if (!reg.valid(e)) continue;
+        auto* cc = reg.try_get<PhysicsCharacterControllerComponent>(e);
+        auto* tc = reg.try_get<TransformComponent>(e);
+        if (!cc || !tc) continue;
+        controller->update(static_cast<CRXSH::Real>(dt), CRXSH::EngineBridge::ToKernel(cc->moveInput),
+                           cc->jumpRequested, *session->world);
+        cc->jumpRequested = false;  // edge-triggered
+        tc->position = CRXSH::EngineBridge::ToEngine(controller->getPosition());
+    }
+}
+
+void PhysicsSceneSystem::OnPlayEnd(Scene& scene) {
+    m_sessions.erase(&scene);
+    auto& map = ActiveMap();
+    if (auto it = map.find(&scene); it != map.end() && it->second == this) map.erase(it);
+}
+
+usize PhysicsSceneSystem::ActiveBodyCount(Scene& scene) const {
+    const Session* session = FindSession(scene);
+    return session ? session->bodies.size() : 0;
+}
+
+usize PhysicsSceneSystem::ActiveCharacterCount(Scene& scene) const {
+    const Session* session = FindSession(scene);
+    return session ? session->characters.size() : 0;
+}
+
+bool PhysicsSceneSystem::IsCharacterGrounded(Scene& scene, Entity entity) const {
+    const Session* session = FindSession(scene);
+    if (!session) return false;
+    auto it = session->characters.find(static_cast<std::uint32_t>(entity));
+    return it != session->characters.end() && it->second && it->second->isGrounded();
+}
+
+usize PhysicsSceneSystem::ActiveVehicleCount(Scene& scene) const {
+    const Session* session = FindSession(scene);
+    return session ? session->vehicles.size() : 0;
+}
+
+bool PhysicsSceneSystem::GetVehicleForwardSpeed(Scene& scene, Entity entity, f32& out) const {
+    const Session* session = FindSession(scene);
+    if (!session || !session->world) return false;
+    auto it = session->vehicles.find(static_cast<std::uint32_t>(entity));
+    if (it == session->vehicles.end() || !it->second) return false;
+    out = static_cast<f32>(it->second->getForwardSpeed(*session->world));
+    return true;
+}
+
+usize PhysicsSceneSystem::ActiveClothCount(Scene& scene) const {
+    const Session* session = FindSession(scene);
+    return session ? session->cloths.size() : 0;
+}
+
+bool PhysicsSceneSystem::GetClothRenderMesh(Scene& scene, Entity entity, MeshData& out) const {
+    const Session* session = FindSession(scene);
+    if (!session || !session->world) return false;
+    auto it = session->cloths.find(static_cast<std::uint32_t>(entity));
+    if (it == session->cloths.end()) return false;
+
+    std::vector<CRXSH::Math::Vec3> positions, normals;
+    std::vector<std::uint32_t> indices;
+    if (session->world->getClothRenderMesh(it->second, positions, normals, indices) !=
+        CRXSH::ResultStatus::Success) {
+        return false;
+    }
+
+    out.vertices.clear();
+    out.vertices.reserve(positions.size());
+    for (usize i = 0; i < positions.size(); ++i) {
+        MeshVertex v;
+        v.position = CRXSH::EngineBridge::ToEngine(positions[i]);
+        v.normal = i < normals.size() ? CRXSH::EngineBridge::ToEngine(normals[i])
+                                      : Math::Vec3{0.0f, 1.0f, 0.0f};
+        out.vertices.push_back(v);
+    }
+    out.indices = indices;
+    out.sections.clear();
+    out.sections.push_back({0, static_cast<u32>(indices.size()), {}});
+    return true;
+}
+
+usize PhysicsSceneSystem::ActiveSoftBodyCount(Scene& scene) const {
+    const Session* session = FindSession(scene);
+    return session ? session->softBodies.size() : 0;
+}
+
+bool PhysicsSceneSystem::GetSoftBodyRenderMesh(Scene& scene, Entity entity, MeshData& out) const {
+    const Session* session = FindSession(scene);
+    if (!session || !session->world) return false;
+    auto it = session->softBodies.find(static_cast<std::uint32_t>(entity));
+    if (it == session->softBodies.end()) return false;
+
+    std::vector<CRXSH::Math::Vec3> positions, normals;
+    std::vector<std::uint32_t> indices;
+    if (session->world->getSoftBodyRenderMesh(it->second, positions, normals, indices) !=
+        CRXSH::ResultStatus::Success) {
+        return false;
+    }
+
+    out.vertices.clear();
+    out.vertices.reserve(positions.size());
+    for (usize i = 0; i < positions.size(); ++i) {
+        MeshVertex v;
+        v.position = CRXSH::EngineBridge::ToEngine(positions[i]);
+        v.normal = i < normals.size() ? CRXSH::EngineBridge::ToEngine(normals[i])
+                                      : Math::Vec3{0.0f, 1.0f, 0.0f};
+        out.vertices.push_back(v);
+    }
+    out.indices = indices;
+    out.sections.clear();
+    out.sections.push_back({0, static_cast<u32>(indices.size()), {}});
+    return true;
+}
+
+std::vector<PhysicsContactEvent> PhysicsSceneSystem::DrainContactEvents(Scene& scene) {
+    Session* session = FindSession(scene);
+    if (!session || !session->events) return {};
+    std::vector<PhysicsContactEvent> out = std::move(session->events->queue);
+    session->events->queue.clear();
+    return out;
+}
+
+bool PhysicsSceneSystem::Raycast(Scene& scene, const Math::Vec3& origin, const Math::Vec3& direction,
+                                 f32 maxDistance, PhysicsRayHit& out, u32 layerMask) const {
+    out = PhysicsRayHit{};
+    const Session* session = FindSession(scene);
+    if (!session || !session->world) return false;
+
+    CRXSH::Queries::Ray ray;
+    ray.origin = CRXSH::EngineBridge::ToKernel(origin);
+    ray.direction = CRXSH::EngineBridge::ToKernel(direction).normalized();
+    ray.maxDistance = maxDistance;
+
+    CRXSH::Queries::RaycastHit hit;
+    if (!session->world->raycast(ray, hit, layerMask) || !hit.hasHit) return false;
+
+    out.hit = true;
+    out.point = CRXSH::EngineBridge::ToEngine(hit.position);
+    out.normal = CRXSH::EngineBridge::ToEngine(hit.normal);
+    out.distance = hit.distance;
+    out.entity = session->events ? session->events->EntityFor(hit.bodyHandle) : kNullEntity;
+    return true;
+}
+
+bool PhysicsSceneSystem::ApplyImpulse(Scene& scene, Entity entity, const Math::Vec3& impulse) {
+    Session* session = FindSession(scene);
+    if (!session || !session->world) return false;
+    auto it = session->bodies.find(static_cast<std::uint32_t>(entity));
+    if (it == session->bodies.end()) return false;
+    return session->world->applyCentralImpulse(it->second.handle, CRXSH::EngineBridge::ToKernel(impulse)) ==
+           CRXSH::ResultStatus::Success;
+}
+
+bool PhysicsSceneSystem::ApplyForce(Scene& scene, Entity entity, const Math::Vec3& force) {
+    Session* session = FindSession(scene);
+    if (!session || !session->world) return false;
+    auto it = session->bodies.find(static_cast<std::uint32_t>(entity));
+    if (it == session->bodies.end()) return false;
+    return session->world->applyCentralForce(it->second.handle, CRXSH::EngineBridge::ToKernel(force)) ==
+           CRXSH::ResultStatus::Success;
+}
+
+bool PhysicsSceneSystem::SetLinearVelocity(Scene& scene, Entity entity, const Math::Vec3& velocity) {
+    Session* session = FindSession(scene);
+    if (!session || !session->world) return false;
+    auto it = session->bodies.find(static_cast<std::uint32_t>(entity));
+    if (it == session->bodies.end()) return false;
+    return session->world->setBodyLinearVelocity(it->second.handle,
+                                                 CRXSH::EngineBridge::ToKernel(velocity)) ==
+           CRXSH::ResultStatus::Success;
+}
+
+bool PhysicsSceneSystem::GetLinearVelocity(Scene& scene, Entity entity, Math::Vec3& out) const {
+    const Session* session = FindSession(scene);
+    if (!session || !session->world) return false;
+    auto it = session->bodies.find(static_cast<std::uint32_t>(entity));
+    if (it == session->bodies.end()) return false;
+    auto v = session->world->getBodyLinearVelocity(it->second.handle);
+    if (!v.isSuccess()) return false;
+    out = CRXSH::EngineBridge::ToEngine(v.value());
+    return true;
+}
+
+}  // namespace Luma

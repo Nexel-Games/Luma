@@ -1,0 +1,2232 @@
+Task 011 — Gameplay Input System
+For Luma Engine, we should build an asset-driven Gameplay Input System, inspired by Unity's newer Input System, rather than relying on scripts directly checking whether individual keyboard keys are pressed.
+
+Your proposed architecture is correct: a single native Luma input asset should contain multiple Action Maps, each containing its own gameplay actions, device bindings, interactions, and processing settings.
+
+This means developers can create separate input configurations for players, vehicles, aircraft, UI navigation, spectators, and other controllable actors, all within one asset.
+
+The system will expose these actions through the Unified Engine API for future C++, Lua, and XGraph Blueprint scripting.
+1. Input system architecture
+GameplayInput.linput
+Native Input Action Asset — proposed extension
+
+Player
+
+
+Move
+
+Look
+
+Jump
+
+Sprint
+
+Interact
+
+
+
+Vehicle
+
+
+Steering
+
+Accelerate
+
+Brake
+
+Handbrake
+
+Exit
+
+
+
+UI
+
+
+Navigate
+
+Submit
+
+Cancel
+
+Point
+
+Click
+
+
+
+
+
+Input Runtime
+Bindings · Interactions · Processors · Active Action Maps
+
+Unified Engine API
+Action values · Events · Map activation · Device management
+
+C++
+
+
+Lua
+
+
+XGraph
+
+
+
+
+2. Input Action Asset structure
+I propose using .linput as the native asset extension, subject to Luma Engine's existing asset naming conventions.
+
+One file can contain an unlimited number of Action Maps, subject to practical resource constraints.
+Element	Responsibility
+Input Action Asset	Stores the complete input configuration
+Action Map	Groups actions for a particular gameplay context
+Input Action	Represents an operation such as Move, Jump or Fire
+Binding	Connects an action to a physical input control
+Composite Binding	Combines multiple controls into a single value
+Interaction	Determines how an input is activated
+Processor	Modifies or normalizes an input value
+Control Scheme	Groups compatible devices and their bindings
+Player Input Instance	Maintains independent runtime input state for a player
+Binding Overrides	Stores customized controls without modifying the original asset
+
+For example, a developer can configure keyboard and gamepad bindings for the same Jump action. The gameplay script listens to Player.Jump without needing to know which device triggered it.
+
+Unity's Input System uses a similar separation between actions, action maps, physical bindings, interactions, processors, and control schemes. Its Actions Editor also provides dedicated panels for configuring these relationships. We should adopt these architectural concepts while implementing our own native Luma system. 
+1.5.1+2
+
+3. Input Mapping Editor concept
+When a developer right-clicks inside the Content Browser, they should be able to select Create → Input → Input Action Asset.
+
+Double-clicking the resulting asset opens the Input Mapping Editor.
+GameplayInput — Input Mapping Editor
+
+
+
+File
+
+Edit
+
+View
+
+All Devices
+
+
+Action Maps
+
+
+PlayerVehicleUISpectator
+Actions & Bindings
+
+
+MoveWASD — 2D Composite
+
+Gamepad / Left Stick
+
+LookJumpSprintInteractAttack
+Properties
+
+Action Name
+Move
+
+Action Type
+Value
+
+Value Type
+Vector2
+
+
+Interactions
+
+Continuous
+Processors
+
+Configurable dead zone / scale
+
+
+● Input asset preview
+
+4 Maps · 17 Actions
+
+
+Interactive interface concept. Select an Action Map, action, or device scheme to explore the proposed editor organization. This is a design reference, not the implemented Luma Editor.The editor should consist of three primary sections: Action Maps, Actions and Bindings, and Properties. This provides a clean workflow without unnecessarily complicating input authoring.
+4. Switching input maps during gameplay
+One of the most important capabilities is switching input contexts without changing physical key mappings.
+
+PlayerVehicleUI
+
+Controlling Character
+Player Action Map enabled
+W
+
+Move Forward
+
+A
+
+Move Left
+
+S
+
+Move Backward
+
+D
+
+Move Right
+
+Space
+
+Jump
+
+The same physical controls perform different operations according to the active Action Map.
+When a character enters a vehicle, the game can disable the Player map and enable the Vehicle map. When they exit, the Player map becomes active again.
+
+The system should also allow multiple maps to remain active simultaneously. For example, a Global map containing Pause and Screenshot actions can remain enabled while either Player or Vehicle controls are active.
+
+5. Complete implementation prompt for the AI agent
+LUMA ENGINE — DEVELOPMENT TASK 011
+Implement the Gameplay Input System
+Assignment type: New framework implementation
+Priority: Critical
+Reference architecture: Unity Input System concepts
+Target: Luma Engine 1.0 Beta
+Programming language: C++
+
+1. PRIMARY OBJECTIVE
+Design and implement Luma Engine's complete asset-driven Gameplay Input System.
+
+The system must allow developers to define gameplay actions independently from physical input devices.
+
+Developers must be able to:
+- Create native Input Action Assets inside the Content Browser.
+- Open those assets in a dedicated Input Mapping Editor.
+- Create multiple Action Maps inside a single asset.
+- Create individual gameplay actions within each map.
+- Assign multiple input bindings to each action.
+- Configure keyboard, mouse, gamepad and other supported devices.
+- Configure interactions and input processors.
+- Enable and disable individual Action Maps.
+- Switch between gameplay input contexts.
+- Assign input configurations to game objects and future gameplay actors.
+- Maintain independent input state for multiple local players.
+- Rebind controls at runtime.
+- Expose input actions through the Unified Engine API.
+The framework should adopt useful architectural concepts from Unity's Input System while remaining an independent native Luma Engine implementation.
+
+Do not simply implement a hardcoded keyboard input manager.
+
+Do not conduct another general engine audit.
+
+Begin actual implementation immediately.
+
+2. DEVELOPMENT SCOPE
+Authorized scope:
+- Gameplay Input Framework.
+- Input device management.
+- Input event processing.
+- Input Action Assets.
+- Action Maps.
+- Input Actions.
+- Input Bindings.
+- Composite Bindings.
+- Interactions.
+- Processors.
+- Control Schemes.
+- Runtime input profiles.
+- Input Mapping Editor.
+- Input components.
+- Input rebinding.
+- Input debugging.
+- Project Input Settings.
+- Unified Engine API integration.
+- Input-specific automated tests.
+Protected systems:
+- Landscape and Terrain.
+- Landscape shaders and material expressions.
+- CRXSH simulation algorithms.
+- Material Editor.
+- Animation Blueprint Editor.
+- Rig Builder.
+- Luma Water System.
+- Lume VFX.
+- Gameplay Framework.
+- Runtime Audio System.
+- Navigation and Pathfinding.
+- Networking and Multiplayer.
+- C++ gameplay scripting implementation.
+- Lua interpreter integration.
+- XGraph editor and runtime.
+Only make minimal integration changes to previously completed systems where necessary.
+
+Scripting implementation is intentionally deferred.
+
+Expose input through the Unified Engine API now so future scripting frameworks can consume it without creating duplicate input implementations.
+
+3. EXISTING INPUT FOUNDATION
+Inspect the current engine input implementation.
+
+Locate:
+- Platform input handlers.
+- Window input events.
+- Keyboard state handling.
+- Mouse state handling.
+- Gamepad support.
+- Existing input abstractions.
+- Editor input routing.
+- Play Mode input routing.
+- Event infrastructure.
+- Jobs and Tasks.
+- Existing input-related tests.
+- Unified Engine API registration.
+Preserve working low-level platform input functionality.
+
+Build the Gameplay Input System above that foundation.
+
+Do not replace the entire windowing or platform abstraction unnecessarily.
+
+Editor input and gameplay input must remain separate execution contexts.
+
+4. MODULAR SOURCE ARCHITECTURE
+Use separate source modules rather than one monolithic implementation.
+
+Suggested organization:
+Engine/
+└── Input/
+    ├── Core/
+    ├── Devices/
+    ├── Controls/
+    ├── Events/
+    ├── Actions/
+    ├── ActionMaps/
+    ├── Bindings/
+    ├── Composites/
+    ├── Interactions/
+    ├── Processors/
+    ├── ControlSchemes/
+    ├── Profiles/
+    ├── Players/
+    ├── Rebinding/
+    ├── Runtime/
+    ├── Components/
+    ├── Serialization/
+    ├── API/
+    └── Debug/
+
+Editor/
+└── InputEditor/
+    ├── Panels/
+    ├── Widgets/
+    ├── Models/
+    ├── Commands/
+    └── Debugger/
+Adapt this structure to the actual repository.
+
+Keep runtime input code independent of editor UI dependencies.
+
+Do not create empty modules merely to match the proposed organization.
+
+5. LOW-LEVEL INPUT DEVICES
+Implement a unified input device abstraction.
+
+Required device categories:
+- Keyboard.
+- Mouse.
+- Gamepad.
+Additional categories where appropriate:
+- Touchscreen.
+- Joystick.
+- Flight stick.
+- Steering wheel.
+- Pedals.
+- Generic HID devices.
+- Virtual input devices.
+Each device must expose:
+- Stable runtime device identifier.
+- Device type.
+- Device display name.
+- Device capabilities.
+- Connection state.
+- Available controls.
+- Current control state.
+- Previous control state.
+- Input event timestamps.
+- Supported output capabilities where applicable.
+Do not assume every gamepad has the same physical layout.
+
+Separate physical device identity from logical gameplay actions.
+
+6. DEVICE DISCOVERY AND LIFECYCLE
+Implement:
+- Device enumeration.
+- Device connection detection.
+- Device disconnection detection.
+- Hot-plug support.
+- Device registration.
+- Device removal.
+- Device reconnect handling.
+- Device capability queries.
+- Device assignment.
+- Device reassignment.
+- Device availability events.
+When a device disconnects:
+- Cancel or reset affected active inputs.
+- Prevent stuck gameplay actions.
+- Notify affected player input instances.
+- Preserve compatible saved binding configurations.
+Do not leave invalid device references.
+
+7. INPUT CONTROL TYPES
+Implement a consistent control value system.
+
+Required types:
+- Button.
+- Digital key.
+- Scalar axis.
+- Analog trigger.
+- Vector2.
+- Vector3 where supported.
+- Pointer position.
+- Pointer delta.
+- Scroll delta.
+- Directional pad.
+- Analog stick.
+Define explicit value ranges.
+
+Examples:
+- Button: pressed or released.
+- Trigger: 0 to 1.
+- Signed axis: -1 to 1.
+- Stick: normalized two-dimensional vector.
+- Pointer position: defined screen-space coordinates.
+- Pointer delta: relative movement during an input update.
+Do not treat all controls as Boolean values.
+
+Preserve analog input precision.
+
+8. CONTROL PATH SYSTEM
+Implement human-readable, serializable control identifiers.
+
+Proposed examples:
+<Keyboard>/w
+<Keyboard>/space
+<Keyboard>/leftShift
+<Mouse>/leftButton
+<Mouse>/delta
+<Mouse>/scroll
+<Gamepad>/leftStick
+<Gamepad>/rightStick
+<Gamepad>/buttonSouth
+<Gamepad>/leftTrigger
+<Gamepad>/rightTrigger
+The exact syntax may follow native Luma conventions.
+
+Requirements:
+- Control path parsing.
+- Control path validation.
+- Device layout matching.
+- Control lookup.
+- Control type validation.
+- Generic device matching.
+- Specific device matching where necessary.
+- Wildcard support where appropriate.
+- Stable serialization.
+Avoid storing operating-system key codes as the only persistent binding representation.
+
+A generic Jump action should remain portable across supported device implementations.
+
+9. NATIVE INPUT ACTION ASSET
+Create a native Luma Engine Input Action Asset type.
+
+Proposed extension:
+
+.linput
+
+The asset must integrate with:
+- Content Browser.
+- Asset Registry.
+- Resource Management.
+- Asset serialization.
+- Asset metadata.
+- Asset GUIDs.
+- Existing asset creation workflows.
+- Asset editor registration.
+- Undo and Redo Framework.
+The asset must contain:
+- Stable asset identifier.
+- Format version.
+- Display name.
+- Action Maps.
+- Input Actions.
+- Input Bindings.
+- Composite Bindings.
+- Interactions.
+- Processors.
+- Control Schemes.
+- Default runtime configuration.
+- Relevant authoring metadata.
+One asset must support multiple independent Action Maps.
+
+Do not create a separate native file for every individual gameplay action.
+
+10. INPUT ACTION ASSET SERIALIZATION
+Define a versioned native serialization format.
+
+Illustrative logical structure:
+{
+  "formatVersion": 1,
+  "assetType": "InputActionAsset",
+  "name": "GameplayInput",
+  "defaultActionMap": "player-map-guid",
+  "actionMaps": [
+    {
+      "id": "player-map-guid",
+      "name": "Player",
+      "actions": [
+        {
+          "id": "move-action-guid",
+          "name": "Move",
+          "actionType": "Value",
+          "valueType": "Vector2",
+          "bindings": [
+            {
+              "id": "wasd-binding-guid",
+              "type": "Composite",
+              "compositeType": "2DVector",
+              "parts": {
+                "Up": "<Keyboard>/w",
+                "Down": "<Keyboard>/s",
+                "Left": "<Keyboard>/a",
+                "Right": "<Keyboard>/d"
+              }
+            },
+            {
+              "id": "stick-binding-guid",
+              "type": "Direct",
+              "path": "<Gamepad>/leftStick"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
+This example is illustrative.
+
+Use the existing Luma serialization architecture.
+
+Every Action Map, Action and Binding must have a stable identifier.
+
+Renaming an action must not invalidate existing serialized references to that action.
+
+Handle:
+- Missing fields.
+- Invalid control paths.
+- Duplicate identifiers.
+- Invalid action types.
+- Unsupported processors.
+- Unsupported interactions.
+- Corrupted assets.
+- Version compatibility.
+Do not serialize temporary runtime input values into the authoring asset.
+
+11. ACTION MAP SYSTEM
+Implement Action Maps as independent groups of gameplay actions.
+
+Example maps:
+- Player.
+- Vehicle.
+- Aircraft.
+- Swimming.
+- UI.
+- Inventory.
+- Spectator.
+- Camera.
+- Global.
+Developers must be able to create their own arbitrary maps.
+
+Required operations:
+- Create Action Map.
+- Rename Action Map.
+- Duplicate Action Map.
+- Delete Action Map.
+- Find Action Map by name.
+- Find Action Map by identifier.
+- Enable Action Map.
+- Disable Action Map.
+- Query Action Map state.
+- Switch active Action Map.
+- Enable multiple Action Maps.
+- Disable all Action Maps.
+An asset must not be restricted to a fixed number of predefined Action Maps.
+
+Runtime map activation must belong to the individual input instance, not the shared source asset.
+
+12. INPUT ACTION SYSTEM
+An Input Action represents a logical gameplay operation.
+
+Examples:
+- Move.
+- Look.
+- Jump.
+- Sprint.
+- Crouch.
+- Attack.
+- Aim.
+- Reload.
+- Interact.
+- Accelerate.
+- Brake.
+- Steering.
+- Pause.
+Each action must contain:
+- Stable identifier.
+- Display name.
+- Action type.
+- Expected value type.
+- Enabled state configuration.
+- Bindings.
+- Interactions.
+- Processors.
+- Default value where applicable.
+- Runtime event configuration.
+Actions must be independent of specific hardware controls.
+
+Gameplay code should request Jump rather than checking the Space key directly.
+
+13. ACTION TYPES
+Implement at least three action types.
+Button
+For discrete gameplay operations.
+
+Examples:
+- Jump.
+- Fire.
+- Reload.
+- Interact.
+- Pause.
+Support pressed, held, released and interaction-specific activation behavior.
+Value
+For continuous gameplay values.
+
+Examples:
+- Movement.
+- Camera Look.
+- Steering.
+- Throttle.
+- Brake.
+Support scalar and vector values.
+Pass Through
+For input events that should be forwarded without ordinary active-control arbitration.
+
+Examples:
+- Pointer movement.
+- Device-specific monitoring.
+- Multiple simultaneous control updates.
+Document the execution semantics of each action type.
+
+Do not treat the three types as interchangeable labels.
+
+14. ACTION VALUE TYPES
+Support:
+- Boolean.
+- Float.
+- Vector2.
+- Vector3.
+- Other registered compatible types where appropriate.
+Validate binding compatibility against the expected action value type.
+
+Examples:
+- Jump expects Button.
+- Move expects Vector2.
+- Steering expects Float.
+- Look expects Vector2.
+- Throttle expects Float.
+Reject incompatible bindings or apply explicit supported conversions.
+
+Do not silently convert arbitrary values into unrelated types.
+
+15. ACTION PHASES
+Implement an explicit action state machine.
+
+Required phases:
+- Disabled.
+- Waiting.
+- Started.
+- Performed.
+- Canceled.
+Typical button lifecycle:
+
+Waiting → Started → Performed → Canceled → Waiting.
+
+Typical hold interaction:
+
+Waiting → Started → hold duration reached → Performed → Canceled.
+
+Different interactions may have different valid transition sequences.
+
+Track:
+- Current phase.
+- Previous phase.
+- Action value.
+- Previous value.
+- Activation timestamp.
+- Interaction duration.
+- Triggering device.
+- Triggering control.
+- Triggering binding.
+Disabling an active action must produce appropriate cancellation behavior.
+
+Prevent duplicate or contradictory phase transitions.
+
+16. INPUT BINDINGS
+Allow every action to contain multiple bindings.
+
+Example:
+
+Player.Jump:
+- Keyboard Space.
+- Gamepad South Button.
+Player.Attack:
+- Mouse Left Button.
+- Gamepad Right Trigger.
+Requirements:
+- Add binding.
+- Remove binding.
+- Duplicate binding.
+- Rename binding label.
+- Edit binding path.
+- Enable or disable binding.
+- Assign binding groups.
+- Configure binding-specific interactions.
+- Configure binding-specific processors.
+- Configure binding overrides.
+Each binding must have a stable identifier.
+
+Runtime binding changes must not unintentionally modify the shared source asset.
+
+17. COMPOSITE BINDINGS
+Implement bindings composed of multiple controls.
+1D Axis Composite
+Example:
+- Negative: A.
+- Positive: D.
+Result:
+- A = -1.
+- D = +1.
+- Neither = 0.
+Define behavior when both controls are active.
+2D Vector Composite
+Example:
+- Up: W.
+- Down: S.
+- Left: A.
+- Right: D.
+Result: Vector2 movement.
+
+Support:
+- Digital directional input.
+- Normalized diagonal movement.
+- Unnormalized movement where explicitly configured.
+- Analog directional input where supported.
+3D Vector Composite
+Support six directional controls where required.
+Modifier Composite
+Examples:
+- Ctrl + E.
+- Shift + Mouse Left Button.
+- Gamepad modifier + action button.
+Support multiple modifiers where appropriate.
+Additional composites
+- Directional Pad.
+- Button with One Modifier.
+- Button with Two Modifiers.
+- Other registered custom composites.
+Composite types must be extensible through a registration mechanism.
+
+18. INPUT INTERACTIONS
+Interactions determine how a binding or action becomes activated.
+
+Implement:
+Press
+Activate when a configured press threshold is reached.
+
+Support:
+- Press Only.
+- Release Only.
+- Press and Release.
+Hold
+Activate after a control remains pressed for a configured duration.
+Tap
+Activate when the control is pressed and released within a configured duration.
+Slow Tap
+Activate after a minimum hold duration followed by release.
+Multi Tap
+Recognize multiple presses within configured timing windows.
+Toggle
+Toggle a logical state when an input is activated.
+Repeat
+Generate repeated activation at configured intervals.
+Chord
+Require compatible simultaneous modifier controls where appropriate.
+
+Each interaction must implement actual runtime behavior.
+
+Configurable properties may include:
+- Press threshold.
+- Release threshold.
+- Hold duration.
+- Tap duration.
+- Tap count.
+- Maximum tap interval.
+- Initial repeat delay.
+- Repeat interval.
+Use time-based evaluation rather than frame-count-dependent timing.
+
+Define precedence when several interactions are assigned to the same action.
+
+Allow custom interactions to be registered without modifying core input code.
+
+19. INPUT PROCESSORS
+Processors transform input values.
+
+Implement:
+- Scale.
+- Invert.
+- Clamp.
+- Normalize.
+- Axis Dead Zone.
+- Stick Dead Zone.
+- Vector Magnitude.
+- Sensitivity.
+- Exponential Response Curve.
+- Custom Response Curve.
+- Axis Swizzle.
+- Smoothing.
+- Quantization where appropriate.
+Examples:
+
+A gamepad stick has a dead zone of 0.15.
+
+A mouse Look action uses sensitivity 0.8.
+
+A flight controller inverts the Y axis.
+
+Processor requirements:
+- Typed input and output compatibility.
+- Configurable parameters.
+- Ordered processor chains.
+- Binding-level processors.
+- Action-level processors.
+- Deterministic processing order.
+- Serialization.
+- Validation.
+- Custom processor registration.
+Do not create processor UI entries without corresponding runtime implementations.
+
+Distinguish stateless processors from stateful filtering operations.
+
+Stateful processor data must belong to the runtime input instance.
+
+20. CONTROL SCHEMES
+Implement Control Schemes.
+
+Control Schemes define compatible device configurations and binding groups.
+
+Examples:
+Keyboard and Mouse
+Required devices:
+- Keyboard.
+- Mouse.
+Gamepad
+Required device:
+- Gamepad.
+Flight Controls
+Required or optional devices:
+- Flight stick.
+- Throttle.
+- Pedals.
+Steering Wheel
+Required or optional devices:
+- Steering wheel.
+- Pedals.
+- Gear shifter.
+Each scheme must support:
+- Stable identifier.
+- Name.
+- Required devices.
+- Optional devices.
+- Binding group association.
+- Device compatibility validation.
+- Runtime activation.
+- Device assignment rules.
+Do not confuse Action Maps with Control Schemes.
+
+Action Maps define what the player can do.
+
+Control Schemes define which devices and bindings they use to do it.
+
+21. PLAYER INPUT PROFILES
+Implement reusable input profiles or equivalent runtime configurations.
+
+A profile may define:
+- Input Action Asset.
+- Default Action Map.
+- Default Control Scheme.
+- Enabled global maps.
+- Device assignment policy.
+- Default sensitivity.
+- Binding override collection.
+- Input update configuration.
+Profiles must allow different controllable objects or players to use different input configurations.
+
+Examples:
+- Character Input Profile.
+- Vehicle Input Profile.
+- Aircraft Input Profile.
+- Spectator Input Profile.
+Use the existing native asset architecture if profiles require independent persistence.
+
+Avoid unnecessary additional asset types if the configuration can be represented cleanly within the Input Action Asset.
+
+22. RUNTIME INPUT INSTANCES
+Separate authoring definitions from runtime input state.
+
+A shared Input Action Asset must not directly store mutable state belonging to individual players.
+
+Each runtime instance must maintain its own:
+- Active Action Maps.
+- Active actions.
+- Current action values.
+- Previous action values.
+- Interaction states.
+- Processor states.
+- Assigned devices.
+- Control Scheme.
+- Binding overrides.
+- Event subscriptions.
+Example:
+
+Player 1 and Player 2 both reference GameplayInput.linput.
+
+Player 1 uses Keyboard and Mouse.
+
+Player 2 uses Gamepad.
+
+Player 1 jumping must not cause Player 2 to jump.
+
+Both players must retain independent action states.
+
+23. INPUT MAP SWITCHING
+Implement seamless runtime input context switching.
+
+Example workflow:
+1. Player Action Map is enabled.
+2. Character approaches a vehicle.
+3. Character enters the vehicle.
+4. Player Action Map is disabled.
+5. Vehicle Action Map is enabled.
+6. Character exits the vehicle.
+7. Vehicle Action Map is disabled.
+8. Player Action Map is restored.
+Requirements:
+- Switch Action Map by name or stable identifier.
+- Enable individual Action Maps.
+- Disable individual Action Maps.
+- Preserve explicitly enabled global maps.
+- Cancel active actions from disabled maps.
+- Reset stale action state.
+- Resolve held-control behavior during transitions.
+- Emit map activation events.
+By default, context switching must not cause unintended button activations from controls that were already held.
+
+Define initial-state checking behavior separately for continuous and discrete actions.
+
+24. INPUT CONTEXT STACK
+Provide an extensible input context stack.
+
+Example:
+- Global context.
+- Player context.
+- Inventory context.
+- Pause Menu context.
+When the Pause Menu opens, its input context can override conflicting gameplay controls.
+
+When the menu closes, the previous context is restored.
+
+Support:
+- Push Context.
+- Pop Context.
+- Replace Context.
+- Clear Contexts.
+- Context priority.
+- Exclusive contexts.
+- Additive contexts.
+- Input consumption.
+- Context restoration.
+Define how competing active Action Maps resolve shared physical controls.
+
+Do not allow map priority to become dependent on arbitrary container iteration order.
+
+Avoid hardcoding every game state into the input framework.
+
+25. INPUT ACTION COMPONENT
+Create a native Input Component or Player Input Component.
+
+Register it through the existing Component Registry.
+
+The component should expose:
+- Input Action Asset reference.
+- Input Profile where supported.
+- Default Action Map.
+- Default Control Scheme.
+- Auto Enable Input.
+- Input Enabled.
+- Player Index.
+- Device Assignment Mode.
+- Input Update Mode.
+- Global Action Maps.
+- Runtime input state diagnostics.
+The component must create and own an appropriate runtime input instance.
+
+Support:
+- Component initialization.
+- Component activation.
+- Component deactivation.
+- Asset reassignment.
+- Runtime instance recreation.
+- Entity destruction.
+- Scene destruction.
+- Play Mode shutdown.
+Do not implement the future Gameplay Framework's player controller architecture during this task.
+
+Provide an interface that the future Player Controller can consume.
+
+26. LOCAL MULTIPLAYER INPUT
+Implement local multi-user input support without implementing networking.
+
+Requirements:
+- Independent player input instances.
+- Player slot management.
+- Device pairing.
+- Device unpairing.
+- Multiple gamepads.
+- Device ownership policies.
+- Player-specific Control Schemes.
+- Player-specific binding overrides.
+- Device reconnect handling.
+- Player join and leave notifications.
+Where supported, allow explicitly partitioned keyboard controls for multiple local players.
+
+Do not automatically broadcast all gameplay input to every Input Component.
+
+Networking and remote input replication are outside this assignment.
+
+27. INPUT UPDATE PIPELINE
+Establish a consistent runtime input update pipeline.
+
+Conceptual sequence:
+1. Receive operating-system input events.
+2. Normalize device events.
+3. Update device control states.
+4. Resolve applicable runtime input instances.
+5. Evaluate active Action Maps.
+6. Resolve bindings.
+7. Evaluate composite bindings.
+8. Apply processors.
+9. Evaluate interactions.
+10. Resolve competing controls.
+11. Update action state.
+12. Buffer action events.
+13. Dispatch events at the appropriate runtime boundary.
+The exact ordering must follow documented semantics.
+
+Support:
+- Frame update.
+- Fixed update.
+- Manual update where necessary.
+Integrate fixed-step input consumption with CRXSH and the existing runtime scheduler.
+
+Do not couple platform event collection to physics simulation frequency.
+
+A quick button press between physics ticks must not be silently lost.
+
+Mouse delta must not be accidentally applied multiple times across physics substeps.
+
+28. INPUT EVENTS AND BUFFERING
+Implement a robust timestamped input event queue.
+
+Support:
+- Button press.
+- Button release.
+- Axis change.
+- Pointer movement.
+- Scroll.
+- Device connected.
+- Device disconnected.
+- Focus changes.
+- Other supported device events.
+Track:
+- Event timestamp.
+- Device identifier.
+- Control identifier.
+- Value.
+- Event sequence where necessary.
+Preserve important input transitions when several events occur between rendered frames.
+
+Use bounded buffers with explicit overflow diagnostics.
+
+Do not silently drop critical release events and leave actions permanently active.
+
+29. INPUT ACTION EVENTS
+Expose action lifecycle events.
+
+Required events:
+- On Action Started.
+- On Action Performed.
+- On Action Canceled.
+- On Action Map Enabled.
+- On Action Map Disabled.
+- On Control Scheme Changed.
+- On Device Connected.
+- On Device Disconnected.
+- On Binding Changed.
+Action event payloads should include:
+- Input instance.
+- Action Map identifier.
+- Action identifier.
+- Action phase.
+- Current value.
+- Triggering binding.
+- Triggering device.
+- Triggering control.
+- Timestamp.
+- Interaction information where applicable.
+Use the Unified Engine API event architecture.
+
+Provide safe subscription lifetimes.
+
+Do not dispatch callbacks into destroyed entities, unloaded modules, or obsolete runtime instances.
+
+30. INPUT POLLING API
+Support polling in addition to event-driven input.
+
+Required operations:
+- Read Boolean Value.
+- Read Float Value.
+- Read Vector2 Value.
+- Read Vector3 Value.
+- Is Action Enabled.
+- Is Action Active.
+- Is Pressed.
+- Was Pressed This Update.
+- Was Released This Update.
+- Was Performed This Update.
+- Get Action Phase.
+- Get Action Duration.
+- Get Triggering Device.
+- Get Active Control.
+Define whether update-based queries refer to frame updates or fixed updates.
+
+Do not make the same query return inconsistent values depending on which engine system calls it first.
+
+Polling an action must not implicitly consume it unless explicitly requested.
+
+31. INPUT REBINDING
+Implement interactive runtime rebinding.
+
+Developers must be able to create an in-game control settings screen using the future scripting and UI frameworks.
+
+Provide operations to:
+- Begin Rebinding.
+- Cancel Rebinding.
+- Complete Rebinding.
+- Reset Binding.
+- Reset Action Bindings.
+- Reset All Bindings.
+- Apply Binding Override.
+- Remove Binding Override.
+- Save Binding Overrides.
+- Load Binding Overrides.
+Interactive rebinding must support:
+- Listening for the next compatible control.
+- Device restrictions.
+- Control type restrictions.
+- Timeout.
+- Cancellation control.
+- Ignoring insignificant analog movement.
+- Excluding inappropriate controls.
+- Composite part rebinding.
+- Conflict detection.
+Do not automatically bind mouse movement when the developer is attempting to rebind a keyboard action.
+
+Allow appropriate configuration of accepted input devices.
+
+32. BINDING CONFLICT DETECTION
+Detect conflicts between applicable active bindings.
+
+Examples:
+- Jump and Interact both use Space within the same active context.
+- Accelerate and Move Forward share W but belong to different exclusive maps.
+The second example should not automatically be considered an invalid conflict.
+
+Provide configurable conflict resolution:
+- Allow shared binding.
+- Warn.
+- Replace existing binding.
+- Swap bindings.
+- Cancel operation.
+Do not prohibit valid intentional shared controls.
+
+Conflict detection must consider:
+- Action Map.
+- Context priority.
+- Control Scheme.
+- Device assignment.
+- Composite parts.
+- Modifier requirements.
+
+33. BINDING OVERRIDE PERSISTENCE
+Store runtime user binding overrides separately from the authored Input Action Asset.
+
+Requirements:
+- User-specific override data.
+- Stable binding identifiers.
+- Version compatibility.
+- Save and load.
+- Reset defaults.
+- Independent player overrides.
+- Control Scheme compatibility.
+- Validation of removed or renamed bindings.
+Do not require users to modify project source assets to customize their gameplay controls.
+
+Use the existing permitted application data or configuration storage architecture.
+
+Do not build the separate Save Game System during this assignment.
+
+34. INPUT MAPPING EDITOR
+Implement a dedicated native Input Mapping Editor using Luma Slate.
+
+The editor must open when double-clicking a native Input Action Asset.
+
+Preserve Luma Engine's existing dark interface, accent colors, icons, typography and docking conventions.
+
+Use a three-panel layout:
+Left panel — Action Maps
+Displays all maps belonging to the asset.
+Center panel — Actions and Bindings
+Displays actions and associated bindings for the selected map.
+Right panel — Properties
+Displays properties for the selected action, binding, interaction, processor or control scheme.
+
+Provide appropriate toolbar and menu functionality.
+
+Do not create an unrelated standalone application.
+
+35. ACTION MAP EDITOR PANEL
+Implement:
+- Add Action Map.
+- Rename Action Map.
+- Duplicate Action Map.
+- Delete Action Map.
+- Reorder Action Maps.
+- Search Action Maps.
+- Select Action Map.
+- Set Default Action Map.
+- Context menus.
+- Keyboard shortcuts.
+- Undo and redo.
+Creating an Action Map must modify the actual native Input Action Asset.
+
+Allow arbitrary map names.
+
+Provide clear naming-conflict handling.
+
+36. ACTION AND BINDING EDITOR PANEL
+Implement hierarchical presentation:
+Move
+├── WASD Composite
+│   ├── Up: W
+│   ├── Down: S
+│   ├── Left: A
+│   └── Right: D
+└── Gamepad Left Stick
+
+Jump
+├── Keyboard Space
+└── Gamepad South Button
+Provide:
+- Add Action.
+- Rename Action.
+- Duplicate Action.
+- Delete Action.
+- Add Binding.
+- Add Composite Binding.
+- Add Modifier Binding.
+- Delete Binding.
+- Duplicate Binding.
+- Reorder Bindings.
+- Expand and collapse actions.
+- Search actions.
+- Filter bindings by Control Scheme.
+- Filter bindings by device type.
+- Copy and paste.
+- Drag-and-drop reordering.
+- Context menus.
+All operations must modify the actual asset data.
+
+37. ACTION PROPERTIES PANEL
+Expose:
+- Action name.
+- Action type.
+- Value type.
+- Initial-state configuration.
+- Default value where applicable.
+- Interactions.
+- Processors.
+- Binding arbitration policy where configurable.
+Allow developers to:
+- Add an interaction.
+- Remove an interaction.
+- Reorder interactions.
+- Configure interaction parameters.
+- Add a processor.
+- Remove a processor.
+- Reorder processors.
+- Configure processor parameters.
+Generate appropriate property controls from registered interaction and processor metadata where practical.
+
+Do not hardcode every future interaction or processor into the editor.
+
+38. BINDING PROPERTIES PANEL
+Expose:
+- Binding label.
+- Control path.
+- Binding group.
+- Control Scheme association.
+- Enabled state.
+- Composite information.
+- Interactions.
+- Processors.
+- Binding-specific settings.
+Provide a control picker and input-listening mode.
+
+The properties panel must update according to the selected binding type.
+
+Do not expose incompatible properties.
+
+39. INPUT CONTROL PICKER
+Implement a dedicated control picker.
+
+Allow developers to browse input controls by:
+- Device category.
+- Device layout.
+- Control category.
+- Control name.
+- Expected action value type.
+Example hierarchy:
+Keyboard
+├── Letters
+├── Numbers
+├── Function Keys
+├── Modifiers
+└── Navigation Keys
+
+Mouse
+├── Buttons
+├── Position
+├── Delta
+└── Scroll
+
+Gamepad
+├── Face Buttons
+├── Shoulder Buttons
+├── Triggers
+├── Left Stick
+├── Right Stick
+└── D-Pad
+Support:
+- Search.
+- Device filtering.
+- Compatible control filtering.
+- Manual control path entry.
+- Validation.
+- Listen for Input.
+The picker must use actual registered device and control definitions.
+
+40. LISTEN FOR INPUT
+Allow developers to assign bindings by physically pressing the desired control.
+
+Workflow:
+1. Select an action or binding.
+2. Click Listen.
+3. Press a key, mouse button or gamepad control.
+4. Detect a compatible input.
+5. Display the detected control.
+6. Confirm or cancel.
+7. Update the binding.
+Provide:
+- Clear listening-state indication.
+- Timeout.
+- Cancel button.
+- Escape cancellation where appropriate.
+- Analog activation threshold.
+- Device restrictions.
+- Conflict warnings.
+The editor must suppress unintended gameplay activation during binding capture where necessary.
+
+Do not allow the mouse click used to start listening to become the captured binding.
+
+41. CONTROL SCHEME EDITOR
+Provide a dedicated interface for managing Control Schemes.
+
+Support:
+- Create Control Scheme.
+- Rename Control Scheme.
+- Duplicate Control Scheme.
+- Delete Control Scheme.
+- Add required device.
+- Add optional device.
+- Remove device requirement.
+- Assign binding groups.
+- Validate device combinations.
+- Select default scheme.
+- Filter action bindings by scheme.
+Every configured scheme must influence actual runtime binding resolution.
+
+42. INPUT ASSET CREATION WORKFLOW
+Integrate Input Action Assets with the existing Content Browser.
+
+Required workflow:
+1. Right-click the Content Browser.
+2. Select Create.
+3. Select Input.
+4. Select Input Action Asset.
+5. Enter the asset name.
+6. Create the native asset file.
+7. Register it with the Asset Registry.
+8. Display its native asset icon.
+9. Double-click the asset.
+10. Open the Input Mapping Editor.
+Support:
+- Asset renaming.
+- Asset duplication.
+- Asset moving.
+- Asset saving.
+- Asset deletion.
+- Asset reference validation.
+Use the completed Asset Registry and transaction infrastructure.
+
+Do not redesign the Content Browser.
+
+43. INPUT ASSET TEMPLATES
+Provide optional functional templates.
+Empty Input Asset
+Contains no predefined gameplay actions.
+Basic Player Input
+Contains:
+- Move.
+- Look.
+- Jump.
+- Sprint.
+- Crouch.
+- Interact.
+Vehicle Input
+Contains:
+- Steering.
+- Accelerate.
+- Brake.
+- Handbrake.
+- Exit Vehicle.
+UI Input
+Contains:
+- Navigate.
+- Submit.
+- Cancel.
+- Point.
+- Click.
+- Scroll.
+Combined Gameplay Input
+Contains:
+- Player.
+- Vehicle.
+- UI.
+- Global.
+Templates must be ordinary editable assets.
+
+Do not hardcode template actions into the runtime framework.
+
+Do not automatically create unnecessary gameplay assets in every project.
+
+44. PROJECT INPUT SETTINGS
+Integrate a Gameplay Input category into Project Settings.
+
+Expose applicable:
+- Default Input Action Asset.
+- Default Action Map.
+- Default Control Scheme.
+- Input Update Mode.
+- Input Buffer Capacity.
+- Default Button Press Threshold.
+- Default Release Threshold.
+- Default Stick Dead Zone.
+- Default Axis Dead Zone.
+- Device Hot-Plugging.
+- Automatic Control Scheme Switching.
+- Background Input Policy.
+- Focus Loss Policy.
+- Local Player Configuration.
+- Input Debugging.
+Every exposed setting must affect actual framework behavior.
+
+Persist settings using the existing project configuration architecture.
+
+45. CURSOR AND POINTER MANAGEMENT
+Provide gameplay-facing pointer operations.
+
+Support:
+- Get pointer position.
+- Get pointer delta.
+- Get scroll delta.
+- Set cursor visibility.
+- Lock cursor.
+- Unlock cursor.
+- Confine cursor to a window where supported.
+- Query cursor lock state.
+- Query cursor visibility.
+- Restore cursor state.
+Cursor ownership must respect the active window and runtime context.
+
+Exiting Play Mode must restore the appropriate editor cursor state.
+
+Do not leave the cursor permanently captured after a scene closes or the application loses focus.
+
+46. GAMEPAD OUTPUT AND HAPTICS
+Where supported by existing platform interfaces, implement:
+- Gamepad vibration.
+- Low-frequency motor intensity.
+- High-frequency motor intensity.
+- Vibration duration.
+- Stop vibration.
+- Query haptic capabilities.
+Associate output requests with the correct assigned device.
+
+Stop applicable vibration when:
+- Device disconnects.
+- Input instance is destroyed.
+- Scene closes.
+- Play Mode exits.
+Do not claim support for device-specific haptics that cannot be accessed through the platform backend.
+
+47. EDITOR AND GAMEPLAY INPUT SEPARATION
+Maintain strict separation between:
+- Editor shortcuts.
+- Editor camera navigation.
+- Editor UI controls.
+- Gameplay input.
+- Game UI input.
+- Input binding capture.
+During Play Mode:
+- Gameplay input is routed to the appropriate runtime input instance.
+- Editor shortcuts do not accidentally trigger gameplay actions.
+- Typing in the Inspector does not move a gameplay character.
+- Input Mapping Editor listening does not unintentionally activate gameplay.
+- Losing game viewport focus follows the configured focus policy.
+Do not break existing Landscape editing input.
+
+Landscape input handlers and related source files remain protected.
+
+48. PLAY MODE AND RUNTIME INTEGRATION
+When entering Play Mode:
+1. Initialize runtime input services.
+2. Discover available devices.
+3. Load relevant Input Action Assets.
+4. Create runtime input instances.
+5. Assign devices.
+6. Activate default Control Schemes.
+7. Enable default Action Maps.
+8. Begin processing input events.
+During runtime:
+- Update input states.
+- Evaluate active actions.
+- Dispatch events.
+- Handle context switching.
+- Handle rebinding.
+- Handle device connection changes.
+When exiting Play Mode:
+- Disable runtime Action Maps.
+- Cancel active actions.
+- Release runtime instances.
+- Clear subscriptions.
+- Release device ownership.
+- Restore appropriate editor cursor and focus state.
+Do not persist transient runtime action state into authored scene data.
+
+49. CRXSH PHYSICS INTEGRATION
+Provide clean input consumption contracts for CRXSH-based gameplay.
+
+Examples:
+- Character movement reads a Vector2 Move action.
+- Jump receives a buffered button activation.
+- Vehicle steering reads a Float action.
+- Vehicle acceleration reads an analog throttle value.
+- Vehicle braking reads an analog brake value.
+The Input Framework must not directly own character movement or vehicle simulation.
+
+Use a narrow native integration example to demonstrate real input values controlling an existing physics object where available.
+
+Do not redesign CRXSH.
+
+Do not claim that an unavailable CRXSH capability is operational.
+
+The future Gameplay Framework will connect input, physics and gameplay behavior through their respective APIs.
+
+50. UNIFIED ENGINE API INTEGRATION
+Register an Input API domain in the Unified Engine API.
+
+All registered functions must execute actual input operations.
+
+Register applicable types:
+- InputDeviceHandle.
+- InputInstanceHandle.
+- InputActionAssetHandle.
+- InputActionMapHandle.
+- InputActionHandle.
+- InputBindingHandle.
+- InputControlHandle.
+- InputActionType.
+- InputValueType.
+- InputActionPhase.
+- InputDeviceType.
+- InputControlScheme.
+- InputActionEvent.
+- InputBindingOverride.
+- InputContextHandle.
+Use stable API function and type identifiers.
+
+Avoid exposing unsafe native pointers.
+
+51. REQUIRED PUBLIC INPUT API
+Provide equivalent functions using actual Unified Engine API naming conventions.
+Asset and instance operations
+- Get Input Action Asset.
+- Create Input Instance.
+- Destroy Input Instance.
+- Get Entity Input Instance.
+- Get Input Instances.
+- Is Input Instance Valid.
+Action Map operations
+- Find Action Map.
+- Get Action Maps.
+- Enable Action Map.
+- Disable Action Map.
+- Switch Action Map.
+- Is Action Map Enabled.
+- Get Active Action Maps.
+Action operations
+- Find Action.
+- Get Actions.
+- Enable Action.
+- Disable Action.
+- Is Action Enabled.
+- Get Action Phase.
+- Read Action Bool.
+- Read Action Float.
+- Read Action Vector2.
+- Read Action Vector3.
+- Is Action Pressed.
+- Was Action Pressed.
+- Was Action Released.
+- Was Action Performed.
+Context operations
+- Push Input Context.
+- Pop Input Context.
+- Replace Input Context.
+- Get Active Input Context.
+Device operations
+- Get Connected Devices.
+- Get Assigned Devices.
+- Pair Device.
+- Unpair Device.
+- Get Device Type.
+- Get Device Name.
+- Get Active Control Scheme.
+- Set Control Scheme.
+Rebinding operations
+- Begin Rebinding.
+- Cancel Rebinding.
+- Apply Binding Override.
+- Reset Binding.
+- Reset All Bindings.
+- Save Binding Overrides.
+- Load Binding Overrides.
+Pointer operations
+- Get Pointer Position.
+- Get Pointer Delta.
+- Get Scroll Delta.
+- Set Cursor Visibility.
+- Set Cursor Lock Mode.
+Gamepad output
+- Set Gamepad Vibration.
+- Stop Gamepad Vibration.
+Every registered API must have metadata suitable for future C++, Lua and XGraph exposure.
+
+52. FUTURE C++ SCRIPTING CONTRACT
+Prepare strongly typed input access through the Unified Engine API.
+
+Illustrative future usage:
+auto input = Input::GetEntityInputInstance(entity);
+
+auto move = Input::ReadVector2(
+    input, "Player", "Move"
+);
+
+if (Input::WasPressed(input, "Player", "Jump"))
+{
+    // Future gameplay operation.
+}
+This is illustrative syntax.
+
+Use the actual implemented Unified Engine API.
+
+Do not implement the C++ gameplay script compiler or gameplay module hot-reload infrastructure during this assignment.
+
+Native framework tests may call the implemented API directly.
+
+53. FUTURE LUA CONTRACT
+Ensure that input values, identifiers and events can be represented through the Unified Engine API type system.
+
+Illustrative future Lua usage:
+local move = Input.ReadVector2(
+    self.input,
+    "Player",
+    "Move"
+)
+
+if Input.WasPressed(
+    self.input,
+    "Player",
+    "Jump"
+) then
+    -- Future gameplay operation
+end
+Support the required metadata for future Lua bindings.
+
+Do not create a separate Lua-specific input implementation.
+
+Do not integrate the Lua interpreter during this assignment.
+
+54. FUTURE XGRAPH BLUEPRINT CONTRACT
+Expose metadata required for future XGraph input nodes.
+
+Potential nodes:
+- Get Input Action.
+- Read Input Action Value.
+- Is Action Pressed.
+- Was Action Pressed.
+- Was Action Released.
+- Enable Action Map.
+- Disable Action Map.
+- Switch Action Map.
+- Get Active Control Scheme.
+- Begin Input Rebinding.
+- Set Cursor Lock Mode.
+Potential event nodes:
+- On Input Action Started.
+- On Input Action Performed.
+- On Input Action Canceled.
+- On Input Device Connected.
+- On Input Device Disconnected.
+- On Control Scheme Changed.
+The API must expose compatible pin types, parameters, return values and event payload metadata.
+
+Input Action references should use stable asset and action identifiers rather than hardcoded display names alone.
+
+Do not implement XGraph's editor or execution runtime.
+
+55. INPUT DEBUGGER
+Implement a dedicated Input Debugger panel.
+
+Provide actual runtime information for:
+- Connected devices.
+- Device identifiers.
+- Device layouts.
+- Device controls.
+- Current control values.
+- Assigned players.
+- Active Control Schemes.
+- Enabled Action Maps.
+- Active actions.
+- Action phases.
+- Action values.
+- Triggering bindings.
+- Input event history.
+- Input event queue statistics.
+Allow developers to inspect device inputs in real time.
+
+Provide practical troubleshooting for:
+- Unrecognized devices.
+- Invalid bindings.
+- Incompatible value types.
+- Disabled maps.
+- Device assignment conflicts.
+- Actions that are not receiving input.
+- Binding conflicts.
+Do not display fabricated input activity.
+
+56. LIVE INPUT TESTING
+The Input Mapping Editor should provide a live testing mode.
+
+Developers should be able to select an action and observe:
+- Current action value.
+- Active binding.
+- Triggering device.
+- Action phase.
+- Interaction duration.
+- Processed input value.
+- Raw input value where applicable.
+Example:
+Action: Move
+Raw Input: (1.00, 1.00)
+Processed Input: (0.707, 0.707)
+Active Binding: WASD Composite
+Device: Keyboard
+Phase: Performed
+Live testing must evaluate the actual input framework.
+
+Do not simulate artificial values for demonstration purposes.
+
+Keep test instances separate from active gameplay instances.
+
+57. UNDO AND REDO INTEGRATION
+Use the completed unified transaction framework.
+
+Support undo and redo for:
+- Creating Action Maps.
+- Deleting Action Maps.
+- Renaming Action Maps.
+- Creating actions.
+- Deleting actions.
+- Renaming actions.
+- Creating bindings.
+- Removing bindings.
+- Editing binding paths.
+- Editing interactions.
+- Editing processors.
+- Creating Control Schemes.
+- Editing device requirements.
+- Reordering asset elements.
+Each Input Action Asset editor must have an appropriate document-specific history.
+
+Do not create a competing undo system.
+
+58. SAVE AND HOT RELOAD
+Support:
+- Save Input Action Asset.
+- Save As where appropriate.
+- Unsaved change tracking.
+- Save All integration.
+- Asset reload.
+- External file modification detection.
+Define safe runtime behavior when an Input Action Asset changes while Play Mode is active.
+
+Where hot reload is supported:
+- Validate the replacement definition.
+- Rebuild affected runtime binding resolution.
+- Preserve compatible runtime configuration.
+- Preserve valid binding overrides.
+- Cancel obsolete actions.
+- Notify runtime consumers.
+Do not silently invalidate action references after ordinary authoring changes.
+
+59. THREAD SAFETY AND PERFORMANCE
+The Gameplay Input System must be efficient enough for real-time gameplay.
+
+Requirements:
+- Avoid repeated string parsing during every input update.
+- Resolve control paths into appropriate runtime control references.
+- Use stable identifiers for frequent lookups.
+- Avoid unnecessary per-frame allocations.
+- Evaluate active maps rather than every inactive action.
+- Reuse event buffers.
+- Maintain bounded event queues.
+- Prevent duplicate device polling.
+- Avoid unnecessary repeated binding resolution.
+Ensure appropriate thread ownership for:
+- Platform input collection.
+- Device updates.
+- Action evaluation.
+- Event dispatch.
+- Input instance mutations.
+- Editor updates.
+Do not introduce unsafe concurrent access to runtime input state.
+
+Measure actual performance where practical.
+
+60. AUTOMATED TESTING
+Create focused production-behavior tests.
+Device tests
+- Device registration.
+- Connection.
+- Disconnection.
+- Control enumeration.
+- Device assignment.
+- Device reassignment.
+- Invalid device handling.
+Asset tests
+- Asset creation.
+- Serialization.
+- Deserialization.
+- Multiple Action Maps.
+- Stable action identifiers.
+- Stable binding identifiers.
+- Invalid asset validation.
+- Rename preservation.
+Action tests
+- Button actions.
+- Value actions.
+- Pass Through actions.
+- Action phase transitions.
+- Action enable and disable.
+- Multiple bindings.
+- Action cancellation.
+Composite tests
+- 1D axis.
+- 2D movement vector.
+- Diagonal normalization.
+- Opposing controls.
+- Modifiers.
+Interaction tests
+- Press.
+- Release.
+- Hold.
+- Tap.
+- Slow Tap.
+- Multi Tap.
+- Toggle.
+- Repeat.
+- Timing boundaries.
+Processor tests
+- Dead zones.
+- Normalization.
+- Scaling.
+- Inversion.
+- Clamping.
+- Response curves.
+- Processor ordering.
+Runtime tests
+- Map switching.
+- Multiple active maps.
+- Global maps.
+- Context priority.
+- Input consumption.
+- Device pairing.
+- Independent local players.
+- Control Scheme switching.
+- Focus loss.
+- Device disconnect.
+- Frame and fixed-update event handling.
+Rebinding tests
+- Interactive capture.
+- Cancellation.
+- Timeout.
+- Conflict detection.
+- Composite rebinding.
+- Override persistence.
+- Reset defaults.
+API tests
+- Function registration.
+- Action lookup.
+- Value reading.
+- Event subscription.
+- Map activation.
+- Invalid handle rejection.
+- Context isolation.
+- Event cleanup.
+Use synthetic input devices and injected input events for deterministic automated tests.
+
+Synthetic devices are legitimate testing infrastructure, not substitutes for production hardware support.
+
+Run focused input tests and essential integration regressions.
+
+Do not spend the assignment conducting unrelated engine-wide audits.
+
+61. INTERACTIVE VERIFICATION
+Use the actual Luma Editor.
+
+Verify the following workflow:
+1. Create GameplayInput.linput.
+2. Open the Input Mapping Editor.
+3. Create a Player Action Map.
+4. Create Move, Look, Jump and Sprint actions.
+5. Configure WASD movement.
+6. Bind mouse delta to Look.
+7. Bind Space to Jump.
+8. Configure gamepad alternatives.
+9. Create a Vehicle Action Map.
+10. Configure steering, acceleration and braking.
+11. Create a UI Action Map.
+12. Configure keyboard and gamepad navigation.
+13. Create Keyboard and Mouse Control Scheme.
+14. Create Gamepad Control Scheme.
+15. Test live action values.
+16. Verify dead-zone processing.
+17. Verify Hold and Tap interactions.
+18. Save the asset.
+19. Assign it to an Input Component.
+20. Enter Play Mode.
+21. Verify actual input events.
+22. Switch between Player and Vehicle maps.
+23. Verify disabled actions stop responding.
+24. Enable a Global map alongside another map.
+25. Verify context priority.
+26. Test runtime rebinding.
+27. Save binding overrides.
+28. Reset binding overrides.
+29. Connect and disconnect a supported gamepad.
+30. Verify independent player instances.
+31. Exit Play Mode.
+32. Verify runtime state is cleared.
+33. Reopen the asset.
+34. Verify authoring data persists.
+If physical input devices are unavailable, clearly distinguish automated verification from hardware verification.
+
+Do not fabricate gamepad, touchscreen or other hardware test results.
+
+62. INTERNAL DEVELOPMENT MILESTONES
+Milestone A — Input Foundation
+- Device abstraction.
+- Control paths.
+- Input events.
+- Platform integration.
+Milestone B — Asset Architecture
+- Input Action Assets.
+- Action Maps.
+- Input Actions.
+- Bindings.
+- Serialization.
+- Asset Registry integration.
+Milestone C — Input Evaluation
+- Action phases.
+- Composites.
+- Interactions.
+- Processors.
+- Control Schemes.
+- Conflict resolution.
+Milestone D — Runtime Input
+- Input instances.
+- Input components.
+- Device pairing.
+- Context switching.
+- Local players.
+- Runtime rebinding.
+Milestone E — Editor
+- Input Mapping Editor.
+- Action Map panel.
+- Actions and Bindings panel.
+- Properties panel.
+- Control picker.
+- Listen for Input.
+- Input Debugger.
+- Undo and redo.
+Milestone F — Engine Integration
+- Project Settings.
+- Play Mode.
+- Unified Engine API.
+- CRXSH-compatible input consumption.
+- Future scripting contracts.
+- Focused testing.
+Complete internal milestones in dependency order.
+
+Continue directly to the next milestone without waiting for a new assignment.
+
+63. MANDATORY DEVELOPMENT RULES
+- No production placeholders.
+- No fake input devices presented as hardware.
+- No disconnected input mapping controls.
+- No hardcoded Player or Vehicle maps in the runtime.
+- No hardcoded gameplay key bindings.
+- No Boolean-only input architecture.
+- No duplicate input systems for each scripting language.
+- No mutable player state stored in shared source assets.
+- No unsafe device pointers.
+- No stuck input states.
+- No fake action events.
+- No fake input statistics.
+- No unbounded event buffers.
+- No monolithic source files.
+- No unnecessary replacement of working platform input.
+- No modifications to Landscape.
+- No implementation of C++ gameplay scripting.
+- No implementation of Lua runtime integration.
+- No implementation of XGraph execution.
+- No expansion into the Gameplay Framework.
+- No expansion into Lume VFX.
+Prioritize implementing the missing framework.
+
+If a requirement depends on unsupported hardware or an unavailable platform service, report the precise limitation and complete all independent functionality.
+
+Do not mark a mandatory unsupported capability as verified.
+
+64. COMPLETION GATE
+Input foundation
+- [ ] Keyboard input.
+- [ ] Mouse input.
+- [ ] Gamepad input.
+- [ ] Device management.
+- [ ] Control paths.
+- [ ] Timestamped input events.
+- [ ] Device hot-plugging.
+Asset architecture
+- [ ] Native Input Action Asset.
+- [ ] Multiple Action Maps.
+- [ ] Input Actions.
+- [ ] Multiple bindings.
+- [ ] Stable identifiers.
+- [ ] Serialization.
+- [ ] Asset Registry integration.
+Input evaluation
+- [ ] Button actions.
+- [ ] Value actions.
+- [ ] Pass Through actions.
+- [ ] Action phases.
+- [ ] Composite bindings.
+- [ ] Interactions.
+- [ ] Processors.
+- [ ] Control Schemes.
+- [ ] Conflict resolution.
+Runtime functionality
+- [ ] Independent input instances.
+- [ ] Input Components.
+- [ ] Map switching.
+- [ ] Multiple active maps.
+- [ ] Context stack.
+- [ ] Device pairing.
+- [ ] Local multi-user input.
+- [ ] Runtime rebinding.
+- [ ] Binding override persistence.
+- [ ] Focus management.
+Editor functionality
+- [ ] Input Mapping Editor.
+- [ ] Action Map panel.
+- [ ] Actions and Bindings panel.
+- [ ] Properties panel.
+- [ ] Control picker.
+- [ ] Listen for Input.
+- [ ] Control Scheme editor.
+- [ ] Live action testing.
+- [ ] Input Debugger.
+- [ ] Undo and redo.
+Engine integration
+- [ ] Project Input Settings.
+- [ ] Play Mode integration.
+- [ ] Unified Engine API.
+- [ ] Action event registration.
+- [ ] Future C++ contract.
+- [ ] Future Lua contract.
+- [ ] Future XGraph contract.
+- [ ] CRXSH-compatible input consumption.
+- [ ] Editor/runtime separation.
+Verification
+- [ ] Focused automated tests pass.
+- [ ] Required builds succeed.
+- [ ] Essential integration tests pass.
+- [ ] Interactive editor verification recorded.
+- [ ] Hardware verification limitations documented.
+- [ ] No production placeholders.
+- [ ] Protected systems remain untouched.
+
+65. COMPLETION REPORT
+Create:
+
+BETA_TASK_011_GAMEPLAY_INPUT_SYSTEM.md
+
+Include:
+1. Implemented architecture.
+2. Source module organization.
+3. Supported devices.
+4. Control path specification.
+5. Native asset format.
+6. Action Map architecture.
+7. Input Action architecture.
+8. Binding architecture.
+9. Composite inventory.
+10. Interaction inventory.
+11. Processor inventory.
+12. Control Scheme architecture.
+13. Runtime input instance architecture.
+14. Input Component implementation.
+15. Input context switching.
+16. Local player input.
+17. Runtime rebinding.
+18. Input Mapping Editor.
+19. Input Debugger.
+20. Unified Engine API function inventory.
+21. Future scripting contracts.
+22. CRXSH integration contract.
+23. Build results.
+24. Automated test results.
+25. Interactive verification.
+26. Hardware verification limitations.
+27. Remaining genuine dependencies.
+28. Completed acceptance checklist.
+29. Final assignment status.
+Create developer documentation for actual implemented functionality.
+
+Permitted final statuses:
+
+COMPLETE: All mandatory assigned functionality is implemented and verified.
+
+BLOCKED: A genuine dependency or environmental limitation prevents completion after reasonable alternatives have been exhausted.
+
+66. FINAL EXECUTION DIRECTIVE
+Begin implementing the Gameplay Input System immediately.
+
+Build upon the existing low-level platform input foundation.
+
+Implement a complete native asset-driven architecture.
+
+Allow developers to create multiple independent Action Maps inside a single Input Action Asset.
+
+Create the dedicated Input Mapping Editor.
+
+Implement runtime action processing, device management, context switching and rebinding.
+
+Expose the complete implemented functionality through the Unified Engine API.
+
+Preserve all protected systems.
+
+Do not implement scripting-language runtimes yet.
+
+Do not proceed to Lume VFX.
+
+Continue implementation until the complete assigned Gameplay Input System is operational.
+
+Submit the completion report and await Task 012.
+
+END OF TASK 011.
+
+
+
+
+
+6. Future scripting integration
+Once we implement the scripting frameworks, all three languages should be able to consume the same input actions.
+C++
+auto move = Input::ReadVector2(
+    input, "Player", "Move"
+);
+
+
+
+
+Lua
+local move = Input.ReadVector2(
+    input, "Player", "Move"
+)
+
+
+
+
+
+XGraph Blueprint input nodes
+
+Future XGraph integration concept. Input events will provide typed values and execution signals through the Unified Engine API.The important architectural requirement is that the Input System must not need to be rewritten when XGraph, Lua, or C++ scripting is introduced.

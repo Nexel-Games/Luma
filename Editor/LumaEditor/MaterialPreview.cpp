@@ -117,6 +117,27 @@ bool MaterialPreview::RenderFrame(f32 yaw, f32 pitch, u32 width, u32 height,
         std::erase_if(m_instances,
                       [](const SceneInstance& instance) { return instance.mesh != kInvalidHandle; });
     }
+    // Camera for this framing. Computed here (before the cache early-out below)
+    // and stored so LastView/LastProjection stay current even when the frame is
+    // served from cache -- the Rig Builder projects/gizmos against these.
+    const f32 aspectC = static_cast<f32>(width) / static_cast<f32>(height);
+    const f32 halfFovC =
+        std::min(m_fovY, 2.0f * std::atan(std::tan(m_fovY * 0.5f) * aspectC)) * 0.5f;
+    const f32 distanceC = radius / std::sin(halfFovC) * 1.08f * std::clamp(zoom, 0.2f, 8.0f);
+    const Math::Vec3 toEyeC = Math::Normalize(Math::Vec3(
+        std::cos(pitch) * std::sin(yaw), std::sin(pitch), std::cos(pitch) * std::cos(yaw)));
+    const Math::Vec3 rightC =
+        Math::Normalize(Math::Cross(Math::Vec3(0.0f, 1.0f, 0.0f), toEyeC));
+    const Math::Vec3 upC = Math::Normalize(Math::Cross(toEyeC, rightC));
+    const Math::Vec3 targetC = center + rightC * (panX * radius) + upC * (panY * radius);
+    const Math::Vec3 eyeC = targetC + toEyeC * distanceC;
+    const f32 nearC = std::max(distanceC - radius * 4.0f, 0.01f);
+    const f32 farC = distanceC + radius * 8.0f + 50.0f;
+    m_lastView = Math::LookAt(eyeC, targetC, Math::Vec3(0.0f, 1.0f, 0.0f));
+    m_lastProj = Math::PerspectiveForViewport(m_fovY, static_cast<f32>(width),
+                                              static_cast<f32>(height), nearC, farC);
+    // World length that keeps the gizmo ~12% of the viewport height on screen.
+    m_lastGizmoScale = std::max(2.0f * distanceC * std::tan(m_fovY * 0.5f) * 0.12f, 1e-3f);
     if (key != 0) {
         // Content is synced now: any material / texture / mesh change bumped
         // the renderer's content revision.
@@ -130,17 +151,11 @@ bool MaterialPreview::RenderFrame(f32 yaw, f32 pitch, u32 width, u32 height,
         if (state.settle > 0) --state.settle;
         m_renderer.SetSnapshotTarget(key);
     }
-    const f32 aspect = static_cast<f32>(width) / static_cast<f32>(height);
-    const f32 halfFov = std::min(m_fovY, 2.0f * std::atan(std::tan(m_fovY * 0.5f) * aspect)) * 0.5f;
-    const f32 distance = radius / std::sin(halfFov) * 1.08f * std::clamp(zoom, 0.2f, 8.0f);
-    const Math::Vec3 toEye = Math::Normalize(Math::Vec3(std::cos(pitch) * std::sin(yaw), std::sin(pitch),
-                                                        std::cos(pitch) * std::cos(yaw)));
-    const Math::Vec3 cameraRight = Math::Normalize(Math::Cross(Math::Vec3(0.0f, 1.0f, 0.0f), toEye));
-    const Math::Vec3 cameraUp = Math::Normalize(Math::Cross(toEye, cameraRight));
-    const Math::Vec3 target = center + cameraRight * (panX * radius) + cameraUp * (panY * radius);
-    const Math::Vec3 eye = target + toEye * distance;
-
-    m_view.view = Math::LookAt(eye, target, Math::Vec3(0.0f, 1.0f, 0.0f));
+    // Reuse the camera computed above (stored in m_lastView/m_lastProj).
+    const Math::Vec3 toEye = toEyeC;
+    const Math::Vec3 eye = eyeC;
+    const Math::Vec3 target = targetC;
+    m_view.view = m_lastView;
     // Studio key light that follows the camera: above and to the left of the
     // view, so the visible side is always lit (the captured sky fills in).
     {
@@ -153,16 +168,14 @@ bool MaterialPreview::RenderFrame(f32 yaw, f32 pitch, u32 width, u32 height,
     }
     m_view.instances = m_instances.data();
     m_view.instanceCount = static_cast<u32>(m_instances.size());
-    m_view.nearZ = std::max(distance - radius * 4.0f, 0.01f);
-    m_view.farZ = distance + radius * 8.0f + 50.0f;
+    m_view.nearZ = nearC;
+    m_view.farZ = farC;
 
     Renderer2::DeferredSceneView frame;
     frame.cameraPosition = eye;
     frame.cameraDirection = Math::Normalize(target - eye);
     frame.viewMatrix = m_view.view;
-    frame.projectionMatrix = Math::PerspectiveForViewport(m_fovY, static_cast<f32>(width),
-                                                          static_cast<f32>(height),
-                                                          m_view.nearZ, m_view.farZ);
+    frame.projectionMatrix = m_lastProj;
     frame.viewProjectionMatrix = frame.projectionMatrix * frame.viewMatrix;
     frame.fov = m_fovY;
     m_view.fovYRadians = m_fovY;

@@ -28,7 +28,8 @@ struct Light {
     vec4 dirRange;  // xyz = direction, w = range
     vec4 color;     // rgb = color, w = intensity
     vec4 spot;      // x = cosInner, y = cosOuter, z = falloffExp, w = sourceRadius
-    vec4 area;      // x = sourceLength, y = rectWidth, z = rectHeight, w = flags
+    vec4 area;      // x = sourceLength, y = rectWidth, z = rectHeight, w = flags (1=one-sided)
+    vec4 extra;     // xyz = tube length axis (local X), w = unused
 };
 
 layout(set = LUMA_LIGHTING_SET, binding = LUMA_LIGHTING_BINDING) uniform LightingUBO {
@@ -382,7 +383,7 @@ vec3 LumaSurfaceLighting(vec3 worldPos, vec3 N, vec3 V, vec3 albedo, float metal
             // emitter line, so illumination runs along the whole length.
             bool isTube = light.posType.w > 2.5 && light.posType.w < 3.5 && light.area.x > 0.0;
             if (isTube) {
-                vec3 axis = normalize(light.dirRange.xyz);
+                vec3 axis = normalize(light.extra.xyz);
                 float halfLen = light.area.x * 0.5;
                 vec3 p0 = light.posType.xyz - axis * halfLen;
                 float proj = clamp(dot(worldPos - p0, axis), 0.0, light.area.x);
@@ -390,13 +391,27 @@ vec3 LumaSurfaceLighting(vec3 worldPos, vec3 N, vec3 V, vec3 albedo, float metal
             }
             float dist = max(length(toLight), 1e-4);
             lDir = toLight / dist;
-            // Physical distance falloff 1/(d^p + 1) (p = 2: inverse square; +1
-            // keeps it finite at the source), windowed smoothly to exactly
-            // zero at the attenuation radius (Unreal / Karis 2013).
-            float range = max(light.dirRange.w, 1e-3);
-            float ratio = dist / range;
-            float window = clamp(1.0 - ratio * ratio * ratio * ratio, 0.0, 1.0);
-            attenuation = (window * window) / (pow(dist, light.spot.z) + 1.0);
+            if (isTube) {
+                // Box light: the emitter's Length (X) / Width (Y) / Height (Z)
+                // ARE the lit region. Falloff goes to zero at the box faces, so
+                // the light fills the box and never bleeds past it (no sphere).
+                vec3 ax = normalize(light.extra.xyz);        // local X (length)
+                vec3 az = normalize(light.dirRange.xyz);     // focus axis
+                vec3 ay = normalize(cross(az, ax));          // local Y
+                vec3 d = worldPos - light.posType.xyz;
+                vec3 halfBox = max(light.area.xyz * 0.5, vec3(1e-3));
+                vec3 q = vec3(abs(dot(d, ax)), abs(dot(d, ay)), abs(dot(d, az))) / halfBox;
+                float boxWin = clamp(1.0 - max(max(q.x, q.y), q.z), 0.0, 1.0);
+                attenuation = boxWin * boxWin;
+            } else {
+                // Physical distance falloff 1/(d^p + 1) (p = 2: inverse square;
+                // +1 keeps it finite at the source), windowed smoothly to zero
+                // at the attenuation radius (Unreal / Karis 2013).
+                float range = max(light.dirRange.w, 1e-3);
+                float ratio = dist / range;
+                float window = clamp(1.0 - ratio * ratio * ratio * ratio, 0.0, 1.0);
+                attenuation = (window * window) / (pow(dist, light.spot.z) + 1.0);
+            }
 
             if (light.posType.w > 1.5 && light.posType.w < 2.5) {
                 // Spot cone: squared ramp between the outer and inner angles.
@@ -404,6 +419,15 @@ vec3 LumaSurfaceLighting(vec3 worldPos, vec3 N, vec3 V, vec3 albedo, float metal
                 float cone = clamp((theta - light.spot.y) /
                                    max(light.spot.x - light.spot.y, 1e-4), 0.0, 1.0);
                 attenuation *= cone * cone;
+            }
+
+            // One-sided emission (area.w flag): emit only into the hemisphere the
+            // light faces (its +Z). lDir points surface->light, which equals the
+            // facing direction (dirRange) for a surface on the emitting side, so
+            // dot > 0 there. Soft terminator avoids a hard edge.
+            if (light.area.w > 0.5) {
+                float emitDot = dot(lDir, normalize(light.dirRange.xyz));
+                attenuation *= smoothstep(0.0, 0.1, emitDot);
             }
         }
 

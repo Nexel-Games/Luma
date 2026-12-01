@@ -6,6 +6,9 @@
 #include "Luma/AssetImport/ImportMetadata.h"
 #include "Luma/Core/Log.h"
 
+#include <algorithm>
+#include <cctype>
+
 namespace Luma::Import {
 namespace {
 
@@ -223,7 +226,9 @@ std::optional<ImportSummary> ImportSession::TakeResult() {
     return summary;
 }
 
-std::unique_ptr<ImportSession> ImportSession::ForReimport(const std::filesystem::path& assetFile, std::string* err) {
+std::unique_ptr<ImportSession> ImportSession::ForReimport(const std::filesystem::path& assetFile,
+                                                         std::string* err,
+                                                         const std::filesystem::path& overrideSource) {
     if (err != nullptr) {
         *err = {};
     }
@@ -235,14 +240,35 @@ std::unique_ptr<ImportSession> ImportSession::ForReimport(const std::filesystem:
         return nullptr;
     }
     std::error_code io;
-    if (meta->sourceFile.empty() || !std::filesystem::exists(meta->sourceFile, io)) {
+    // Source relocation: the caller supplies a replacement source after the
+    // original was moved/renamed. Validate it before using it.
+    if (!overrideSource.empty()) {
+        if (!std::filesystem::exists(overrideSource, io) ||
+            !std::filesystem::is_regular_file(overrideSource, io)) {
+            if (err != nullptr) *err = "The chosen source file does not exist";
+            return nullptr;
+        }
+        // Keep the original format so a mesh asset can't be re-pointed at an image.
+        const std::filesystem::path origExt = std::filesystem::path(meta->sourceFile).extension();
+        std::string a = origExt.string(), b = overrideSource.extension().string();
+        std::transform(a.begin(), a.end(), a.begin(), ::tolower);
+        std::transform(b.begin(), b.end(), b.begin(), ::tolower);
+        if (!a.empty() && a != b) {
+            if (err != nullptr)
+                *err = "The chosen source must be a " + origExt.string() + " file (the original format)";
+            return nullptr;
+        }
+    }
+    const std::filesystem::path source =
+        overrideSource.empty() ? std::filesystem::path(meta->sourceFile) : overrideSource;
+    if (source.empty() || !std::filesystem::exists(source, io)) {
         if (err != nullptr) {
             *err = "Import source for '" + assetFile.filename().string() + "' is missing";
         }
         return nullptr;
     }
     auto session = std::make_unique<ImportSession>();
-    if (!session->Translate({meta->sourceFile}, err)) {
+    if (!session->Translate({source}, err)) {
         return nullptr;
     }
     RestoreSettings(session->Settings(), meta->settings, meta->type);

@@ -14,8 +14,8 @@ struct DeviceLimits {
     u64 maxStorageBufferRange = 0;     // maxStorageBufferRange (bytes)
 };
 
-// Bytes of one GpuLight in the light SSBO (5 * vec4).
-inline constexpr u64 kGpuLightSize = 80;
+// Bytes of one GpuLight in the light SSBO (6 * vec4).
+inline constexpr u64 kGpuLightSize = 96;
 
 // Clamp a desired RenderQuality's clustered-lighting parameters to what the GPU
 // can actually back (light SSBO + per-cluster index list fit maxStorageBufferRange;

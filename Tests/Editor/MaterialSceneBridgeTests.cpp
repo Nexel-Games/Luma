@@ -3,6 +3,7 @@
 
 #include <filesystem>
 #include <map>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -216,6 +217,39 @@ TEST_CASE("Bridge gives sections without a slot the Default Material", "[bridge]
     const u64 key = f.renderer.handles.begin()->first;
     CHECK(f.renderer.compiled.at(key).HasPass(GpuPass::GBuffer));
     CHECK(f.renderer.BlockHas(key, {0.8f, 0.1f, 0.1f}));
+}
+
+TEST_CASE("Bridge highlights every entity in a multi-selection", "[bridge]") {
+    BridgeFixture f;
+    MaterialLibrary lib(f.paths);
+    MeshRendererComponent a;
+    a.primitive = MeshPrimitive::Sphere;
+    MeshRendererComponent b;
+    b.primitive = MeshPrimitive::Sphere;
+    const Entity e0 = f.Spawn(a);
+    const Entity e1 = f.Spawn(b);
+    f.bridge.Sync(f.scene, f.renderer, lib, &f.registry);
+    f.bridge.FinishCompiles(f.renderer, lib);
+
+    std::vector<SceneInstance> out;
+    const Entity both[2] = {e0, e1};
+    f.bridge.BuildInstances(f.scene, std::span<const Entity>(both, 2), out);
+    REQUIRE(out.size() == 2);
+    CHECK(out[0].selected);  // the whole selection is outlined, not just the primary
+    CHECK(out[1].selected);
+
+    // Selecting only one highlights exactly one.
+    const Entity oneOnly[1] = {e1};
+    f.bridge.BuildInstances(f.scene, std::span<const Entity>(oneOnly, 1), out);
+    REQUIRE(out.size() == 2);
+    const int selectedCount = (out[0].selected ? 1 : 0) + (out[1].selected ? 1 : 0);
+    CHECK(selectedCount == 1);
+
+    // No selection: nothing is outlined.
+    f.bridge.BuildInstances(f.scene, std::span<const Entity>{}, out);
+    REQUIRE(out.size() == 2);
+    CHECK_FALSE(out[0].selected);
+    CHECK_FALSE(out[1].selected);
 }
 
 TEST_CASE("Bridge keeps extra slots on the component", "[bridge]") {

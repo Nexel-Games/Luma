@@ -173,6 +173,65 @@ bool VulkanMeshCache::SetLods(MeshHandle handle, const std::vector<MeshLodData>&
     return true;
 }
 
+bool VulkanMeshCache::Update(MeshHandle handle, const MeshData& mesh) {
+    if (handle >= m_entries.size() || !m_entries[handle].alive) return false;
+    if (m_pool == VK_NULL_HANDLE) return false;
+    if (mesh.vertices.empty() || mesh.indices.size() < 3) return false;
+
+    const u32 vertexCount = static_cast<u32>(mesh.vertices.size());
+    for (u32 index : mesh.indices) {
+        if (index >= vertexCount) {
+            LUMA_LOG_ERROR("MeshCache", "Rejected a dynamic update with index {} >= {} vertices",
+                           index, vertexCount);
+            return false;
+        }
+    }
+    const u32 indexCount = static_cast<u32>(mesh.indices.size());
+
+    std::vector<MeshSection> sections;
+    for (const MeshSection& s : mesh.sections) {
+        if (s.indexCount == 0 || s.indexOffset >= indexCount) continue;
+        MeshSection clamped = s;
+        clamped.indexCount = std::min(s.indexCount, indexCount - s.indexOffset);
+        sections.push_back(std::move(clamped));
+    }
+    if (sections.empty()) sections.push_back({0, indexCount, {}});
+
+    GpuBuffer newVertices = UploadBuffer(mesh.vertices.data(), sizeof(MeshVertex) * mesh.vertices.size(),
+                                         VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
+    GpuBuffer newIndices = UploadBuffer(mesh.indices.data(), sizeof(u32) * mesh.indices.size(),
+                                        VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
+    if (!newVertices.buffer || !newIndices.buffer) {
+        LUMA_LOG_ERROR("MeshCache", "Failed to allocate GPU buffers for a dynamic mesh update");
+        DestroyBuffer(m_device, newVertices);
+        DestroyBuffer(m_device, newIndices);
+        return false;
+    }
+
+    GpuMesh& gpu = m_entries[handle].mesh;
+    // Retire the old buffers (and any LODs) until no in-flight frame can use them.
+    if (gpu.vertices.buffer) m_retired.push_back({gpu.vertices});
+    if (gpu.indices.buffer) m_retired.push_back({gpu.indices});
+    for (GpuMesh::Lod& lod : gpu.lods) {
+        if (lod.indices.buffer) m_retired.push_back({lod.indices});
+    }
+    gpu.lods.clear();
+
+    gpu.vertices = newVertices;
+    gpu.indices = newIndices;
+    gpu.indexCount = indexCount;
+    gpu.vertexCount = vertexCount;
+    gpu.sections = std::move(sections);
+    gpu.boundsMin = gpu.boundsMax = mesh.vertices.front().position;
+    for (const MeshVertex& v : mesh.vertices) {
+        gpu.boundsMin = {std::min(gpu.boundsMin.x, v.position.x), std::min(gpu.boundsMin.y, v.position.y),
+                         std::min(gpu.boundsMin.z, v.position.z)};
+        gpu.boundsMax = {std::max(gpu.boundsMax.x, v.position.x), std::max(gpu.boundsMax.y, v.position.y),
+                         std::max(gpu.boundsMax.z, v.position.z)};
+    }
+    return true;
+}
+
 const GpuMesh* VulkanMeshCache::Get(MeshHandle handle) const {
     if (handle >= m_entries.size() || !m_entries[handle].alive) return nullptr;
     return &m_entries[handle].mesh;

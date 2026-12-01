@@ -10,6 +10,8 @@
 #include "Luma/Math/Math.h"
 #include <optional>
 
+#include "Luma/Asset/LumaAnimation.h"
+#include "Luma/Gizmo/TransformGizmo.h"
 #include "Luma/RHI/Renderer.h"  // TextureHandle
 #include "Luma/Rig/BoneMapping.h"
 #include "Luma/Rig/Migration.h"
@@ -91,6 +93,15 @@ public:
     std::function<bool(const std::string& clipPath, f64 time, bool looping,
                        std::vector<Math::Mat4>& outPose, f64& outDuration)>
         evalClip;
+    // The camera of the last viewport render (view, projection, and a world
+    // length that keeps the transform gizmo a constant on-screen size). Lets the
+    // window project control positions into the viewport and drive the gizmo so
+    // it lines up with the rendered image. Returns false until a frame exists.
+    std::function<bool(Math::Mat4& view, Math::Mat4& proj, f32& gizmoScale)> viewportCamera;
+    // Writes an authored animation clip to the project as a `.lanim` asset (the
+    // editor fills in the character's skeleton reference and rescans). Returns
+    // the saved virtual path on success, empty on failure.
+    std::function<std::string(const LumaAnimationClipData& clip)> saveAnimation;
 
     void Draw(Slate::Context& ui, const Slate::Rect& area);
 
@@ -136,6 +147,63 @@ private:
     void BuildRig();
     void Log(int severity, std::string text);
 
+    // --- Posing (move/rotate controls) -------------------------------------
+    // The local pose the viewport shows and the controls ride: the bind pose,
+    // an animation frame, or the user's edits. Empty = bind pose.
+    const std::vector<Math::Mat4>& EffectivePose() const;
+    // Ensures m_poseEdit is sized to the skeleton and seeded from the bind pose
+    // (called before an edit). Resets when the character changes.
+    void EnsurePoseEdit();
+    // Per-joint world transforms composed from `localPose` (bind when empty).
+    void ComposeJointWorld(const std::vector<Math::Mat4>& localPose,
+                           std::vector<Math::Mat4>& outWorld) const;
+    // The rig's controls moved onto `world` (each control rides the bone it
+    // drives); empty when there is no built rig.
+    std::vector<Rig::RigControl> ControlsOnPose(const std::vector<Math::Mat4>& world) const;
+    // The control nearest the mouse in the viewport (projected through the
+    // camera), or -1 when none is within the pick radius.
+    int PickControl(Slate::Context& ui, const Slate::Rect& body,
+                    const std::vector<Math::Mat4>& world) const;
+    // Runs the transform gizmo on the selected control's driven joint, writing
+    // the result back into m_poseEdit. Returns true while the gizmo is busy
+    // (hovered or dragging) so the viewport suppresses camera orbit.
+    bool UpdateGizmo(Slate::Context& ui, const Slate::Rect& body,
+                     std::vector<Math::Mat4>& world);
+    // Soft FK: distributes the driven joint's rotation (from `desiredWorld`)
+    // down the parent chain with a decaying share, so one control bends the
+    // whole region naturally. Writes m_poseEdit for the chain and updates
+    // `world`. Falls back to a rigid single-bone set when m_softFK is 0.
+    void ApplySoftFKRotation(int drivenJoint, const Math::Mat4& desiredWorld,
+                             std::vector<Math::Mat4>& world);
+    // Draws the gizmo for the selected control as a 2D overlay projected through
+    // the camera (lines up with the rendered image).
+    void DrawGizmoOverlay(Slate::Context& ui, const Slate::Rect& body,
+                          const std::vector<Math::Mat4>& world) const;
+    void ResetPose();
+
+    // --- Animation authoring (keyframe timeline) ---------------------------
+    // Advances authoring playback and keeps the edited pose in step with the
+    // playhead (once per frame, before the panels draw).
+    void UpdateAuthoring();
+    // The authored clip sampled at `time` into per-joint local transforms
+    // (bind pose for joints with no keys), honouring looping.
+    void EvaluateAuthorPose(f64 time, std::vector<Math::Mat4>& outLocal) const;
+    // Seeds the edit pose from the authored clip at the playhead (so scrubbing
+    // and playback show the animation, and edits start from the current frame).
+    void SeedPoseFromAuthor();
+    // Writes the current edited pose as keys at the playhead. `selectedOnly`
+    // keys just the selected control's bone; otherwise every posed bone.
+    void SetKeyAtPlayhead(bool selectedOnly);
+    // Removes keys at the playhead (selected bone, or all bones).
+    void DeleteKeyAtPlayhead(bool selectedOnly);
+    // Jumps the playhead to the previous/next keyframe across all tracks.
+    void StepToKey(bool forward);
+    bool JointHasKeyAt(int joint, f64 time) const;
+    bool AnyKeyAt(f64 time) const;
+    // Saves the authored clip as a project asset (reports to the Console).
+    void SaveAnimation();
+    void DrawTimelinePanel(Slate::Context& ui, const Slate::Rect& body);
+
     std::unique_ptr<Slate::DockSpace> m_dock;
     bool m_resetLayout = false;  // applied at the start of the next Draw
     RigBuilderCharacter m_character;  // refreshed once per Draw
@@ -174,6 +242,33 @@ private:
     bool m_loadedFromImport = false;  // the mapping/rig came from the persisted .lrig
     int m_selectedControl = -1;
     f32 m_rigScroll = 0.0f;
+
+    // Posing: the transform gizmo and the user-edited local pose (per joint),
+    // empty until the first edit. Camera of the last render (for projecting the
+    // gizmo and picking controls); valid once m_haveCamera is set.
+    TransformGizmo m_gizmo;
+    std::vector<Math::Mat4> m_poseEdit;  // empty = no edits (bind/anim pose)
+    std::string m_poseFor;               // character the edited pose belongs to
+    f32 m_softFK = 0.5f;                 // 0 = rigid single-bone, >0 bleeds rotation up the chain
+    Math::Mat4 m_camView = Math::Mat4::Identity();
+    Math::Mat4 m_camProj = Math::Mat4::Identity();
+    f32 m_camGizmoScale = 0.2f;
+    bool m_haveCamera = false;
+    bool m_pickedThisPress = false;  // the last LMB press selected a control (no orbit)
+
+    // Animation authoring: the clip being keyframed on this character (its own
+    // joint space), the playhead, transport and frame rate. Separate from the
+    // reference-clip playback below.
+    LumaAnimationClipData m_authorClip;
+    std::string m_authorFor;        // character the authored clip belongs to
+    f64 m_playhead = 0.0;           // seconds
+    f64 m_authorDuration = 2.0;     // clip length (seconds)
+    int m_authorFps = 30;           // frames per second (keys snap to frames)
+    bool m_authorPlaying = false;
+    bool m_authorLoop = true;
+    f32 m_timelineZoom = 1.0f;      // horizontal scale of the track area
+    f32 m_timelineScroll = 0.0f;    // vertical scroll of the track rows
+    f64 m_lastAuthorTick = -1.0;    // seconds; -1 until first frame
 
     // Animation panel (play a clip on the character via the rig).
     std::vector<RigClip> m_clips;

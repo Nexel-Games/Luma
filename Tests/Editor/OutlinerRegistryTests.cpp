@@ -85,6 +85,31 @@ TEST_CASE("Entity menu disables Duplicate for one-per-scene holders", "[outliner
     REQUIRE(FindChild(outliner.BuildEntityMenu(cube, ctx), "Duplicate")->enabled);
 }
 
+TEST_CASE("Entity menu toggles between Hide Actor and Show Actor by hidden state",
+          "[outliner][registry]") {
+    WorldOutlinerPanel outliner;
+    Scene scene;
+    Entity cube = Instantiate(scene, *EntityTemplates().Find("Cube"), {1});
+    Entity selected = kNullEntity;
+    bool hidden = false;
+    PanelContext ctx;
+    ctx.scene = &scene;
+    ctx.selected = &selected;
+    ctx.onHideEntities = [](Entity) {};
+    ctx.isEntityHidden = [&hidden](Entity) { return hidden; };
+
+    // Visible actor: the menu offers "Hide Actor", not "Show Actor".
+    auto menu = outliner.BuildEntityMenu(cube, ctx);
+    CHECK(FindChild(menu, "Hide Actor") != nullptr);
+    CHECK(FindChild(menu, "Show Actor") == nullptr);
+
+    // Hidden actor: the menu offers "Show Actor" so it can always be revealed.
+    hidden = true;
+    menu = outliner.BuildEntityMenu(cube, ctx);
+    CHECK(FindChild(menu, "Show Actor") != nullptr);
+    CHECK(FindChild(menu, "Hide Actor") == nullptr);
+}
+
 TEST_CASE("Editor images are registered by name with a glyph fallback", "[outliner][registry]") {
     REQUIRE(Editor::MenuIconByName("Light").glyph == Slate::Icon::Light);
     REQUIRE(Editor::MenuIconByName("NoSuchIcon").Empty());

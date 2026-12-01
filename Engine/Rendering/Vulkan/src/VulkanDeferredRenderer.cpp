@@ -276,6 +276,15 @@ bool VulkanDeferredRenderer::SetMeshLods(MeshHandle mesh, const std::vector<Mesh
     return true;
 }
 
+bool VulkanDeferredRenderer::UpdateDynamicMesh(MeshHandle mesh, const MeshData& data) {
+    for (MeshHandle primitive : m_primitiveMeshes) {
+        if (primitive == mesh) return false;  // never rewrite a shared built-in
+    }
+    if (!m_meshes->Update(mesh, data)) return false;
+    ++m_contentRevision;
+    return true;
+}
+
 void VulkanDeferredRenderer::ReleaseMesh(MeshHandle mesh) {
     for (MeshHandle primitive : m_primitiveMeshes) {
         if (primitive == mesh) return;  // built-in shapes stay resident
@@ -2912,7 +2921,8 @@ void VulkanDeferredRenderer::RenderScene(const Renderer2::DeferredSceneView& sce
         dst.area[0] = std::max(src.sourceLength, 0.0f) * areaScale;
         dst.area[1] = std::max(src.rectWidth, 0.0f) * areaScale;
         dst.area[2] = std::max(src.rectHeight, 0.0f) * areaScale;
-        dst.area[3] = 0.0f;
+        dst.area[3] = src.oneSided ? 1.0f : 0.0f;  // flags: x bit = one-sided
+        SetVec3(dst.extra, Math::Normalize(src.tubeAxis), 0.0f);  // tube length axis
         gpuLights[i] = dst;
         if (i < kMaxLights) lighting.lights[i] = dst;
     }

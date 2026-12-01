@@ -76,11 +76,12 @@ float ChooseSizeMultiplier(const std::string& slotKey)
     if (slotKey == "root") return 2.2f;
     if (slotKey == "pelvis" || slotKey == "chest" || slotKey == "chassis") return 1.5f;
     if (slotKey == "spine") return 1.3f;
-    // Finger segments are tiny bones: small controls so they don't swamp the hand.
+    // Finger segments are tiny bones (~2-3cm): very small controls so a whole
+    // hand of them doesn't become a tangle that swamps the hand.
     if (slotKey.find("thumb") != std::string::npos || slotKey.find("index") != std::string::npos ||
         slotKey.find("middle") != std::string::npos || slotKey.find("ring") != std::string::npos ||
         slotKey.find("pinky") != std::string::npos)
-        return 0.16f;
+        return 0.05f;
     if (slotKey.find("twist") != std::string::npos) return 0.3f;  // deform helpers
     if (slotKey.find("hand") != std::string::npos || slotKey.find("foot") != std::string::npos) return 0.75f;
     if (slotKey.find("toe") != std::string::npos) return 0.45f;

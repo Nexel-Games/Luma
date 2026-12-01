@@ -35,6 +35,38 @@ TEST_CASE("A mesh renderer's static mesh is saved with the scene", "[scene][mesh
     CHECK(found);
 }
 
+TEST_CASE("Landscape Asset Blend component round-trips with the scene", "[scene][mesh]") {
+    Scene scene;
+    const Entity rock = scene.CreateEntity("Rock");
+    auto& mr = scene.Registry().emplace<MeshRendererComponent>(rock);
+    mr.mesh = "/Game/Props/SM_Rock";
+    auto& ab = scene.Registry().emplace<LandscapeAssetBlendComponent>(rock);
+    ab.distance = 1.25f;
+    ab.strength = 0.6f;
+    ab.falloff = 3.0f;
+    ab.baseColor = true;
+    ab.roughness = false;
+    ab.terrainColor = {0.3f, 0.25f, 0.2f};
+
+    const std::string json = SceneSerializer::SaveToString(scene);
+    Scene loaded;
+    std::string err;
+    REQUIRE(SceneSerializer::LoadFromString(loaded, json, &err));
+    bool found = false;
+    for (Entity e : loaded.Registry().view<const LandscapeAssetBlendComponent>()) {
+        const auto& b = loaded.Registry().get<const LandscapeAssetBlendComponent>(e);
+        CHECK(b.distance == 1.25f);
+        CHECK(b.strength == 0.6f);
+        CHECK(b.falloff == 3.0f);
+        CHECK(b.baseColor);
+        CHECK_FALSE(b.roughness);
+        CHECK(b.terrainColor.x == 0.3f);
+        CHECK(b.terrainColor.z == 0.2f);
+        found = true;
+    }
+    CHECK(found);
+}
+
 TEST_CASE("Scenes saved before static meshes load with the primitive", "[scene][mesh]") {
     Scene scene;
     const Entity cube = scene.CreateEntity("Cube");

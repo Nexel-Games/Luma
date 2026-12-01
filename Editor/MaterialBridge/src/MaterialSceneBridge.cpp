@@ -66,6 +66,59 @@ u64 TextureKey(const std::string& path) { return Hash(path, 0x9e3779b97f4a7c15ul
 
 u64 MeshKey(std::string_view path) { return Hash(path, 0x6a09e667f3bcc909ull); }
 
+Material::AssetBlendSettings AssetBlendSettingsOf(const LandscapeAssetBlendComponent& ab) {
+    return {ab.distance, ab.strength, ab.falloff, ab.baseColor, ab.roughness, ab.terrainColor};
+}
+
+// Identifies an asset-blend material variant: base material + blend settings +
+// the current height-cache mapping (so a variant is reused across instances and
+// recompiled when any of these change).
+// A change-detecting hash of the terrain surface the asset blends toward.
+u64 TerrainSpecHash(const Material::LandscapeMaterialSpec* terrain, bool valid) {
+    if (!terrain || !valid) return 0;
+    u64 h = 0xD00Dull;
+    auto mixf = [&](f32 v) {
+        u32 b = 0;
+        std::memcpy(&b, &v, sizeof(b));
+        h = h * 1099511628211ull + b;
+    };
+    mixf(terrain->mappingScale);
+    for (const auto& L : terrain->layers) {
+        h = Hash(L.baseColorTexture, h);
+        h = h * 1099511628211ull + (L.enabled ? 1u : 0u);
+        mixf(L.slopeMin);
+        mixf(L.heightMin);
+        mixf(L.curvatureMin);
+    }
+    return h;
+}
+
+u64 AssetBlendKey(const std::string& basePath, const Material::AssetBlendSettings& s,
+                  const Material::LandscapeHeightCacheParams& c, u64 terrainHash) {
+    u64 h = Hash(basePath, 0xA55E7B1E'D00DF00Dull);
+    h = h * 1099511628211ull + terrainHash;
+    auto mix = [&](f32 v) {
+        u32 b = 0;
+        std::memcpy(&b, &v, sizeof(b));
+        h = h * 1099511628211ull + b;
+    };
+    mix(s.distance);
+    mix(s.strength);
+    mix(s.falloff);
+    h = h * 1099511628211ull + (s.baseColor ? 1u : 0u);
+    h = h * 1099511628211ull + (s.roughness ? 2u : 0u);
+    mix(s.terrainColor.x);
+    mix(s.terrainColor.y);
+    mix(s.terrainColor.z);
+    mix(c.originX);
+    mix(c.originZ);
+    mix(c.sizeX);
+    mix(c.sizeZ);
+    mix(c.heightBase);
+    mix(c.heightRange);
+    return h;
+}
+
 // Inspector label for a section: the material asset's name without its
 // M_/MI_ prefix ("/Game/M_Paint" -> "Paint"), the raw source name for
 // non-asset names ("lambert1"), else "Element N".
@@ -223,9 +276,37 @@ void MaterialSceneBridge::Sync(const Scene& scene, SceneRenderer& renderer,
             if (!m.material.empty()) used.push_back(SlotKey(m.material));
         }
     }
+    // Landscape materials (the landscape draws its streamed components with
+    // the component's material, and paint layers may name their own).
+    auto landscapes = scene.Registry().view<const LandscapeComponent>();
+    for (Entity e : landscapes) {
+        const auto& ls = landscapes.get<const LandscapeComponent>(e);
+        if (!ls.material.empty()) used.push_back(SlotKey(ls.material));
+    }
     std::sort(used.begin(), used.end());
     used.erase(std::unique(used.begin(), used.end()), used.end());
     for (const std::string& path : used) SyncMaterial(path, renderer, library);
+
+    // Landscape asset-blend variants: a blended copy of each asset-blend mesh's
+    // materials (routed to in BuildInstances). Only when the height cache exists.
+    if (m_landscapeCacheResident) {
+        for (Entity e : view) {
+            const auto* ab = scene.Registry().try_get<const LandscapeAssetBlendComponent>(e);
+            if (!ab) continue;
+            const auto& mr = view.get<const MeshRendererComponent>(e);
+            const Material::AssetBlendSettings s = AssetBlendSettingsOf(*ab);
+            const std::vector<MeshSectionInfo>* sections = mr.UsesMeshAsset() ? Sections(mr.mesh) : nullptr;
+            const u32 slots = sections ? static_cast<u32>(sections->size()) : 1;
+            for (u32 i = 0; i < slots; ++i) {
+                std::string base;
+                if (i < mr.materials.size() && !mr.materials[i].empty())
+                    base = mr.materials[i];
+                else if (sections && i < sections->size())
+                    base = (*sections)[i].defaultMaterial;
+                EnsureAssetBlendMaterial(SlotKey(base), s, renderer, library);
+            }
+        }
+    }
 }
 
 MaterialSceneBridge::MaterialSceneBridge() : m_shaderInclude(LUMA_SHADER_SOURCE_DIR) {}
@@ -529,6 +610,20 @@ std::string_view MaterialSceneBridge::Errors(std::string_view materialPath) cons
     return it == m_materials.end() ? std::string_view{} : std::string_view(it->second.reportedErrors);
 }
 
+GpuTextureHandle MaterialSceneBridge::SetRuntimeTexture(const std::string& path,
+                                                        const TextureUploadDesc& descIn, bool srgb,
+                                                        SceneRenderer& renderer) {
+    auto [it, inserted] = m_textures.try_emplace(path);
+    TextureEntry& entry = it->second;
+    if (!inserted && entry.handle != kInvalidHandle) return entry.handle;  // already resident
+    TextureUploadDesc desc = descIn;
+    desc.srgb = srgb;
+    entry.srgb = srgb;
+    entry.handle = renderer.UploadTexture(TextureKey(path), desc);
+    entry.failed = entry.handle == kInvalidHandle;
+    return entry.handle;
+}
+
 const MaterialSceneBridge::TextureEntry& MaterialSceneBridge::SyncTexture(
     const std::string& path, SceneRenderer& renderer, const AssetPathResolver& paths) {
     auto [it, inserted] = m_textures.try_emplace(path);
@@ -708,10 +803,15 @@ void MaterialSceneBridge::SyncAnimation(const std::string& path,
     }
 }
 
-void MaterialSceneBridge::BuildInstances(const Scene& scene, Entity selected,
+void MaterialSceneBridge::BuildInstances(const Scene& scene, std::span<const Entity> selection,
                                          std::vector<SceneInstance>& out) const {
     out.clear();
     m_rootMotionDeltas.clear();  // rebuilt below for Drive-mode actors
+    auto isSelected = [&](Entity e) {
+        for (Entity s : selection)
+            if (s == e) return true;
+        return false;
+    };
     auto view = scene.Registry().view<const TransformComponent, const MeshRendererComponent>();
     for (Entity e : view) {
         if (scene.Registry().all_of<EditorHiddenComponent>(e)) continue;
@@ -727,7 +827,7 @@ void MaterialSceneBridge::BuildInstances(const Scene& scene, Entity selected,
             SceneInstance inst;
             inst.model = view.get<const TransformComponent>(e).Matrix();
             inst.primitive = mr.primitive;
-            inst.selected = e == selected;
+            inst.selected = isSelected(e);
             inst.sectionCount = 1;
             const std::vector<MeshSectionInfo>* sections = nullptr;
             const MeshEntry* meshEntry = nullptr;
@@ -742,15 +842,21 @@ void MaterialSceneBridge::BuildInstances(const Scene& scene, Entity selected,
                 }
             }
             const u32 slots = std::min(inst.sectionCount, kMaxSectionMaterials);
+            const auto* ab =
+                m_landscapeCacheResident ? scene.Registry().try_get<const LandscapeAssetBlendComponent>(e) : nullptr;
             for (u32 s = 0; s < slots; ++s) {
                 // Override > the mesh's own material > the Default Material.
-                if (s < materialOverrides.size() && !materialOverrides[s].empty()) {
-                    inst.sectionMaterials[s] = HandleFor(materialOverrides[s]);
-                } else if (sections && s < sections->size()) {
-                    inst.sectionMaterials[s] = HandleFor((*sections)[s].defaultMaterial);
-                } else {
-                    inst.sectionMaterials[s] = kDefaultMaterialHandle;
+                std::string base;
+                if (s < materialOverrides.size() && !materialOverrides[s].empty())
+                    base = materialOverrides[s];
+                else if (sections && s < sections->size())
+                    base = (*sections)[s].defaultMaterial;
+                MaterialHandle handle = base.empty() ? kDefaultMaterialHandle : HandleFor(base);
+                if (ab) {
+                    const MaterialHandle variant = AssetBlendHandle(SlotKey(base), AssetBlendSettingsOf(*ab));
+                    if (variant != kInvalidHandle) handle = variant;
                 }
+                inst.sectionMaterials[s] = handle;
             }
             if (meshEntry != nullptr && meshEntry->skeletal &&
                 meshEntry->skinnedData && meshEntry->skeleton) {
@@ -1021,6 +1127,61 @@ MaterialHandle MaterialSceneBridge::EnsureFlatMaterial(SceneRenderer& renderer,
     return handle;
 }
 
+void MaterialSceneBridge::SetLandscapeCacheParams(const Material::LandscapeHeightCacheParams& params,
+                                                  bool resident,
+                                                  const Material::LandscapeMaterialSpec* terrain) {
+    m_landscapeCache = params;
+    m_landscapeCacheResident = resident;
+    m_landscapeTerrainSpecValid = terrain != nullptr;
+    if (terrain) m_landscapeTerrainSpec = *terrain;
+}
+
+MaterialHandle MaterialSceneBridge::EnsureAssetBlendMaterial(const std::string& basePath,
+                                                             const Material::AssetBlendSettings& settings,
+                                                             SceneRenderer& renderer,
+                                                             Material::MaterialLibrary& library) {
+    const u64 key = AssetBlendKey(basePath, settings, m_landscapeCache,
+                                  TerrainSpecHash(&m_landscapeTerrainSpec, m_landscapeTerrainSpecValid));
+    if (auto it = m_assetBlendMaterials.find(key); it != m_assetBlendMaterials.end()) return it->second;
+
+    // The base material wrapped with the contact blend toward the landscape.
+    Material::GraphMaterial material;
+    std::vector<Material::ParameterOverride> overrides;
+    std::optional<f32> clip;
+    std::optional<bool> twoSided;
+    u64 version = 0;
+    if (!ResolveGraph(basePath, library, material, overrides, clip, twoSided, version))
+        material = Material::GraphMaterial::MakeDefault();
+    Material::WrapMaterialWithAssetBlend(material, settings, m_landscapeCache,
+                                         std::string(Material::kLandscapeHeightCachePath),
+                                         m_landscapeTerrainSpecValid ? &m_landscapeTerrainSpec : nullptr);
+
+    GpuMaterialBuild build = BuildGpuMaterial(material, &library, overrides, clip, twoSided,
+                                              Shaders(library), "AssetBlend");
+    MaterialHandle handle = kDefaultMaterialHandle;
+    if (build.ok) {
+        for (usize i = 0; i < build.gpu.textures.size(); ++i) {
+            const std::string& texture = build.texturePaths[i];
+            if (!texture.empty())
+                build.gpu.textures[i].texture = SyncTexture(texture, renderer, library.Paths()).handle;
+        }
+        handle = renderer.UpdateMaterial(0xAB1E'0000'0000'0000ULL ^ key, build.gpu, build.block);
+    } else {
+        LUMA_LOG_WARN("Materials", "Asset-blend material compile failed for '{}': {}",
+                      basePath.empty() ? std::string(Material::kDefaultMaterialPath) : basePath, build.errors);
+    }
+    m_assetBlendMaterials.emplace(key, handle);
+    return handle;
+}
+
+MaterialHandle MaterialSceneBridge::AssetBlendHandle(const std::string& basePath,
+                                                     const Material::AssetBlendSettings& settings) const {
+    const auto it = m_assetBlendMaterials.find(
+        AssetBlendKey(basePath, settings, m_landscapeCache,
+                      TerrainSpecHash(&m_landscapeTerrainSpec, m_landscapeTerrainSpecValid)));
+    return it == m_assetBlendMaterials.end() ? kInvalidHandle : it->second;
+}
+
 void MaterialSceneBridge::Clear(SceneRenderer& renderer) {
     for (auto& [id, mesh] : m_meshes) {
         if (mesh.handle != kInvalidHandle) renderer.ReleaseMesh(mesh.handle);
@@ -1033,6 +1194,10 @@ void MaterialSceneBridge::Clear(SceneRenderer& renderer) {
             renderer.ReleaseMaterial(material.handle);
         }
     }
+    for (auto& [key, handle] : m_assetBlendMaterials) {
+        if (handle != kDefaultMaterialHandle && handle != kInvalidHandle) renderer.ReleaseMaterial(handle);
+    }
+    m_assetBlendMaterials.clear();
     m_meshes.clear();
     m_textures.clear();
     m_materials.clear();

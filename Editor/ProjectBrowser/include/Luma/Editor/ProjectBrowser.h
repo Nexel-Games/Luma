@@ -3,12 +3,15 @@
 #include <array>
 #include <filesystem>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "Luma/Project/Project.h"
+#include "Luma/Project/RecentProjects.h"
 #include "Luma/RHI/Renderer.h"
 #include "Luma/Slate/Context.h"
 #include "Luma/Slate/Image.h"
+#include "Luma/Slate/Menu.h"
 
 namespace Luma {
 
@@ -55,6 +58,15 @@ private:
     };
 
     void CreateFromInputs(BrowserResult& result);
+    // Records a just-opened/created project in the recent list and persists it.
+    void RegisterOpened(const std::filesystem::path& lumaFile);
+    // The .luma store path for the recent list (%LOCALAPPDATA%/LumaEngine).
+    static std::filesystem::path RecentStorePath();
+    std::vector<Slate::MenuEntry> BuildProjectMenu(const RecentProject& entry,
+                                                   BrowserResult& result);
+    // The project's latest saved scene preview (from its Intermediate cache),
+    // loaded once per browser session. Null when there is none yet.
+    const Slate::Image* ProjectPreview(const std::filesystem::path& projectFile);
 
     int m_tab = 1;  // 0 = Your Projects, 1 = New Project, 2 = About
     std::string m_name = "Ancient Simulation";
@@ -71,6 +83,13 @@ private:
     std::vector<ProjectEntry> m_projects;
     bool m_scanned = false;
     f32 m_projectScroll = 0.0f;
+
+    // Recent projects (persisted): the Your Projects tab, search and sorting.
+    RecentProjects m_recent{RecentStorePath()};
+    std::string m_search;
+    int m_sort = 0;                   // index into the sort modes
+    std::string m_pendingClipboard;   // path to copy to the clipboard next frame
+    std::unordered_map<std::string, Slate::Image> m_previewCache;  // by preview path
 
     Slate::Image m_logo;
     Renderer* m_renderer = nullptr;

@@ -121,6 +121,12 @@ struct SceneLight {
     f32 rectWidth = 1.0f;      // rect area light width
     f32 rectHeight = 1.0f;     // rect area light height
 
+    // Tube emitter length axis (entity local X); the tube is a line along this,
+    // independent of `direction` (its focus/aim). Only used for tube lights.
+    Math::Vec3 tubeAxis{1.0f, 0.0f, 0.0f};
+    // One-sided: emit only into the hemisphere facing `direction` (point/tube).
+    bool oneSided = false;
+
     // --- Sun disk (directional only; drives the sky sun disk) ---
     f32 sunDiskSizeDeg = 1.5f;
     f32 sunDiskIntensity = 1.0f;

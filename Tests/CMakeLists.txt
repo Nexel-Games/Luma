@@ -28,9 +28,12 @@ add_executable(LumaTests
     Rendering/VulkanMaterialLayoutTests.cpp
     Rendering/MaterialRenderTests.cpp
     Material/MaterialMigrationV4Tests.cpp
+    Material/LandscapeMaterialTests.cpp
     Tasks/TaskManagerTests.cpp
     Project/ProjectTests.cpp
     Project/ProjectFileTests.cpp
+    Project/ProjectManagementTests.cpp
+    Project/RecentProjectsTests.cpp
     Plugins/ManifestTests.cpp
     Plugins/DiscoveryTests.cpp
     Plugins/LifecycleTests.cpp
@@ -50,6 +53,7 @@ add_executable(LumaTests
     Scene/PrefabTests.cpp
     Scene/MeshRendererSerializationTests.cpp
     Scene/LightComponentSerializationTests.cpp
+    Scene/LandscapeSerializationTests.cpp
     Scene/AssetReferencesTests.cpp
     Scene/CameraComponentTests.cpp
     Scene/SceneTests.cpp
@@ -66,6 +70,9 @@ add_executable(LumaTests
     Rig/BoneMappingTests.cpp
     Rig/MigrationTests.cpp
     Rig/RetargetTests.cpp
+    Rig/SoftFKTests.cpp
+    Terrain/TerrainDataTests.cpp
+    Terrain/TerrainPartitionTests.cpp
     Slate/ThemeTests.cpp
     Slate/DrawListTests.cpp
     Slate/IconTests.cpp
@@ -119,6 +126,8 @@ add_executable(LumaTests
     Editor/PrefabAssetEditorTests.cpp
     Editor/InspectorRegistryTests.cpp
     Editor/OutlinerRegistryTests.cpp
+    Editor/EditorHistoryTests.cpp
+    ${CMAKE_SOURCE_DIR}/Editor/LumaEditor/EditorHistory.cpp
     Editor/EditorFrameworkTests.cpp
     Editor/ProjectSettingsTests.cpp
     Editor/PluginsWindowTests.cpp
@@ -157,9 +166,12 @@ add_executable(LumaTests
     Rendering/VulkanTextureCacheTests.cpp
     Rendering/VulkanUITextureTests.cpp
     Rendering/VulkanMaterialSystemTests.cpp
+    API/RegistryTests.cpp
+    API/SceneApiTests.cpp
+    API/RuntimeApiTests.cpp
     Fixtures/GenerateMaterialShowcase.cpp)
 
-target_link_libraries(LumaTests PRIVATE Luma::Core Luma::Jobs Luma::Tasks Luma::Project Luma::Plugins Luma::EditorPlugins Luma::CodeEditor Luma::Serialization Luma::Scene Luma::Slate Luma::UIRuntime Luma::Asset Luma::Audio Luma::VFS Luma::Material Luma::MaterialCompiler Luma::ShaderCompiler Luma::AssetImport Luma::PanelContentBrowserForTest Luma::PanelConsole Luma::Gizmo Luma::Mesh Luma::MaterialBridge Luma::PanelMaterialEditor Luma::PanelInspector Luma::PanelWorldOutliner Luma::PanelProjectSettings Luma::PanelBackgroundTasks Luma::PanelImportDialog Luma::PanelViewport Luma::RenderVulkan Luma::MaterialEditors Luma::GraphEditor Luma::AssetWindows Luma::CanvasEditor Luma::GraphicsSettings Luma::Profiling Luma::Rig Catch2::Catch2WithMain)
+target_link_libraries(LumaTests PRIVATE Luma::EngineAPI Luma::Core Luma::Jobs Luma::Tasks Luma::Project Luma::Plugins Luma::EditorPlugins Luma::CodeEditor Luma::Serialization Luma::Scene Luma::Slate Luma::UIRuntime Luma::Asset Luma::Audio Luma::VFS Luma::Material Luma::MaterialCompiler Luma::ShaderCompiler Luma::AssetImport Luma::PanelContentBrowserForTest Luma::PanelConsole Luma::Gizmo Luma::Mesh Luma::MaterialBridge Luma::PanelMaterialEditor Luma::PanelInspector Luma::PanelWorldOutliner Luma::PanelProjectSettings Luma::PanelBackgroundTasks Luma::PanelImportDialog Luma::PanelViewport Luma::RenderVulkan Luma::MaterialEditors Luma::GraphEditor Luma::AssetWindows Luma::CanvasEditor Luma::GraphicsSettings Luma::Profiling Luma::Rig Luma::Terrain Catch2::Catch2WithMain)
 
 set_target_properties(LumaTests PROPERTIES FOLDER "Tests")
 
@@ -270,5 +282,5 @@ target_compile_definitions(LumaTests PRIVATE
     LUMA_SHADER_SOURCE_DIR="${CMAKE_SOURCE_DIR}/Engine/Rendering/Vulkan/shaders")
 
 # Backend tests drive the Vulkan module's internal classes on a real device.
-target_include_directories(LumaTests PRIVATE ${CMAKE_SOURCE_DIR}/Engine/Rendering/Vulkan/src ${CMAKE_SOURCE_DIR}/ThirdParty/stb)
+target_include_directories(LumaTests PRIVATE ${CMAKE_SOURCE_DIR}/Engine/Rendering/Vulkan/src ${CMAKE_SOURCE_DIR}/ThirdParty/stb ${CMAKE_SOURCE_DIR}/Editor/LumaEditor)
 target_link_libraries(LumaTests PRIVATE Vulkan::Vulkan Luma::Renderer)

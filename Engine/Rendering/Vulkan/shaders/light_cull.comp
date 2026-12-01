@@ -14,7 +14,8 @@ struct Light {
     vec4 dirRange;  // xyz dir, w range
     vec4 color;
     vec4 spot;      // z falloffExp, w sourceRadius
-    vec4 area;      // x sourceLength, y rectWidth, z rectHeight
+    vec4 area;      // x sourceLength, y rectWidth, z rectHeight, w flags
+    vec4 extra;     // xyz tube length axis (stride must match GpuLight)
 };
 
 layout(std430, set = 0, binding = 0) readonly buffer Aabbs { ClusterAABB clusters[]; } aabbs;

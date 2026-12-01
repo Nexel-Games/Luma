@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdlib>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -19,6 +20,9 @@
 #include <initializer_list>
 #include <limits>
 #include <map>
+#include <memory>
+#include <sstream>
+#include <utility>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -36,6 +40,9 @@
 #include "Luma/Asset/LumaAnimation.h"
 #include "Luma/Asset/LumaSkeletalMesh.h"
 #include "Luma/Rig/Retarget.h"
+#include "Luma/Terrain/TerrainData.h"
+#include "Luma/Terrain/TerrainMesh.h"
+#include "Luma/Terrain/TerrainBrush.h"
 #include "RigRetarget.h"
 #include "Luma/Scene/AnimationSystem.h"
 #include "Luma/Asset/ThumbnailRenderer.h"
@@ -66,6 +73,8 @@
 #include "Luma/Scene/ComponentRegistry.h"
 #include "Luma/Scene/SceneSystems.h"
 #include "Luma/Scene/EntityTemplates.h"
+#include "Luma/CRXSH/Engine/PhysicsRegistration.h"
+#include "Luma/CRXSH/Engine/PhysicsDebugDraw.h"
 #include "Luma/VFS/VFS.h"
 #include "Luma/Renderer/DeferredSceneView.h"
 #include "Luma/Rendering/Vulkan/VulkanDeferredRenderer.h"
@@ -164,6 +173,11 @@ EditorScreen::EditorScreen(const std::filesystem::path& projectFile)
             pluginRoots.push_back(vfs.RootPath(VFS::Root::Engine).parent_path() / "Plugins");
         }
         if (m_project) pluginRoots.push_back(m_project->RootDir() / "Plugins");
+        // CRXSH Physics: register its components and the play-mode scene system
+        // into the global registries before plugins load (re-assigning releases
+        // any previous registration, so this is safe if init runs again).
+        m_physicsRegistrations = RegisterCrxshPhysics();
+
         Plugins::PluginHostServices host;
         host.components = &Components();
         host.sceneSystems = &SceneSystems();
@@ -224,6 +238,8 @@ EditorScreen::EditorScreen(const std::filesystem::path& projectFile)
         // operate on the same persisted scene instead of an in-memory fallback.
         SaveScene();
     }
+    // Track the scene opened at startup so it appears under File > Open Recent.
+    if (m_project && !m_scenePath.empty()) RegisterRecentScene(m_scenePath);
 
     // Wire the content browser to an asset registry rooted at the project's
     // Assets/ folder (source assets live directly at the project root, not in
@@ -356,6 +372,8 @@ bool EditorScreen::LoadScene() {
     }
     m_selected = kNullEntity;
     m_selection.clear();
+    m_history.Clear();  // closures captured entities/heights of the old scene
+    m_landscapeEditCapturing = false;
     ShowAllActors();
     m_outlinerPanel.ClearSelection();
     m_inspectorPanel.ClosePopups();
@@ -2532,8 +2550,11 @@ void EditorScreen::SaveScene() {
     std::filesystem::create_directories(path.parent_path(), ec);
     std::string err;
     if (SceneSerializer::SaveToFile(ActiveScene(), path, &err)) {
+        m_history.MarkSaved();  // undoing back to here clears the modified state
+        CaptureSceneThumbnail();  // refresh the scene's Content Browser preview
         LUMA_USER_INFO("Scene", "Saved scene '{}'", ProjectRelative(path));
     } else {
+        // A failed save must not mark the document saved.
         LUMA_USER_ERROR("Scene", "Failed to save scene '{}': {}", ProjectRelative(path),
                        err);
     }
@@ -2593,13 +2614,131 @@ void EditorScreen::FinalizeProjectPreview() {
     std::filesystem::remove(fullPath, ec);
 }
 
+void EditorScreen::CaptureSceneThumbnail() {
+    // Called only when a scene is saved (explicit Save or New Scene): the saved
+    // camera position is what becomes the thumbnail.
+    if (!m_project || !m_renderer || m_scenePath.empty() || m_runner.PlayScene()) return;
+    std::error_code ec;
+    const std::filesystem::path cacheDir = ThumbnailManager::Get().GetCacheDirectory();
+    std::filesystem::create_directories(cacheDir, ec);
+    m_scenePreviewScene = m_scenePath;
+    m_scenePreviewTarget = ThumbnailManager::SceneThumbnailSource(m_scenePath);
+    m_scenePreviewFull = cacheDir / "scene_capture.full.png";
+    std::filesystem::remove(m_scenePreviewFull, ec);
+    m_renderer->CaptureFrame(m_scenePreviewFull.string());  // writes the window next frame
+    m_scenePreviewPending = true;
+    m_scenePreviewDelay = 2;    // let the renderer render + write the capture
+    m_scenePreviewWait = 240;   // give up after ~4s at 60fps
+}
+
+void EditorScreen::UpdateSceneThumbnailCapture() {
+    if (!m_scenePreviewPending) return;
+    if (m_scenePreviewDelay > 0) {
+        --m_scenePreviewDelay;
+        return;
+    }
+    std::error_code ec;
+    if (!std::filesystem::exists(m_scenePreviewFull, ec)) {
+        if (--m_scenePreviewWait <= 0) m_scenePreviewPending = false;  // give up
+        return;
+    }
+    u32 sw = 0, sh = 0;
+    std::vector<u8> pixels;
+    if (!Slate::LoadImagePixels(m_scenePreviewFull.string(), sw, sh, pixels)) {
+        if (--m_scenePreviewWait <= 0) {  // give up; the file may be mid-write
+            std::filesystem::remove(m_scenePreviewFull, ec);
+            m_scenePreviewPending = false;
+        }
+        return;
+    }
+    m_scenePreviewPending = false;
+    std::filesystem::remove(m_scenePreviewFull, ec);
+
+    // The viewport region within the captured window.
+    const Rect vp = m_viewportPanel.Rect();
+    u32 vx = std::min<u32>(sw, static_cast<u32>(std::max(0.0f, vp.x)));
+    u32 vy = std::min<u32>(sh, static_cast<u32>(std::max(0.0f, vp.y)));
+    u32 vw = std::min<u32>(sw - vx, static_cast<u32>(std::max(1.0f, vp.w)));
+    u32 vh = std::min<u32>(sh - vy, static_cast<u32>(std::max(1.0f, vp.h)));
+    // Exclude the floating toolbar at the top of the viewport.
+    const u32 toolbarClear = std::min(vh / 2, 48u);
+    vy += toolbarClear;
+    vh -= toolbarClear;
+    if (vw == 0 || vh == 0) return;
+    // Centered square crop (so the square Content Browser tile is not squished).
+    const u32 side = std::min(vw, vh);
+    const u32 ox = vx + (vw - side) / 2;
+    const u32 oy = vy + (vh - side) / 2;
+    const u32 d = std::min<u32>(256, side);
+    if (d == 0) return;
+    std::vector<u8> out(static_cast<usize>(d) * d * 4);
+    for (u32 ry = 0; ry < d; ++ry) {
+        for (u32 rx = 0; rx < d; ++rx) {
+            const u32 srcx = ox + std::min(side - 1, rx * side / d);
+            const u32 srcy = oy + std::min(side - 1, ry * side / d);
+            const u8* s = pixels.data() + (static_cast<usize>(srcy) * sw + srcx) * 4;
+            u8* dst = out.data() + (static_cast<usize>(ry) * d + rx) * 4;
+            std::memcpy(dst, s, 4);
+        }
+    }
+    stbi_write_png(m_scenePreviewTarget.string().c_str(), static_cast<int>(d),
+                   static_cast<int>(d), 4, out.data(), static_cast<int>(d) * 4);
+    // Regenerate the scene asset's Content Browser thumbnail from the new capture.
+    if (const AssetData* a = m_assetRegistry.LookupByPath(m_scenePreviewScene))
+        ThumbnailManager::Get().DirtyThumbnail(a->id);
+    // Publish the same image as the project's preview (Project Browser card).
+    if (m_project) {
+        const std::filesystem::path projDir = m_project->IntermediateDir() / "Thumbnails";
+        std::filesystem::create_directories(projDir, ec);
+        stbi_write_png((projDir / "ProjectPreview.png").string().c_str(), static_cast<int>(d),
+                       static_cast<int>(d), 4, out.data(), static_cast<int>(d) * 4);
+    }
+}
+
 void EditorScreen::CreateActor(const std::string& templateId) {
     const EntityTemplate* t = EntityTemplates().Find(templateId);
     if (!t) {
         LUMA_USER_ERROR("Scene", "Cannot create '{}': no such entity template", templateId);
         return;
     }
-    SelectOnly(Instantiate(ActiveScene(), *t, {m_nextNumber++}));
+    const Entity e = Instantiate(ActiveScene(), *t, {m_nextNumber++});
+    SelectOnly(e);
+    RecordCreatedEntities({e}, "Create " + (t->displayName.empty() ? t->id : t->displayName));
+}
+
+void EditorScreen::RecordCreatedEntities(const std::vector<Entity>& created,
+                                         const std::string& label) {
+    // One undoable step for entities the editor just created (place actor,
+    // duplicate, paste). Each created subtree is snapshotted by value through the
+    // actor clipboard (serialized components, no raw pointers), so undo removes
+    // it and redo recreates it — recreation reuses the snapshot's names and
+    // structure. A live-id handle lets redo's new entity be removed by a later
+    // undo.
+    if (m_history.Applying() || created.empty()) return;
+    m_history.BeginTransaction(label);
+    for (Entity root : created) {
+        if (!ActiveScene().IsValid(root)) continue;
+        auto clip = std::make_shared<ActorClipboard>();
+        if (!clip->Copy(ActiveScene(), {root})) continue;  // e.g. a one-per-scene holder
+        const Entity parent = ParentOf(ActiveScene(), root);
+        auto live = std::make_shared<Entity>(root);
+        m_history.Push(
+            label,
+            [this, live] {
+                if (ActiveScene().IsValid(*live)) {
+                    if (m_selected == *live || IsDescendantOf(ActiveScene(), *live, m_selected))
+                        m_selected = kNullEntity;
+                    DestroySubtree(ActiveScene(), *live);
+                }
+                *live = kNullEntity;
+            },
+            [this, clip, parent, live] {
+                auto pasted = clip->Paste(
+                    ActiveScene(), ActiveScene().IsValid(parent) ? parent : kNullEntity, {});
+                *live = pasted.empty() ? kNullEntity : pasted.front();
+            });
+    }
+    m_history.CommitTransaction();
 }
 
 void EditorScreen::ReportMissingComponentPlugins() {
@@ -2636,11 +2775,39 @@ Editor::Panels::PanelContext EditorScreen::BuildPanelContext() {
     ctx.view = &m_view;
     ctx.gizmoScale = &m_gizmoScale;
     ctx.gizmo = &m_gizmo;
+    ctx.gizmoDragging = m_gizmo.Dragging();
     ctx.drawViewportCanvas = [this](Slate::Context& ui, const Rect& viewport) {
         DrawWorldSpaceCanvases(ui, viewport);
     };
     ctx.onCreateEntity = [this](const std::string& templateId) { CreateActor(templateId); };
     ctx.onSaveScene = [this] { SaveScene(); };
+    ctx.landscapeMode = m_levelMode == LevelMode::Landscape;
+    ctx.onCreateLandscape = [this] { CreateLandscape(); };
+    ctx.onLandscapeHover = [this](const Math::Vec3& origin, const Math::Vec3& direction) {
+        Math::Vec3 hit;
+        const bool valid = Math::Dot(direction, direction) > 1e-12f &&
+                           m_landscapeSystem.Raycast(ActiveScene(), origin, direction, hit);
+        m_landscapeSystem.SetHover(valid, hit);
+    };
+    ctx.onLandscapeStroke = [this](const Math::Vec3& origin, const Math::Vec3& direction, bool invert) {
+        LandscapeStroke(origin, direction, invert);
+    };
+    ctx.onLandscapeStrokeEnd = [this] {
+        m_landscapeStrokeActive = false;
+        m_landscapeSystem.EndStroke(ActiveScene());
+        using Editor::Panels::LandscapeTool;
+        const char* label = "Sculpt";
+        switch (m_landscapePanel.Brush().tool) {
+            case LandscapeTool::Sculpt: label = "Sculpt"; break;
+            case LandscapeTool::Erase: label = "Erase"; break;
+            case LandscapeTool::Smooth: label = "Smooth"; break;
+            case LandscapeTool::Flatten: label = "Flatten"; break;
+            case LandscapeTool::Noise: label = "Noise"; break;
+            case LandscapeTool::Erosion: label = "Erosion"; break;
+            case LandscapeTool::Ramp: label = "Ramp"; break;
+        }
+        LandscapeRecordHeightEdit(label);
+    };
     ctx.onImportAssets = [this](const std::filesystem::path& folder) {
         ImportAssetsInto(folder);
     };
@@ -2669,15 +2836,26 @@ Editor::Panels::PanelContext EditorScreen::BuildPanelContext() {
     ctx.onCreateChild = [this](Entity e) { CreateEmptyChild(e); };
     ctx.onSelectChildren = [this](Entity e) { SelectChildren(e); };
     ctx.onMoveToRoot = [this](Entity e) { MoveToRoot(e); };
+    ctx.onRenameEntity = [this](Entity e, const std::string& name) { RenameEntity(e, name); };
+    ctx.onAddComponent = [this](Entity e, const std::string& id, int variant) {
+        AddComponentUndoable(e, id, variant);
+    };
+    ctx.onRemoveComponent = [this](Entity e, const std::string& id) { RemoveComponentUndoable(e, id); };
+    ctx.onResetComponent = [this](Entity e, const std::string& id) { ResetComponentUndoable(e, id); };
+    ctx.onReparentEntity = [this](Entity child, Entity parent) { ReparentEntity(child, parent); };
+    ctx.onCreateParent = [this](Entity e) { CreateParentForSelection(e); };
     ctx.onHideEntities = [this](Entity e) { HideEntities(e); };
     ctx.onShowAllActors = [this] { ShowAllActors(); };
     ctx.isEntityHidden = [this](Entity e) { return IsHidden(e); };
     ctx.entityHasChildren = [this](Entity e) { return !ChildrenOf(ActiveScene(), e).empty(); };
     ctx.entityIsRoot = [this](Entity e) { return ParentOf(ActiveScene(), e) == kNullEntity; };
     ctx.selection = &m_selection;
+    ctx.propertyEdit = &m_propEdit;  // InspectorRows reports edits here for undo
     ctx.onPickRay = [this](const Math::Vec3& origin, const Math::Vec3& dir) {
         SelectOnly(PickEntity(origin, dir));
     };
+    ctx.onTransformBegin = [this] { BeginTransformEdit(); };
+    ctx.onTransformEnd = [this](bool committed) { EndTransformEdit(committed); };
     ctx.materials = m_materials.get();
     ctx.jobs = m_jobs;
     ctx.tasks = m_tasks;
@@ -2891,6 +3069,308 @@ Editor::Panels::PanelContext EditorScreen::BuildPanelContext() {
     return ctx;
 }
 
+void EditorScreen::CreateLandscape() {
+    auto view = ActiveScene().Registry().view<LandscapeComponent>();
+    if (view.begin() != view.end()) {
+        SelectOnly(*view.begin());
+        LUMA_USER_WARN("Landscape", "This level already has a landscape; delete it to create a new one");
+        return;
+    }
+    // No material chosen = no layers (the Default Material); the user adds an
+    // auto material and its layers on the Paint tab.
+    const Editor::Panels::NewLandscapeSettings& s = m_landscapePanel.NewSettings();
+
+    Entity entity = ActiveScene().CreateEntity(UniqueEntityName(ActiveScene(), "Landscape"));
+    auto& tf = ActiveScene().Registry().get<TransformComponent>(entity);
+    tf.position = s.location;
+    tf.rotationEuler = s.rotation;
+    tf.scale = s.scale;
+    auto& ls = ActiveScene().Registry().emplace<LandscapeComponent>(entity);
+    ls.sectionSize = std::clamp(s.sectionSize, 1u, 255u);
+    ls.componentsX = std::clamp(s.componentsX, 1u, 64u);
+    ls.componentsY = std::clamp(s.componentsY, 1u, 64u);
+    ls.quadSize = std::max(s.quadSize, 0.01f);
+    ls.heightScale = std::max(s.heightScale, 1.0f);
+    ls.gridSize = std::max(s.gridSize, 1u);
+    ls.regionSize = std::max(s.regionSize, 1u);
+    ls.streamingDistance = std::max(s.streamingDistance, 1.0f);
+    ls.material = s.material;
+    Editor::LandscapeSystem::InitializeFlat(ls);
+    SelectOnly(entity);
+    // Big landscapes need a far plane that reaches across them.
+    const f32 span = std::max(ls.ExtentX() * s.scale.x, ls.ExtentY() * s.scale.z);
+    m_farZ = std::max(m_farZ, std::min(span * 2.0f, 200000.0f));
+    RecordLandscapeCreated(entity);
+    LUMA_USER_INFO("Landscape", "Created a {}x{} landscape ({}x{} components of {} quads)", ls.VertsX(), ls.VertsY(),
+                   ls.componentsX, ls.componentsY, ls.sectionSize);
+}
+
+void EditorScreen::SyncLandscapeHeightCache(const LandscapeComponent& ls, Entity entity,
+                                            SceneRenderer& renderer) {
+    const Terrain::TerrainData* terrain = m_landscapeSystem.Terrain();
+    if (!terrain || terrain->Heights().empty()) return;
+    // World mapping from the landscape's placement (axis-aligned: origin = the
+    // entity's world position, extent from the component).
+    Math::Vec3 origin{0.0f, 0.0f, 0.0f};
+    if (const auto* tf = ActiveScene().Registry().try_get<TransformComponent>(entity)) origin = tf->position;
+    m_landscapeHeightCacheParams = Material::MakeLandscapeHeightCacheParams(
+        origin.x, origin.z, ls.ExtentX(), ls.ExtentY(), ls.heightScale);
+    // The landscape surface an asset blends toward (evaluated per-layer).
+    m_landscapeTerrainSpecValid = false;
+    if (!ls.material.empty() && m_materials) {
+        if (const Material::GraphMaterial* gm = m_materials->GetGraphMaterial(ls.material)) {
+            if (const auto spec = Material::ReadLandscapeMaterialSpec(*gm)) {
+                m_landscapeTerrainSpec = *spec;
+                m_landscapeTerrainSpecValid = true;
+            }
+        }
+    }
+    // The u16 height field is the texture: upload it verbatim as R16 (linear).
+    TextureUploadDesc desc;
+    desc.width = terrain->VertsX();
+    desc.height = terrain->VertsY();
+    desc.format = TexturePixelFormat::R16;
+    desc.srgb = false;
+    desc.pixels = terrain->Heights().data();
+    const GpuTextureHandle handle =
+        m_bridge.SetRuntimeTexture(std::string(Material::kLandscapeHeightCachePath), desc, false, renderer);
+    const bool resident = handle != kInvalidHandle;
+    if (resident && !m_landscapeHeightCacheResident) {
+        LUMA_USER_INFO("Landscape",
+                       "Asset-blend height cache ready at '{}' ({}x{}). Height Sample mapping — "
+                       "origin ({:.1f}, {:.1f}), size ({:.1f} x {:.1f}), base {:.1f}, range {:.1f}.",
+                       Material::kLandscapeHeightCachePath, desc.width, desc.height,
+                       m_landscapeHeightCacheParams.originX, m_landscapeHeightCacheParams.originZ,
+                       m_landscapeHeightCacheParams.sizeX, m_landscapeHeightCacheParams.sizeZ,
+                       m_landscapeHeightCacheParams.heightBase, m_landscapeHeightCacheParams.heightRange);
+    }
+    m_landscapeHeightCacheResident = resident;
+}
+
+void EditorScreen::LandscapeBeginHeightEdit() {
+    const Terrain::TerrainData* t = m_landscapeSystem.Terrain();
+    if (!t || m_history.Applying()) {
+        m_landscapeEditCapturing = false;
+        return;
+    }
+    m_landscapeHeightsBefore = t->Heights();  // snapshot the whole field once per stroke
+    m_landscapeEditCapturing = true;
+}
+
+void EditorScreen::LandscapeRecordHeightEdit(const char* label) {
+    if (!m_landscapeEditCapturing) return;
+    m_landscapeEditCapturing = false;
+    const Terrain::TerrainData* t = m_landscapeSystem.Terrain();
+    if (!t) return;
+    const std::vector<u16>& after = t->Heights();
+    std::vector<u16> before;
+    before.swap(m_landscapeHeightsBefore);
+    if (before.empty() || before.size() != after.size()) return;
+
+    Entity e = kNullEntity;
+    for (Entity c : ActiveScene().Registry().view<LandscapeComponent>()) {
+        e = c;
+        break;
+    }
+    if (!ActiveScene().IsValid(e)) return;
+    const LandscapeComponent& ls = ActiveScene().Registry().get<LandscapeComponent>(e);
+    const u32 vertsX = ls.VertsX(), vertsY = ls.VertsY();
+    if (static_cast<usize>(vertsX) * vertsY != after.size()) return;
+
+    // Bounding rectangle of the changed vertices.
+    u32 minX = vertsX, minY = vertsY, maxX = 0, maxY = 0;
+    bool any = false;
+    for (u32 y = 0; y < vertsY; ++y) {
+        for (u32 x = 0; x < vertsX; ++x) {
+            const usize i = static_cast<usize>(y) * vertsX + x;
+            if (before[i] != after[i]) {
+                any = true;
+                minX = std::min(minX, x);
+                maxX = std::max(maxX, x);
+                minY = std::min(minY, y);
+                maxY = std::max(maxY, y);
+            }
+        }
+    }
+    if (!any) return;
+    const u32 w = maxX - minX + 1, h = maxY - minY + 1;
+    std::vector<u16> beforeRect(static_cast<usize>(w) * h), afterRect(static_cast<usize>(w) * h);
+    for (u32 j = 0; j < h; ++j) {
+        for (u32 i = 0; i < w; ++i) {
+            const usize src = static_cast<usize>(minY + j) * vertsX + (minX + i);
+            const usize dst = static_cast<usize>(j) * w + i;
+            beforeRect[dst] = before[src];
+            afterRect[dst] = after[src];
+        }
+    }
+    const u32 x0 = minX, y0 = minY;
+    m_history.Push(
+        label,
+        [this, e, x0, y0, w, h, beforeRect] { m_landscapeSystem.ApplyHeightPatch(ActiveScene(), e, x0, y0, w, h, beforeRect); },
+        [this, e, x0, y0, w, h, afterRect] { m_landscapeSystem.ApplyHeightPatch(ActiveScene(), e, x0, y0, w, h, afterRect); });
+}
+
+void EditorScreen::RecordLandscapeCreated(Entity e) {
+    if (!ActiveScene().IsValid(e) || m_history.Applying()) return;
+    std::string name = "Landscape";
+    if (const auto* n = ActiveScene().Registry().try_get<NameComponent>(e)) name = n->name;
+    const TransformComponent tf = ActiveScene().Registry().get<TransformComponent>(e);
+    const LandscapeComponent ls = ActiveScene().Registry().get<LandscapeComponent>(e);
+    m_history.Push(
+        "Create Landscape", [this] { RemoveCurrentLandscape(); },
+        [this, name, tf, ls] { RestoreLandscape(name, tf, ls); });
+}
+
+void EditorScreen::RestoreLandscape(const std::string& name, const TransformComponent& tf,
+                                    const LandscapeComponent& ls) {
+    Entity e = ActiveScene().CreateEntity(UniqueEntityName(ActiveScene(), name));
+    ActiveScene().Registry().get<TransformComponent>(e) = tf;
+    ActiveScene().Registry().emplace_or_replace<LandscapeComponent>(e, ls);
+    SelectOnly(e);
+    const f32 span = std::max(ls.ExtentX() * tf.scale.x, ls.ExtentY() * tf.scale.z);
+    m_farZ = std::max(m_farZ, std::min(span * 2.0f, 200000.0f));
+}
+
+void EditorScreen::RemoveCurrentLandscape() {
+    for (Entity e : ActiveScene().Registry().view<LandscapeComponent>()) {
+        if (m_selected == e) SelectOnly(kNullEntity);
+        ActiveScene().DestroyEntity(e);
+        return;
+    }
+}
+
+void EditorScreen::SaveLandscapeMaterial() {
+    Editor::Panels::PanelContext probe;
+    probe.scene = &ActiveScene();
+    const std::string target = m_landscapePanel.MaterialTarget(probe);
+    // Rebuild the landscape's auto material in place, or save a new one.
+    std::string path;
+    if (!target.empty() && m_landscapePanel.SpecReadable()) {
+        path = target;
+    } else {
+        path = UniqueMaterialPath("/Game/Landscape/M_Landscape");
+    }
+    Material::LandscapeMaterialSpec spec = m_landscapePanel.MaterialSpec();
+    spec.name = path.substr(path.find_last_of('/') + 1);
+    m_materials->SetGraphMaterial(path, Material::BuildLandscapeMaterial(spec));
+    std::string err;
+    if (!m_materials->SaveGraphAsset(path, &err)) {
+        LUMA_USER_ERROR("Landscape", "Could not save the landscape material '{}': {}", path, err);
+        m_materials->Revert(path);
+        return;
+    }
+    m_assetRegistry.Scan();
+    auto view = ActiveScene().Registry().view<LandscapeComponent>();
+    if (view.begin() != view.end()) {
+        ActiveScene().Registry().get<LandscapeComponent>(*view.begin()).material = path;
+    } else {
+        m_landscapePanel.NewSettings().material = path;
+    }
+    m_landscapePanel.MaterialSaved(path);
+    LUMA_USER_INFO("Landscape", "{} landscape material '{}'", path == target ? "Saved" : "Created", path);
+}
+
+Editor::LandscapeBrushSettings EditorScreen::LandscapeBrush() const {
+    using Editor::Panels::LandscapeFalloff;
+    using Editor::Panels::LandscapeTool;
+    const Editor::Panels::LandscapeBrushState& b = m_landscapePanel.Brush();
+    Editor::LandscapeBrushSettings out;
+    switch (b.tool) {
+        case LandscapeTool::Sculpt: out.tool = Editor::LandscapeSculptTool::Sculpt; break;
+        case LandscapeTool::Erase: out.tool = Editor::LandscapeSculptTool::Erase; break;
+        case LandscapeTool::Smooth: out.tool = Editor::LandscapeSculptTool::Smooth; break;
+        case LandscapeTool::Flatten: out.tool = Editor::LandscapeSculptTool::Flatten; break;
+        case LandscapeTool::Ramp: out.tool = Editor::LandscapeSculptTool::Ramp; break;
+        case LandscapeTool::Erosion: out.tool = Editor::LandscapeSculptTool::Erosion; break;
+        case LandscapeTool::Noise: out.tool = Editor::LandscapeSculptTool::Noise; break;
+    }
+    switch (b.falloffType) {
+        case LandscapeFalloff::Smooth: out.falloffType = Luma::Terrain::BrushFalloffType::Smooth; break;
+        case LandscapeFalloff::Linear: out.falloffType = Luma::Terrain::BrushFalloffType::Linear; break;
+        case LandscapeFalloff::Spherical: out.falloffType = Luma::Terrain::BrushFalloffType::Spherical; break;
+        case LandscapeFalloff::Tip: out.falloffType = Luma::Terrain::BrushFalloffType::Tip; break;
+    }
+    out.radius = std::max(b.size, 0.1f);
+    out.falloff = std::clamp(b.falloff, 0.0f, 1.0f);
+    out.strength = std::clamp(b.strength, 0.0f, 1.0f);
+    out.erosionTalusDeg = b.erosionTalusDeg;
+    return out;
+}
+
+void EditorScreen::LandscapeStroke(const Math::Vec3& origin, const Math::Vec3& direction, bool invert) {
+    // Manage > Select: a click picks the partition cell under the pointer
+    // (Shift toggles it into the selection; a click off the landscape clears).
+    if (m_landscapePanel.SelectingCells()) {
+        if (m_landscapeStrokeActive) return;  // once per click, not per drag frame
+        m_landscapeStrokeActive = true;
+        Math::Vec3 hit;
+        if (!m_landscapeSystem.Raycast(ActiveScene(), origin, direction, hit) ||
+            !m_landscapeSystem.SelectProxyAt(ActiveScene(), hit, invert)) {
+            if (!invert) m_landscapeSystem.ClearProxySelection();
+        }
+        return;
+    }
+    // Otherwise only the Sculpt tab edits heights (Paint clicks do nothing).
+    if (m_landscapePanel.Tab() != Editor::Panels::LandscapeTab::Sculpt) return;
+    const auto now = std::chrono::steady_clock::now();
+    f32 dt = 1.0f / 60.0f;
+    if (m_landscapeStrokeActive) {
+        dt = std::chrono::duration<f32>(now - m_landscapeStrokeTime).count();
+    } else {
+        LandscapeBeginHeightEdit();  // snapshot heights for undo on the first dab
+    }
+    m_landscapeStrokeActive = true;
+    m_landscapeStrokeTime = now;
+    m_landscapeSystem.Stroke(ActiveScene(), origin, direction, LandscapeBrush(), invert, dt);
+}
+
+void EditorScreen::DrawNewLandscapePreview() {
+    // Unreal shows the new landscape's footprint before it exists: the
+    // component grid (green) and the World Partition streaming proxies (cyan),
+    // at the chosen location / rotation / scale.
+    const Editor::Panels::NewLandscapeSettings& s = m_landscapePanel.NewSettings();
+    TransformComponent tf;
+    tf.position = s.location;
+    tf.rotationEuler = s.rotation;
+    tf.scale = s.scale;
+    const Math::Mat4 m = tf.Matrix();
+    auto world = [&m](f32 x, f32 z) {
+        return Math::Vec3(m.m[0] * x + m.m[8] * z + m.m[12], m.m[1] * x + m.m[9] * z + m.m[13],
+                          m.m[2] * x + m.m[10] * z + m.m[14]);
+    };
+    const f32 comp = static_cast<f32>(std::max(s.sectionSize, 1u)) * std::max(s.quadSize, 0.01f);
+    const u32 cx = std::clamp(s.componentsX, 1u, 64u), cy = std::clamp(s.componentsY, 1u, 64u);
+    const f32 ex = comp * static_cast<f32>(cx), ez = comp * static_cast<f32>(cy);
+    const f32 x0 = -ex * 0.5f, z0 = -ez * 0.5f;
+    const u32 g = std::max(s.gridSize, 1u);
+    const Math::Vec3 compColor{0.35f, 0.95f, 0.35f};
+    const Math::Vec3 proxyColor{0.3f, 0.85f, 1.0f};
+    auto& dd = DebugDrawer();
+    for (u32 i = 0; i <= cy; ++i) {
+        const bool proxy = i % g == 0 || i == cy;
+        const f32 z = z0 + comp * static_cast<f32>(i);
+        dd.Line(world(x0, z), world(x0 + ex, z), proxy ? proxyColor : compColor);
+    }
+    for (u32 i = 0; i <= cx; ++i) {
+        const bool proxy = i % g == 0 || i == cx;
+        const f32 x = x0 + comp * static_cast<f32>(i);
+        dd.Line(world(x, z0), world(x, z0 + ez), proxy ? proxyColor : compColor);
+    }
+    // Quad grid inside the component under the origin, so the density reads
+    // at a glance (only when it is not a wall of lines).
+    const u32 section = std::max(s.sectionSize, 1u);
+    if (section <= 64) {
+        const Math::Vec3 quadColor{0.2f, 0.5f, 0.2f};
+        const u32 ox = cx / 2, oz = cy / 2;
+        const f32 bx = x0 + comp * static_cast<f32>(ox), bz = z0 + comp * static_cast<f32>(oz);
+        const f32 q = std::max(s.quadSize, 0.01f);
+        for (u32 i = 1; i < section; ++i) {
+            dd.Line(world(bx + q * static_cast<f32>(i), bz), world(bx + q * static_cast<f32>(i), bz + comp), quadColor);
+            dd.Line(world(bx, bz + q * static_cast<f32>(i)), world(bx + comp, bz + q * static_cast<f32>(i)), quadColor);
+        }
+    }
+}
+
 SceneView EditorScreen::BuildSceneView() {
     using namespace Math;
     Vec3 eye{m_camTarget.x + m_camDistance * std::cos(m_camPitch) *
@@ -2924,9 +3404,57 @@ SceneView EditorScreen::BuildSceneView() {
     // through the renderer's SceneRenderer; the selection draws normally
     // (the selection outline marks it).
     if (SceneRenderer* sceneRenderer = m_renderer ? m_renderer->GetSceneRenderer() : nullptr) {
+        // Keep the landscape height cache resident before materials sync, so an
+        // asset material's Landscape Height Sample node resolves to it.
+        auto lv = ActiveScene().Registry().view<const LandscapeComponent>();
+        if (lv.begin() != lv.end()) {
+            const Entity le = *lv.begin();
+            SyncLandscapeHeightCache(lv.get<const LandscapeComponent>(le), le, *sceneRenderer);
+        } else {
+            m_landscapeHeightCacheResident = false;
+        }
+        m_bridge.SetLandscapeCacheParams(m_landscapeHeightCacheParams, m_landscapeHeightCacheResident,
+                                         m_landscapeTerrainSpecValid ? &m_landscapeTerrainSpec : nullptr);
         m_bridge.Sync(ActiveScene(), *sceneRenderer, *m_materials, &m_assetRegistry);
     }
-    m_bridge.BuildInstances(ActiveScene(), m_selected, m_instances);
+    m_bridge.BuildInstances(ActiveScene(), m_selection, m_instances);
+    // CRXSH deformables (cloth, soft bodies): rewrite each one's dynamic mesh
+    // from the running simulation and append its draw instance. Play only.
+    if (m_runner.PlayScene()) {
+        if (SceneRenderer* sr = m_renderer ? m_renderer->GetSceneRenderer() : nullptr) {
+            m_crxshDeformables.Sync(ActiveScene(), *sr, m_instances);
+        }
+    }
+    // Landscape (World Partition streaming): components of the proxies within
+    // streaming distance of the camera are resident, at distance LODs; the
+    // rest are unloaded. Sculpt strokes rebuild only the touched components.
+    {
+        SceneRenderer* renderer = m_renderer ? m_renderer->GetSceneRenderer() : nullptr;
+        m_landscapeSystem.Update(ActiveScene(), renderer, eye);
+        auto landscapes = ActiveScene().Registry().view<const LandscapeComponent>();
+        if (landscapes.begin() != landscapes.end()) {
+            const auto& ls = landscapes.get<const LandscapeComponent>(*landscapes.begin());
+            m_landscapeSystem.AppendInstances(ActiveScene(), m_selected, m_bridge.HandleFor(ls.material),
+                                              m_instances);
+            // The far plane must reach the streamed-in landscape.
+            const f32 reach = std::max(ls.streamingDistance, std::max(ls.ExtentX(), ls.ExtentY()) * 0.75f);
+            m_farZ = std::max(m_farZ, std::min(reach * 1.5f, 200000.0f));
+        }
+        Editor::Panels::LandscapePanelStats stats;
+        const Editor::LandscapeStats& s = m_landscapeSystem.Stats();
+        stats.exists = landscapes.begin() != landscapes.end();
+        stats.proxiesTotal = s.proxiesTotal;
+        stats.proxiesResident = s.proxiesResident;
+        stats.componentsTotal = s.componentsTotal;
+        stats.componentsResident = s.componentsResident;
+        stats.verticesX = s.verticesX;
+        stats.verticesY = s.verticesY;
+        stats.rampPoints = m_landscapeSystem.HasRampEnd() ? 2 : m_landscapeSystem.HasRampStart() ? 1 : 0;
+        for (const auto& [px, py] : m_landscapeSystem.SelectedProxies()) {
+            stats.selectedCells.push_back({px, py, m_landscapeSystem.ProxyResident(px, py)});
+        }
+        m_landscapePanel.SetStats(stats);
+    }
     // Drive root motion: during Play, advance each driven actor by the hips'
     // per-frame travel that BuildInstances just measured (the hips are pinned
     // in place on the actor, so the character walks forward instead of sliding).
@@ -2953,23 +3481,36 @@ SceneView EditorScreen::BuildSceneView() {
         SceneLight sl;
         sl.type = static_cast<u32>(lc.type);
         sl.position = tf.position;
-        // Tube emits along its local X (the capsule axis the gizmo draws); other
-        // lights aim along their forward. Pass the matching axis to the shader.
-        const Vec3 rightAxis = Normalize(Vec3(mtx.m[0], mtx.m[1], mtx.m[2]));
-        sl.direction = (lc.type == LightType::Tube) ? rightAxis : fwd;
+        // Emission/focus axis = entity forward (the Inspector Direction field);
+        // used for the spot cone and the one-sided hemisphere. A tube's length
+        // runs along local X (perpendicular), carried separately as tubeAxis.
+        sl.direction = fwd;
+        sl.tubeAxis = Normalize(Vec3(mtx.m[0], mtx.m[1], mtx.m[2]));
+        sl.oneSided = lc.oneSided;
         // The Inspector edits attenuationRadius/attenuationPower (the physical
         // falloff controls); those drive the light's reach and falloff curve.
-        sl.range = lc.attenuationRadius;
+        // A tube is a box light: its reach is the box (Length/Width/Height), so
+        // range here is just the box's bounding-sphere radius for cluster culling.
+        if (lc.type == LightType::Tube) {
+            const f32 hx = lc.length * 0.5f, hy = lc.rectWidth * 0.5f, hz = lc.rectHeight * 0.5f;
+            sl.range = std::sqrt(hx * hx + hy * hy + hz * hz);
+        } else {
+            sl.range = lc.attenuationRadius;
+        }
         sl.falloffExponent = lc.attenuationPower;
         sl.color = lc.color;
         sl.intensity = lc.intensity;
         sl.cosInner = std::cos(Radians(lc.innerAngleDeg));
         sl.cosOuter = std::cos(Radians(lc.outerAngleDeg));
-        // Area / shape (LTC); 0 size => punctual behaviour.
-        sl.sourceRadius = lc.sourceRadius;
+        // Area / shape (LTC); 0 size => punctual behaviour. The tube is a box
+        // emitter: it shades as a soft line along its length (X), with the soft
+        // radius taken from the smaller of the Width (Y)/Height (Z) box sides.
         sl.sourceLength = lc.length;
         sl.rectWidth = lc.rectWidth;
         sl.rectHeight = lc.rectHeight;
+        sl.sourceRadius = (lc.type == LightType::Tube)
+                              ? 0.5f * std::min(lc.rectWidth, lc.rectHeight)
+                              : lc.sourceRadius;
         sl.castShadows = lc.castShadows;
         sl.shadowBias = lc.shadowBias;
         sl.normalBias = lc.normalBias;
@@ -3105,10 +3646,35 @@ SceneView EditorScreen::BuildSceneView() {
     scene.lights = m_lights.data();
     scene.lightCount = static_cast<u32>(m_lights.size());
 
+    // Viewport Show flags drive CRXSH diagnostics for both authoring and Play
+    // scenes. Colliders use serialized component data; deformables use live
+    // simulation vertices when a physics session is active and rest data otherwise.
+    if (vp.showPhysicsColliders) DrawPhysicsColliders(ActiveScene(), DebugDrawer());
+    if (vp.showPhysicsDeformables) DrawPhysicsDeformables(ActiveScene(), DebugDrawer());
+
     // Overlay lines: the gizmo plus DebugDraw overlay shapes; depth-tested
     // DebugDraw shapes go to SceneView::lines (editor tools and PIE systems).
     m_overlayLines.clear();
-    if (ActiveScene().IsValid(m_selected) &&
+    // Landscape mode: brush ring / ramp / partition grid on the surface, or the
+    // New Landscape layout preview before one exists (no transform gizmo).
+    const bool landscapeMode = m_levelMode == LevelMode::Landscape && !m_runner.PlayScene();
+    if (landscapeMode) {
+        auto landscapes = ActiveScene().Registry().view<const LandscapeComponent>();
+        if (landscapes.begin() == landscapes.end()) {
+            if (m_landscapePanel.Tab() == Editor::Panels::LandscapeTab::Manage) DrawNewLandscapePreview();
+        } else {
+            // Partition grid lines only while managing (Unreal shows them in
+            // Manage mode); Sculpt shows just the brush, Paint nothing.
+            const bool sculpt = m_landscapePanel.Tab() == Editor::Panels::LandscapeTab::Sculpt;
+            const bool manage = m_landscapePanel.Tab() == Editor::Panels::LandscapeTab::Manage;
+            const bool selecting = m_landscapePanel.SelectingCells();
+            Editor::LandscapeBrushSettings brush = LandscapeBrush();
+            if (!sculpt && !selecting) m_landscapeSystem.SetHover(false, {});
+            m_landscapeSystem.DrawOverlays(ActiveScene(), brush, manage && m_landscapePanel.ShowComponentGrid(),
+                                           manage && m_landscapePanel.ShowProxyGrid(), selecting);
+        }
+    }
+    if (!landscapeMode && ActiveScene().IsValid(m_selected) &&
         ActiveScene().Registry().all_of<TransformComponent>(m_selected)) {
         const auto& tf = ActiveScene().Registry().get<TransformComponent>(m_selected);
         GizmoTransform gt{tf.position, tf.rotationEuler, tf.scale};
@@ -3150,15 +3716,46 @@ SceneView EditorScreen::BuildSceneView() {
                     dd.Cone(pos, aim, lc.range, lc.outerAngleDeg, lc.color, Overlay::Overlay);
                     dd.Cone(pos, aim, lc.range, lc.innerAngleDeg, lc.color, Overlay::Overlay);
                     break;
-                case LightType::Point:
+                case LightType::Point: {
                     dd.Sphere(pos, lc.attenuationRadius, lc.color, Overlay::Overlay);
+                    if (lc.oneSided) {
+                        // Arrow showing the focused emission (aim) direction.
+                        const Vec3 up = Normalize(Vec3(world.m[4], world.m[5], world.m[6]));
+                        const Vec3 tip = pos + aim * std::max(lc.attenuationRadius * 0.5f, 0.5f);
+                        dd.Line(pos, tip, lc.color, Overlay::Overlay);
+                        dd.Line(tip, tip - aim * 0.3f + right * 0.15f, lc.color, Overlay::Overlay);
+                        dd.Line(tip, tip - aim * 0.3f - right * 0.15f, lc.color, Overlay::Overlay);
+                        dd.Line(tip, tip - aim * 0.3f + up * 0.15f, lc.color, Overlay::Overlay);
+                        dd.Line(tip, tip - aim * 0.3f - up * 0.15f, lc.color, Overlay::Overlay);
+                    }
                     break;
-                case LightType::Tube:
-                    // The emitter is a capsule along local X of radius sourceRadius
-                    // (the physical tube thickness, not the light's reach).
-                    dd.Capsule(pos - right * (lc.length * 0.5f), pos + right * (lc.length * 0.5f),
-                               std::max(lc.sourceRadius, 0.01f), lc.color, Overlay::Overlay);
+                }
+                case LightType::Tube: {
+                    // Length runs along local X (right); the emission focus is
+                    // the entity forward (aim), perpendicular to the length.
+                    const Vec3 up = Normalize(Vec3(world.m[4], world.m[5], world.m[6]));
+                    // Oriented box aligned to the light's axes (X = length).
+                    Mat4 obb = Mat4::Identity();
+                    obb.m[0] = right.x;  obb.m[1] = right.y;  obb.m[2] = right.z;
+                    obb.m[4] = up.x;     obb.m[5] = up.y;     obb.m[6] = up.z;
+                    obb.m[8] = fwd.x;    obb.m[9] = fwd.y;    obb.m[10] = fwd.z;
+                    obb.m[12] = pos.x;   obb.m[13] = pos.y;   obb.m[14] = pos.z;
+                    // The box IS the lit region: Length (X), Width (Y),
+                    // Height (Z). Scale it on each axis to fit the space; the
+                    // light fills it and stops at the faces (no spherical reach).
+                    const f32 halfLen = std::max(lc.length * 0.5f, 0.01f);
+                    const f32 halfW = std::max(lc.rectWidth * 0.5f, 0.01f);
+                    const f32 halfH = std::max(lc.rectHeight * 0.5f, 0.01f);
+                    dd.OrientedBox(obb, Vec3{halfLen, halfW, halfH}, lc.color, Overlay::Overlay);
+                    // One-sided: arrow showing the focus (aim) direction.
+                    if (lc.oneSided) {
+                        const Vec3 tip = pos + aim * std::max(lc.length * 0.5f, 0.5f);
+                        dd.Line(pos, tip, lc.color, Overlay::Overlay);
+                        dd.Line(tip, tip - aim * 0.3f + right * 0.15f, lc.color, Overlay::Overlay);
+                        dd.Line(tip, tip - aim * 0.3f - right * 0.15f, lc.color, Overlay::Overlay);
+                    }
                     break;
+                }
                 case LightType::Rect: {
                     // Rectangle in the light's local X (width) / Y (height) plane.
                     const Vec3 up = Normalize(Vec3(world.m[4], world.m[5], world.m[6]));
@@ -3250,6 +3847,9 @@ void EditorScreen::StopPlay() {
     m_outlinerPanel.ClearSelection();
     m_bridge.ClearPlacementPreview();
     m_bridge.ResetRootMotion();
+    if (SceneRenderer* sr = m_renderer ? m_renderer->GetSceneRenderer() : nullptr) {
+        m_crxshDeformables.Clear(*sr);  // release the deformables' dynamic GPU meshes
+    }
     m_runner.End();
     m_selection = std::move(m_authoringSelection);
     std::erase_if(m_selection, [this](Entity e) { return !m_authoringScene.IsValid(e); });
@@ -3301,6 +3901,57 @@ void EditorScreen::RegisterEditorUi() {
     auto hasSelection = [this] { return ActiveScene().IsValid(m_selected); };
 
     {
+        MenuEntryDesc e = entry("File.NewScene", "File", "Scene", "New Scene", "Plus", -30,
+                                [this] { m_showNewSceneDialog = true; });
+        e.tooltip = "Create a new scene (choose Empty, Basic or Advanced).";
+        e.isEnabled = [this] { return m_project.has_value() && !m_runner.PlayScene(); };
+        reg.Add(menus.RegisterEntry(std::move(e)));
+    }
+    {
+        MenuEntryDesc e = entry("File.OpenScene", "File", "Scene", "Open Scene...", "Browse", -20,
+                                [this] { OpenSceneDialog(); });
+        e.tooltip = "Open an existing .lscene file.";
+        e.isEnabled = [this] { return m_project.has_value() && !m_runner.PlayScene(); };
+        reg.Add(menus.RegisterEntry(std::move(e)));
+    }
+    {
+        // Open Recent: a submenu rebuilt each time the File menu opens, listing the
+        // recently opened scenes that still exist on disk.
+        Editor::MenuSectionDesc s;
+        s.id = "File.OpenRecent";
+        s.menu = "File";
+        s.section = "Scene";
+        s.owner = "Engine";
+        s.order = -10;
+        s.fill = [this](Slate::MenuBuilder& b) {
+            if (!m_recentScenesLoaded) LoadRecentScenes();
+            std::vector<std::filesystem::path> existing;
+            for (const auto& p : m_recentScenes) {
+                std::error_code ec;
+                if (std::filesystem::exists(p, ec)) existing.push_back(p);
+            }
+            b.AddSubMenu(
+                "Open Recent", Slate::Icon::None,
+                [this, existing](Slate::MenuBuilder& sub) {
+                    if (existing.empty()) {
+                        Slate::MenuEntryOptions o;
+                        o.enabled = false;
+                        sub.AddEntry("(no recent scenes)", Slate::Icon::None, [] {}, o);
+                        return;
+                    }
+                    for (const std::filesystem::path& p : existing) {
+                        Slate::MenuEntryOptions o;
+                        o.enabled = m_project.has_value() && !m_runner.PlayScene();
+                        o.tooltip = p.string();
+                        sub.AddEntry(p.filename().string(), Slate::Icon::None,
+                                     [this, p] { OpenSceneFile(p); }, o);
+                    }
+                },
+                "Reopen a recently closed scene.");
+        };
+        reg.Add(menus.RegisterSection(std::move(s)));
+    }
+    {
         MenuEntryDesc e = entry("File.SaveScene", "File", "Scene", "Save Scene", "Save", 0,
                                 [this] { SaveScene(); });
         e.tooltip = "Write the open scene to disk.";
@@ -3317,6 +3968,33 @@ void EditorScreen::RegisterEditorUi() {
                                 });
         e.isEnabled = hasProject;
         reg.Add(menus.RegisterEntry(std::move(e)));
+    }
+    {
+        // Dynamic Undo/Redo labels ("Undo Translate Cube"), rebuilt each time the
+        // Edit menu opens so they name the next operation and disable when none.
+        Editor::MenuSectionDesc s;
+        s.id = "Edit.History";
+        s.menu = "Edit";
+        s.section = "History";
+        s.owner = "Engine";
+        s.order = -110;
+        s.fill = [this](Slate::MenuBuilder& b) {
+            Slate::MenuEntryOptions u;
+            u.shortcut = "Ctrl+Z";
+            u.enabled = m_history.CanUndo();
+            u.tooltip = "Undo the last change.";
+            const std::string& ul = m_history.UndoLabel();
+            b.AddEntry(ul.empty() ? "Undo" : ("Undo " + ul), Slate::Icon::None,
+                       [this] { PerformUndo(); }, u);
+            Slate::MenuEntryOptions r;
+            r.shortcut = "Ctrl+Y";
+            r.enabled = m_history.CanRedo();
+            r.tooltip = "Redo the last undone change.";
+            const std::string& rl = m_history.RedoLabel();
+            b.AddEntry(rl.empty() ? "Redo" : ("Redo " + rl), Slate::Icon::None,
+                       [this] { PerformRedo(); }, r);
+        };
+        reg.Add(menus.RegisterSection(std::move(s)));
     }
     // Cut / Copy keep one-per-scene holders (e.g. the Environment) in the scene.
     auto canCopySelection = [this] {
@@ -3497,7 +4175,22 @@ void EditorScreen::RegisterEditorUi() {
         "outliner", "World Outliner", "TabOutliner", "Every object in the scene.", "viewport",
         Slate::DockDir::Left, 0.2f,
         [this](Slate::Context& c, const Rect& r, Editor::Panels::PanelContext& ctx) {
-            m_outlinerPanel.Draw(c, r, ctx);
+            if (m_levelMode == LevelMode::Landscape) {
+                m_landscapePanel.Draw(c, r, ctx);
+                // One-shot panel requests (buttons pressed this frame).
+                if (m_landscapePanel.ConsumeSaveMaterial()) SaveLandscapeMaterial();
+                if (m_landscapePanel.ConsumeResetRamp()) m_landscapeSystem.ResetRamp();
+                if (m_landscapePanel.ConsumeClearSelection()) m_landscapeSystem.ClearProxySelection();
+                if (m_landscapePanel.ConsumeApplyRamp()) {
+                    LandscapeBeginHeightEdit();
+                    if (!m_landscapeSystem.ApplyRamp(ActiveScene(), LandscapeBrush())) {
+                        LUMA_USER_WARN("Landscape", "The ramp did not touch the landscape");
+                    }
+                    LandscapeRecordHeightEdit("Ramp");
+                }
+            } else {
+                m_outlinerPanel.Draw(c, r, ctx);
+            }
         })));
     reg.Add(panels.Register(panel(
         "inspector", "Inspector", "TabDetails", "Components of the selected object.", "viewport",
@@ -3511,6 +4204,18 @@ void EditorScreen::RegisterEditorUi() {
         [this](Slate::Context& c, const Rect& r, Editor::Panels::PanelContext& ctx) {
             m_contentBrowser.Draw(c, r, ctx);
         })));
+    {
+        // Transaction History: the scene document's undo/redo timeline. Tabs with
+        // the Inspector; closed by default (opened from the Window menu).
+        PanelDesc history = panel(
+            "history", "History", "TabDetails", "Undo/redo timeline for the scene.", "inspector",
+            Slate::DockDir::Center, 0.24f,
+            [this](Slate::Context& c, const Rect& r, Editor::Panels::PanelContext&) {
+                DrawHistoryPanel(c, r);
+            });
+        history.openByDefault = false;
+        reg.Add(panels.Register(std::move(history)));
+    }
 }
 
 std::filesystem::path EditorScreen::LayoutStatePath() const {
@@ -3661,7 +4366,7 @@ void EditorScreen::AppendCameraModels() {
         inst.mesh = m_cameraModelMesh;
         inst.sectionCount = m_cameraModelSections;
         for (u32 s = 0; s < slots; ++s) inst.sectionMaterials[s] = mats[s];
-        inst.selected = (e == m_selected);
+        inst.selected = std::find(m_selection.begin(), m_selection.end(), e) != m_selection.end();
         m_instances.push_back(inst);
     }
 }
@@ -4012,8 +4717,53 @@ void EditorScreen::FinishOpenImport(std::unique_ptr<Import::ImportSession> sessi
 
 void EditorScreen::ReimportAsset(const std::filesystem::path& asset) {
     if (!m_project) return;
+    // Source relocation: when the recorded source has moved or been deleted, let
+    // the user locate a replacement (same format) so the asset keeps its GUID and
+    // references. An empty override reimports from the recorded source as usual.
+    std::filesystem::path overrideSource;
+    if (const auto meta = Import::ReadMetadata(asset)) {
+        std::error_code io;
+        if (!meta->sourceFile.empty() && !std::filesystem::exists(meta->sourceFile, io)) {
+            const std::string ext = std::filesystem::path(meta->sourceFile).extension().string();
+#ifdef _WIN32
+            char buffer[2048] = {0};
+            // OPENFILENAME filter: null-separated pairs, double-null terminated.
+            std::string filter;
+            filter += "Original format (*" + ext + ")";
+            filter.push_back('\0');
+            filter += "*" + ext;
+            filter.push_back('\0');
+            filter += "All Files (*.*)";
+            filter.push_back('\0');
+            filter += "*.*";
+            filter.push_back('\0');
+            filter.push_back('\0');
+            OPENFILENAMEA ofn{};
+            ofn.lStructSize = sizeof(ofn);
+            ofn.lpstrFilter = filter.c_str();
+            ofn.lpstrFile = buffer;
+            ofn.nMaxFile = static_cast<DWORD>(sizeof(buffer));
+            ofn.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST;
+            const std::string title = "Locate source for " + asset.filename().string();
+            ofn.lpstrTitle = title.c_str();
+            if (GetOpenFileNameA(&ofn)) {
+                overrideSource = std::filesystem::path(buffer);
+            } else {
+                LUMA_USER_WARN("Import", "Reimport of '{}' cancelled: source not located",
+                               asset.filename().string());
+                return;
+            }
+#else
+            LUMA_USER_ERROR("Import", "Source for '{}' is missing and cannot be located on this "
+                                      "platform", asset.filename().string());
+            return;
+#endif
+        }
+    }
     BeginTranslate("Reading source of " + asset.filename().string(), asset.parent_path(), true,
-                   [asset](std::string* err) { return Import::ImportSession::ForReimport(asset, err); });
+                   [asset, overrideSource](std::string* err) {
+                       return Import::ImportSession::ForReimport(asset, err, overrideSource);
+                   });
 }
 
 void EditorScreen::OnImportDialog(Editor::Panels::ImportDialog::Action action) {
@@ -4241,6 +4991,34 @@ void EditorScreen::Draw(Slate::Context& ui, f32 width, f32 height) {
         ui.Tooltip(Slate::Context::ID("tip.save"), saveR,
                    "Save Scene (Ctrl+S)\nWrite the open scene to disk.");
     }
+    const Rect modeR{48.0f, top + 4.0f, 154.0f, 27.0f};
+    const u64 modeId = Slate::Context::ID("toolbar.levelmode");
+    const char* modeLabel = m_levelMode == LevelMode::Selection ? "Selection Mode" : "Landscape Mode";
+    const bool modeOpen = ui.IsMenuOpen(modeId);
+    const Slate::Icon modeIcon = m_levelMode == LevelMode::Selection
+                                     ? Slate::Icon::UseSelected : Slate::Icon::Plane;
+    if (ui.IconTextButton(modeId, modeR, modeIcon, modeLabel, t.textDim, modeOpen, 15.0f)) {
+        Slate::MenuBuilder modeMenu;
+        modeMenu.BeginSection("Editor Mode");
+        Slate::MenuEntryOptions selection;
+        selection.checked = m_levelMode == LevelMode::Selection;
+        selection.shortcut = "Shift+1";
+        modeMenu.AddEntry("Selection", Slate::Icon::UseSelected,
+                          [this] { m_levelMode = LevelMode::Selection; }, selection);
+        Slate::MenuEntryOptions landscape;
+        landscape.checked = m_levelMode == LevelMode::Landscape;
+        landscape.shortcut = "Shift+2";
+        modeMenu.AddEntry("Landscape", Slate::Icon::Plane,
+                          [this] { m_levelMode = LevelMode::Landscape; }, landscape);
+        modeMenu.EndSection();
+        Slate::MenuOptions options;
+        options.minWidth = 220.0f;
+        ui.OpenMenuBelow(modeId, modeR, modeMenu.Build(), options);
+    }
+    Slate::DrawIcon(ui, {modeR.Right() - 20.0f, modeR.y + 7.0f, 13.0f, 13.0f},
+                    modeOpen ? Slate::Icon::ChevronUp : Slate::Icon::ChevronDown, t.textDim);
+    ui.Tooltip(Slate::Context::ID("tip.levelmode"), modeR,
+               "Switch between normal actor selection and terrain editing.");
     const Rect playR{width / 2 - 46, top + 3.0f, 30, 28};
     const Rect pauseR{width / 2 - 14, top + 3.0f, 30, 28};
     const Rect stopR{width / 2 + 18, top + 3.0f, 30, 28};
@@ -4262,7 +5040,9 @@ void EditorScreen::Draw(Slate::Context& ui, f32 width, f32 height) {
     for (const auto& editor : m_materialEditors) {
         m_dock.SetTitle("mated:" + editor->AssetPath(), editor->Title());
     }
+    m_dock.SetTitle("outliner", m_levelMode == LevelMode::Landscape ? "Landscape" : "World Outliner");
     for (const auto& editor : m_materialEditors) editor->BeginFrame();
+    BeginPropertyEditFrame();  // snapshot selection before the Inspector draws
     m_dock.Draw(ui, {0, top + 36.0f, width, height - top - 36.0f - kStatusBarH});
     }  // home
     ui.ResumeInput(suspendedHomeInput);
@@ -4329,13 +5109,17 @@ void EditorScreen::Draw(Slate::Context& ui, f32 width, f32 height) {
     {
         auto ctx = BuildPanelContext();
         m_inspectorPanel.DrawFloatingPickers(ui, ctx);
+        if (m_levelMode == LevelMode::Landscape) m_landscapePanel.DrawFloatingPickers(ui);
         for (const auto& editor : m_materialEditors) editor->DrawFloatingPickers(ui);
     }
+    EndPropertyEditFrame(ui);  // record one undo step when an Inspector edit ends
     if (m_tasks) m_backgroundTasks.DrawPanel(ui, *m_tasks);
     DrawMaterialEditorClosePrompt(ui);
     DrawClosePrompt(ui);
     DrawAnimationBlueprintCreationDialog(ui);
     DrawCanvasCreationDialog(ui);
+    DrawNewSceneDialog(ui);
+    UpdateSceneThumbnailCapture();  // finalize a pending viewport->scene preview
     if (m_importDialog.IsOpen()) {
         OnImportDialog(m_importDialog.Draw(ui, width, height));
     }
@@ -4454,7 +5238,27 @@ void EditorScreen::HandleShortcuts(Slate::Context& ui) {
         (m_windows.CapturesPointer(ui.mouse()) && std::any_of(m_canvasEditors.begin(), m_canvasEditors.end(),
              [&](const auto& editor) { return editor->Hovered(ui.mouse()); }))) return;
     constexpr int kKeyS = 83, kKeyD = 68, kKeyF = 70, kKeyC = 67, kKeyX = 88, kKeyV = 86;
+    constexpr int kKeyZ = 90, kKeyY = 89;
     const bool ctrl = ui.ctrlDown();
+    // Undo / redo (Ctrl+Z, Ctrl+Shift+Z, Ctrl+Y). A focused text field keeps its
+    // own in-field editing; the Material/Graph editors drive their own history
+    // when hovered, so the global stack stays out of their way.
+    if (ctrl && !ui.textFieldFocused()) {
+        const bool overGraphEditor =
+            std::any_of(m_materialEditors.begin(), m_materialEditors.end(),
+                        [&](const auto& e) { return e->Hovered(ui); });
+        if (!overGraphEditor) {
+            if (ui.keyPressed(kKeyZ)) {
+                if (ui.shiftDown()) PerformRedo(); else PerformUndo();
+                return;
+            }
+            if (ui.keyPressed(kKeyY)) { PerformRedo(); return; }
+        }
+    }
+    if (!ctrl && ui.shiftDown()) {
+        if (ui.keyPressed(49)) { m_levelMode = LevelMode::Selection; return; }
+        if (ui.keyPressed(50)) { m_levelMode = LevelMode::Landscape; return; }
+    }
     if (ctrl && ui.keyPressed(kKeyS)) {
         const bool overMaterialEditor =
             std::any_of(m_materialEditors.begin(), m_materialEditors.end(),
@@ -4538,20 +5342,71 @@ void EditorScreen::DuplicateEntity(Entity e) {
     if (created.empty()) return;
     m_selection = created;
     m_selected = created.back();
+    RecordCreatedEntities(created, created.size() > 1
+                                       ? ("Duplicate " + std::to_string(created.size()) + " Objects")
+                                       : "Duplicate Object");
 }
 
 void EditorScreen::DeleteEntity(Entity e) {
     const std::vector<Entity> roots = ActionRoots(e);
     if (roots.empty()) return;
     m_inspectorPanel.ClosePopups();
+    const bool record = !m_history.Applying();
+    if (record) {
+        m_history.BeginTransaction(
+            roots.size() > 1
+                ? ("Delete " + std::to_string(roots.size()) + " Objects")
+                : ("Delete '" + ActiveScene().Registry().get<NameComponent>(roots.front()).name + "'"));
+    }
     for (Entity root : roots) {
         if (!ActiveScene().IsValid(root)) continue;
         const bool selectedInSubtree = m_selected == root || IsDescendantOf(ActiveScene(), root, m_selected);
         const std::string name = ActiveScene().Registry().get<NameComponent>(root).name;
-        DestroySubtree(ActiveScene(), root);
+        // A landscape is a single actor with an embedded heightmap: record it so
+        // deletion is undoable (Landscape owns this restore path).
+        if (record && ActiveScene().Registry().all_of<LandscapeComponent>(root)) {
+            const TransformComponent tf = ActiveScene().Registry().get<TransformComponent>(root);
+            const LandscapeComponent ls = ActiveScene().Registry().get<LandscapeComponent>(root);
+            m_history.Push(
+                "Delete Landscape", [this, name, tf, ls] { RestoreLandscape(name, tf, ls); },
+                [this] { RemoveCurrentLandscape(); });
+            DestroySubtree(ActiveScene(), root);
+        } else {
+            // Generic subtree: snapshot by value before destroying so undo can
+            // paste it back under its original parent, and redo removes the
+            // restored copy. A one-per-scene holder (Environment) can't snapshot;
+            // it is still deleted but not restorable (documented limitation).
+            std::shared_ptr<ActorClipboard> clip;
+            Entity parent = kNullEntity;
+            if (record) {
+                parent = ParentOf(ActiveScene(), root);
+                clip = std::make_shared<ActorClipboard>();
+                if (!clip->Copy(ActiveScene(), {root})) clip.reset();
+            }
+            DestroySubtree(ActiveScene(), root);
+            if (clip) {
+                auto live = std::make_shared<Entity>(kNullEntity);
+                m_history.Push(
+                    "Delete",
+                    [this, clip, parent, live] {
+                        auto pasted = clip->Paste(
+                            ActiveScene(), ActiveScene().IsValid(parent) ? parent : kNullEntity, {});
+                        *live = pasted.empty() ? kNullEntity : pasted.front();
+                    },
+                    [this, live] {
+                        if (ActiveScene().IsValid(*live)) {
+                            if (m_selected == *live || IsDescendantOf(ActiveScene(), *live, m_selected))
+                                m_selected = kNullEntity;
+                            DestroySubtree(ActiveScene(), *live);
+                        }
+                        *live = kNullEntity;
+                    });
+            }
+        }
         if (selectedInSubtree) m_selected = kNullEntity;
         LUMA_USER_INFO("Scene", "Deleted '{}'", name);
     }
+    if (record) m_history.CommitTransaction();
     std::vector<Entity> still;
     for (Entity entity : m_selection) {
         if (ActiveScene().IsValid(entity)) still.push_back(entity);
@@ -4602,17 +5457,55 @@ void EditorScreen::PasteEntities(Entity clicked, bool asChild) {
             }
         }
     }
-    const std::vector<Entity> ignore = m_clipboard.IsCut() ? m_clipboard.CutSources() : std::vector<Entity>{};
+    const bool cut = m_clipboard.IsCut();
+    const std::vector<Entity> ignore = cut ? m_clipboard.CutSources() : std::vector<Entity>{};
+    const bool record = !m_history.Applying();
+    // A cut-paste moves actors: snapshot the sources before they are destroyed so
+    // the whole move is one reversible step (undo restores the sources and
+    // removes the pasted copies).
+    struct SourceSnapshot {
+        std::shared_ptr<ActorClipboard> clip;
+        Entity parent = kNullEntity;
+    };
+    std::vector<SourceSnapshot> cutSnaps;
+    if (record && cut) {
+        for (Entity source : m_clipboard.CutSources()) {
+            if (!ActiveScene().IsValid(source)) continue;
+            auto clip = std::make_shared<ActorClipboard>();
+            if (clip->Copy(ActiveScene(), {source}))
+                cutSnaps.push_back({clip, ParentOf(ActiveScene(), source)});
+        }
+    }
     const std::vector<Entity> created = m_clipboard.Paste(ActiveScene(), parent, ignore);
     if (created.empty()) return;
     for (Entity e : created) DetachDuplicatedPrefabObjects(ActiveScene(), e);
-    if (m_clipboard.IsCut()) {
+
+    if (record) m_history.BeginTransaction(cut ? "Move Objects" : ("Paste " + std::to_string(created.size()) + " Objects"));
+    if (cut) {
         for (Entity source : m_clipboard.CutSources()) DestroySubtree(ActiveScene(), source);
         m_clipboard.Clear();
+        for (auto& snap : cutSnaps) {
+            auto live = std::make_shared<Entity>(kNullEntity);
+            m_history.Push(
+                "Move Objects",
+                [this, snap, live] {
+                    auto r = snap.clip->Paste(
+                        ActiveScene(), ActiveScene().IsValid(snap.parent) ? snap.parent : kNullEntity, {});
+                    *live = r.empty() ? kNullEntity : r.front();
+                },
+                [this, live] {
+                    if (ActiveScene().IsValid(*live)) DestroySubtree(ActiveScene(), *live);
+                    *live = kNullEntity;
+                });
+        }
     }
     m_selection = created;
     m_selected = created.back();
     LUMA_USER_INFO("Scene", "Pasted {} actor(s)", created.size());
+    // Record the pasted entities (inside the same transaction when cutting).
+    RecordCreatedEntities(created, cut ? "Move Objects"
+                                       : ("Paste " + std::to_string(created.size()) + " Objects"));
+    if (record) m_history.CommitTransaction();
 }
 
 void EditorScreen::CreateEmptyChild(Entity parent) {
@@ -4620,6 +5513,111 @@ void EditorScreen::CreateEmptyChild(Entity parent) {
     Entity child = ActiveScene().CreateEntity(UniqueEntityName(ActiveScene(), "Empty Actor"));
     SetParent(ActiveScene(), child, parent);
     SelectOnly(child);
+    RecordCreatedEntities({child}, "Create Child");
+}
+
+void EditorScreen::RenameEntity(Entity e, const std::string& newName) {
+    if (!ActiveScene().IsValid(e) || newName.empty()) return;
+    auto* nc = ActiveScene().Registry().try_get<NameComponent>(e);
+    if (!nc) return;
+    const std::string before = nc->name;
+    if (before == newName) return;  // no-op
+    nc->name = newName;
+    LUMA_USER_INFO("Scene", "Renamed '{}' to '{}'", before, newName);
+    if (m_history.Applying()) return;
+    m_history.Push(
+        "Rename '" + newName + "'",
+        [this, e, before] {
+            if (ActiveScene().IsValid(e))
+                if (auto* n = ActiveScene().Registry().try_get<NameComponent>(e)) n->name = before;
+        },
+        [this, e, newName] {
+            if (ActiveScene().IsValid(e))
+                if (auto* n = ActiveScene().Registry().try_get<NameComponent>(e)) n->name = newName;
+        });
+}
+
+void EditorScreen::AddComponentUndoable(Entity e, const std::string& id, int variant) {
+    const ComponentDesc* d = Components().Find(id);
+    if (!d || !ActiveScene().IsValid(e) || !d->has || d->has(ActiveScene(), e)) return;
+    if (variant < 0 || static_cast<usize>(variant) >= d->variants.size())
+        d->add(ActiveScene(), e);
+    else
+        d->variants[static_cast<usize>(variant)].apply(ActiveScene(), e);
+    LUMA_USER_INFO("Scene", "Added {}", d->displayName);
+    if (m_history.Applying()) return;
+    // Snapshot the added component so redo restores the same values.
+    SerialValue payload;
+    if (d->write) d->write(ActiveScene(), e, payload);
+    m_history.Push(
+        "Add " + d->displayName,
+        [this, e, id] {
+            const ComponentDesc* dd = Components().Find(id);
+            if (dd && ActiveScene().IsValid(e) && dd->has(ActiveScene(), e))
+                dd->remove(ActiveScene(), e);
+        },
+        [this, e, id, payload] {
+            const ComponentDesc* dd = Components().Find(id);
+            if (!dd || !ActiveScene().IsValid(e) || dd->has(ActiveScene(), e)) return;
+            dd->add(ActiveScene(), e);
+            if (dd->read) {
+                SerialValue p = payload;
+                dd->read(ActiveScene(), e, p);
+            }
+        });
+}
+
+void EditorScreen::RemoveComponentUndoable(Entity e, const std::string& id) {
+    const ComponentDesc* d = Components().Find(id);
+    if (!d || !ActiveScene().IsValid(e) || !d->has || !d->has(ActiveScene(), e)) return;
+    SerialValue payload;
+    if (d->write) d->write(ActiveScene(), e, payload);
+    d->remove(ActiveScene(), e);
+    LUMA_USER_INFO("Scene", "Removed {}", d->displayName);
+    if (m_history.Applying()) return;
+    m_history.Push(
+        "Remove " + d->displayName,
+        [this, e, id, payload] {
+            const ComponentDesc* dd = Components().Find(id);
+            if (!dd || !ActiveScene().IsValid(e) || dd->has(ActiveScene(), e)) return;
+            dd->add(ActiveScene(), e);
+            if (dd->read) {
+                SerialValue p = payload;
+                dd->read(ActiveScene(), e, p);
+            }
+        },
+        [this, e, id] {
+            const ComponentDesc* dd = Components().Find(id);
+            if (dd && ActiveScene().IsValid(e) && dd->has(ActiveScene(), e))
+                dd->remove(ActiveScene(), e);
+        });
+}
+
+void EditorScreen::ResetComponentUndoable(Entity e, const std::string& id) {
+    const ComponentDesc* d = Components().Find(id);
+    if (!d || !ActiveScene().IsValid(e) || !d->has || !d->has(ActiveScene(), e)) return;
+    SerialValue before, after;
+    if (d->write) d->write(ActiveScene(), e, before);
+    d->reset(ActiveScene(), e);
+    if (d->write) d->write(ActiveScene(), e, after);
+    LUMA_USER_INFO("Scene", "Reset {}", d->displayName);
+    if (m_history.Applying() || WriteJson(before, false) == WriteJson(after, false)) return;
+    m_history.Push(
+        "Reset " + d->displayName,
+        [this, e, id, before] {
+            const ComponentDesc* dd = Components().Find(id);
+            if (dd && dd->read && ActiveScene().IsValid(e) && dd->has(ActiveScene(), e)) {
+                SerialValue p = before;
+                dd->read(ActiveScene(), e, p);
+            }
+        },
+        [this, e, id, after] {
+            const ComponentDesc* dd = Components().Find(id);
+            if (dd && dd->read && ActiveScene().IsValid(e) && dd->has(ActiveScene(), e)) {
+                SerialValue p = after;
+                dd->read(ActiveScene(), e, p);
+            }
+        });
 }
 
 void EditorScreen::SelectChildren(Entity parent) {
@@ -4636,13 +5634,448 @@ void EditorScreen::MoveToRoot(Entity entity) {
     }
 }
 
-void EditorScreen::HideEntities(Entity clicked) {
-    for (Entity root : ActionRoots(clicked)) {
-        ActiveScene().Registry().emplace_or_replace<EditorHiddenComponent>(root);
-        for (Entity child : DescendantsOf(ActiveScene(), root)) {
-            ActiveScene().Registry().emplace_or_replace<EditorHiddenComponent>(child);
+void EditorScreen::ReparentEntity(Entity dragged, Entity newParent) {
+    Scene& scene = ActiveScene();
+    if (newParent != kNullEntity && !scene.IsValid(newParent)) return;
+    // Drag normalizes to the selection roots when the dragged actor is part of a
+    // multi-selection, so dropping several actors parents them all. Transforms
+    // are world-space, so SetParent does not move anything; it also rejects
+    // self-parenting and cycles (dropping a parent onto its own descendant).
+    // Record (root, previous parent) for each actor that actually moves so the
+    // change is a single undoable entry.
+    std::vector<std::pair<Entity, Entity>> moved;  // (root, old parent)
+    for (Entity root : ActionRoots(dragged)) {
+        if (root == newParent) continue;
+        if (newParent != kNullEntity && IsDescendantOf(scene, root, newParent)) continue;
+        const Entity oldParent = ParentOf(scene, root);
+        if (oldParent == newParent) continue;
+        if (SetParent(scene, root, newParent)) moved.emplace_back(root, oldParent);
+    }
+    if (moved.empty()) return;
+    if (newParent == kNullEntity)
+        LUMA_USER_INFO("Scene", "Moved {} actor(s) to the scene root", moved.size());
+    else
+        LUMA_USER_INFO("Scene", "Parented {} actor(s) under '{}'", moved.size(),
+                       scene.Registry().get<NameComponent>(newParent).name);
+
+    m_history.Push(
+        newParent == kNullEntity ? "Unparent" : "Reparent",
+        [this, moved] {
+            Scene& s = ActiveScene();
+            for (const auto& [root, oldParent] : moved)
+                if (s.IsValid(root)) SetParent(s, root, s.IsValid(oldParent) ? oldParent : kNullEntity);
+        },
+        [this, moved, newParent] {
+            Scene& s = ActiveScene();
+            if (newParent != kNullEntity && !s.IsValid(newParent)) return;
+            for (const auto& [root, oldParent] : moved)
+                if (s.IsValid(root)) SetParent(s, root, newParent);
+        });
+}
+
+void EditorScreen::CreateParentForSelection(Entity clicked) {
+    Scene& scene = ActiveScene();
+    const std::vector<Entity> roots = ActionRoots(clicked);
+    if (roots.empty()) return;
+
+    // The new parent sits under the roots' common parent when they share one,
+    // otherwise at the scene root; its position is the roots' average so the
+    // group reads as centred. Transforms are world-space, so parenting the
+    // roots under it leaves every actor exactly where it was.
+    Entity commonParent = ParentOf(scene, roots.front());
+    Math::Vec3 pivot{0.0f, 0.0f, 0.0f};
+    int counted = 0;
+    for (Entity root : roots) {
+        if (ParentOf(scene, root) != commonParent) commonParent = kNullEntity;
+        if (const auto* tf = scene.Registry().try_get<TransformComponent>(root)) {
+            pivot = pivot + tf->position;
+            ++counted;
         }
     }
+    if (counted > 0) pivot = pivot * (1.0f / static_cast<f32>(counted));
+
+    // Capture each root's previous parent so undo can detach them again before
+    // the group is destroyed.
+    std::vector<std::pair<Entity, Entity>> reparented;  // (root, old parent)
+    reparented.reserve(roots.size());
+    for (Entity root : roots) reparented.emplace_back(root, ParentOf(scene, root));
+
+    const std::string groupName = UniqueEntityName(scene, "Group");
+    Entity group = scene.CreateEntity(groupName);
+    scene.Registry().get<TransformComponent>(group).position = pivot;
+    if (commonParent != kNullEntity) SetParent(scene, group, commonParent);
+    for (Entity root : roots) SetParent(scene, root, group);
+
+    SelectOnly(group);
+    m_outlinerPanel.BeginRename(group);
+    LUMA_USER_INFO("Scene", "Grouped {} actor(s) under a new parent", roots.size());
+
+    // Undo detaches the roots to their old parents and deletes the group; redo
+    // recreates the group (a fresh id, tracked through `groupId`) and re-parents
+    // the roots under it. Transforms are world-space, so nothing moves either way.
+    auto groupId = std::make_shared<Entity>(group);
+    m_history.Push(
+        "Create Parent",
+        [this, groupId, reparented] {
+            Scene& s = ActiveScene();
+            for (const auto& [root, oldParent] : reparented)
+                if (s.IsValid(root)) SetParent(s, root, s.IsValid(oldParent) ? oldParent : kNullEntity);
+            if (s.IsValid(*groupId)) {
+                if (m_selected == *groupId) SelectOnly(kNullEntity);
+                s.DestroyEntity(*groupId);
+            }
+            *groupId = kNullEntity;
+        },
+        [this, groupId, reparented, pivot, commonParent] {
+            Scene& s = ActiveScene();
+            Entity g = s.CreateEntity(UniqueEntityName(s, "Group"));
+            *groupId = g;
+            s.Registry().get<TransformComponent>(g).position = pivot;
+            if (commonParent != kNullEntity && s.IsValid(commonParent)) SetParent(s, g, commonParent);
+            for (const auto& [root, oldParent] : reparented)
+                if (s.IsValid(root)) SetParent(s, root, g);
+            SelectOnly(g);
+        });
+}
+
+void EditorScreen::HideEntities(Entity clicked) {
+    // Per-actor visibility toggle: if the clicked actor is currently hidden,
+    // show it (and its subtree) again; otherwise hide it. The Outliner labels
+    // the menu entry "Hide Actor" / "Show Actor" from the same state, so a
+    // hidden actor always has a way back without needing "Show All Actors".
+    const bool makeHidden = !IsHidden(clicked);
+    auto& reg = ActiveScene().Registry();
+    // Record only the entities whose flag actually flips, so undo restores the
+    // exact prior visibility (descendants that were already hidden stay hidden).
+    std::vector<Entity> changed;
+    auto apply = [&reg](Entity e, bool hide) {
+        if (hide)
+            reg.emplace_or_replace<EditorHiddenComponent>(e);
+        else
+            reg.remove<EditorHiddenComponent>(e);
+    };
+    for (Entity root : ActionRoots(clicked)) {
+        std::vector<Entity> subtree{root};
+        const std::vector<Entity> kids = DescendantsOf(ActiveScene(), root);
+        subtree.insert(subtree.end(), kids.begin(), kids.end());
+        for (Entity e : subtree) {
+            const bool wasHidden = reg.all_of<EditorHiddenComponent>(e);
+            if (wasHidden == makeHidden) continue;
+            apply(e, makeHidden);
+            changed.push_back(e);
+        }
+    }
+    if (changed.empty()) return;
+
+    m_history.Push(
+        makeHidden ? "Hide Actor" : "Show Actor",
+        [this, changed, makeHidden] {
+            auto& r = ActiveScene().Registry();
+            for (Entity e : changed)
+                if (ActiveScene().IsValid(e)) {
+                    if (makeHidden) r.remove<EditorHiddenComponent>(e);
+                    else r.emplace_or_replace<EditorHiddenComponent>(e);
+                }
+        },
+        [this, changed, makeHidden] {
+            auto& r = ActiveScene().Registry();
+            for (Entity e : changed)
+                if (ActiveScene().IsValid(e)) {
+                    if (makeHidden) r.emplace_or_replace<EditorHiddenComponent>(e);
+                    else r.remove<EditorHiddenComponent>(e);
+                }
+        });
+}
+
+void EditorScreen::BeginTransformEdit() {
+    // Snapshot the transforms the viewport is about to manipulate (the whole
+    // selection, which the gizmo moves together) so the drag becomes one
+    // reversible step. Nested begins keep the earliest snapshot.
+    if (m_history.Applying() || m_transformEditing) return;
+    m_transformEdit.clear();
+    // Snapshot the selection and all descendants (the viewport moves the whole
+    // subtree). Entities that do not actually change are dropped at commit, so a
+    // superset here is safe; each entity is captured once.
+    std::unordered_set<Entity> seen;
+    auto snapshot = [&](Entity e) {
+        if (!ActiveScene().IsValid(e) || !seen.insert(e).second) return;
+        if (const auto* tf = ActiveScene().Registry().try_get<TransformComponent>(e))
+            m_transformEdit.push_back({e, *tf});
+    };
+    for (Entity e : m_selection) {
+        snapshot(e);
+        for (Entity d : DescendantsOf(ActiveScene(), e)) snapshot(d);
+    }
+    m_transformEditing = !m_transformEdit.empty();
+}
+
+void EditorScreen::EndTransformEdit(bool committed) {
+    if (!m_transformEditing) return;
+    m_transformEditing = false;
+    std::vector<std::pair<Entity, TransformComponent>> before;
+    before.swap(m_transformEdit);
+    if (!committed) return;  // the viewport already restored the originals
+
+    auto equalTf = [](const TransformComponent& a, const TransformComponent& b) {
+        auto eq = [](const Math::Vec3& u, const Math::Vec3& v) {
+            return u.x == v.x && u.y == v.y && u.z == v.z;
+        };
+        return eq(a.position, b.position) && eq(a.rotationEuler, b.rotationEuler) &&
+               eq(a.scale, b.scale);
+    };
+    // Keep only entities that still exist and actually changed.
+    struct Change {
+        Entity e;
+        TransformComponent before, after;
+    };
+    std::vector<Change> changes;
+    for (auto& [e, start] : before) {
+        if (!ActiveScene().IsValid(e)) continue;
+        const auto* tf = ActiveScene().Registry().try_get<TransformComponent>(e);
+        if (!tf || equalTf(*tf, start)) continue;
+        changes.push_back({e, start, *tf});
+    }
+    if (changes.empty()) return;  // a click or a drag that returned to the start
+
+    m_history.Push(
+        "Transform",
+        [this, changes] {
+            for (const auto& c : changes)
+                if (ActiveScene().IsValid(c.e))
+                    if (auto* tf = ActiveScene().Registry().try_get<TransformComponent>(c.e))
+                        *tf = c.before;
+        },
+        [this, changes] {
+            for (const auto& c : changes)
+                if (ActiveScene().IsValid(c.e))
+                    if (auto* tf = ActiveScene().Registry().try_get<TransformComponent>(c.e))
+                        *tf = c.after;
+        });
+}
+
+std::vector<EditorScreen::PropSnapshotEntity> EditorScreen::CapturePropertySnapshot() const {
+    std::vector<PropSnapshotEntity> out;
+    // The entities the Inspector can edit this frame: the multi-selection, or the
+    // single selected entity. (Asset-inspector edits touch no entity component,
+    // so they diff empty and record nothing.)
+    std::vector<Entity> entities;
+    if (!m_selection.empty())
+        entities = m_selection;
+    else if (ActiveScene().IsValid(m_selected))
+        entities.push_back(m_selected);
+
+    const Scene& scene = ActiveScene();
+    for (Entity e : entities) {
+        if (!scene.IsValid(e)) continue;
+        PropSnapshotEntity snap;
+        snap.entity = e;
+        for (const ComponentDesc* desc : Components().All()) {
+            if (!desc->has || !desc->write) continue;
+            // The Landscape component serializes its whole base64 heightmap; it
+            // has its own sculpt undo, so never snapshot it per frame.
+            if (desc->id == "Landscape") continue;
+            if (!desc->has(scene, e)) continue;
+            SerialValue payload;
+            desc->write(scene, e, payload);
+            snap.components.push_back({desc->id, std::move(payload)});
+        }
+        out.push_back(std::move(snap));
+    }
+    return out;
+}
+
+void EditorScreen::BeginPropertyEditFrame() {
+    m_propEdit = {};
+    m_propFrameCaptured = false;
+    // Only track while editing a scene selection (not in Landscape mode, which
+    // has its own undo) and not while an undo/redo is being applied.
+    if (m_history.Applying() || m_levelMode != LevelMode::Selection) return;
+    if (m_selection.empty() && !ActiveScene().IsValid(m_selected)) return;
+    m_propFrameBefore = CapturePropertySnapshot();
+    m_propFrameCaptured = true;
+}
+
+void EditorScreen::EndPropertyEditFrame(Slate::Context& ui) {
+    const Editor::Panels::PropertyEditSignal sig = m_propEdit;
+    m_propEdit = {};
+    if (!m_propFrameCaptured || m_history.Applying()) {
+        m_propSessionOpen = false;
+        m_propSpinDrag = false;
+        return;
+    }
+    // A numeric scrub spans frames: track it from its start/end pulses.
+    if (sig.dragStarted) m_propSpinDrag = true;
+    if (sig.dragEnded) m_propSpinDrag = false;
+    // An edit is in progress while a scrub drags, a field has keyboard focus, or
+    // a colour picker is open; the session stays open until all of that clears.
+    const bool editActive = m_propSpinDrag || ui.textFieldFocused() || sig.active;
+
+    if (!m_propSessionOpen) {
+        if (sig.changed || editActive) {
+            m_propSessionBefore = m_propFrameBefore;  // state before this frame's edit
+            m_propSessionOpen = true;
+        }
+    }
+    if (m_propSessionOpen && !editActive) {
+        PushPropertyEditUndo(m_propSessionBefore);
+        m_propSessionBefore.clear();
+        m_propSessionOpen = false;
+    }
+}
+
+void EditorScreen::PushPropertyEditUndo(const std::vector<PropSnapshotEntity>& before) {
+    const std::vector<PropSnapshotEntity> after = CapturePropertySnapshot();
+    auto payloadEqual = [](const SerialValue& a, const SerialValue& b) {
+        return WriteJson(a, false) == WriteJson(b, false);
+    };
+    auto findEntity = [](const std::vector<PropSnapshotEntity>& v, Entity e) -> const PropSnapshotEntity* {
+        for (const auto& s : v)
+            if (s.entity == e) return &s;
+        return nullptr;
+    };
+    auto findComp = [](const PropSnapshotEntity& s, const std::string& id) -> const SerialValue* {
+        for (const auto& c : s.components)
+            if (c.id == id) return &c.payload;
+        return nullptr;
+    };
+
+    struct Change {
+        Entity entity;
+        std::string id;
+        SerialValue before, after;
+    };
+    std::vector<Change> changes;
+    for (const PropSnapshotEntity& b : before) {
+        const PropSnapshotEntity* a = findEntity(after, b.entity);
+        if (!a) continue;
+        for (const PropComponent& bc : b.components) {
+            const SerialValue* ac = findComp(*a, bc.id);
+            if (!ac || payloadEqual(bc.payload, *ac)) continue;
+            changes.push_back({b.entity, bc.id, bc.payload, *ac});
+        }
+    }
+    if (changes.empty()) return;
+
+    std::string label;
+    bool sameComponent = true;
+    for (const Change& c : changes)
+        if (c.id != changes.front().id) sameComponent = false;
+    if (sameComponent) {
+        const ComponentDesc* d = Components().Find(changes.front().id);
+        label = "Edit " + (d ? d->displayName : changes.front().id);
+    } else {
+        label = "Edit Properties";
+    }
+
+    auto apply = [this](const std::vector<Change>& cs, bool redo) {
+        for (const Change& c : cs) {
+            const ComponentDesc* d = Components().Find(c.id);
+            if (!d || !d->read || !d->has) continue;
+            if (!ActiveScene().IsValid(c.entity) || !d->has(ActiveScene(), c.entity)) continue;
+            d->read(ActiveScene(), c.entity, redo ? c.after : c.before);
+        }
+    };
+    m_history.Push(
+        std::move(label), [apply, changes] { apply(changes, false); },
+        [apply, changes] { apply(changes, true); });
+}
+
+void EditorScreen::PerformUndo() {
+    if (!m_history.CanUndo()) return;
+    const std::string label = m_history.UndoLabel();  // captured before the cursor moves
+    m_history.Undo();
+    SyncSelectionToScene();
+    if (label.empty())
+        LUMA_USER_INFO("Editor", "Undo");
+    else
+        LUMA_USER_INFO("Editor", "Undo: {}", label);
+}
+
+void EditorScreen::PerformRedo() {
+    if (!m_history.CanRedo()) return;
+    const std::string label = m_history.RedoLabel();
+    m_history.Redo();
+    SyncSelectionToScene();
+    if (label.empty())
+        LUMA_USER_INFO("Editor", "Redo");
+    else
+        LUMA_USER_INFO("Editor", "Redo: {}", label);
+}
+
+void EditorScreen::HistoryJumpTo(usize position) {
+    if (position == m_history.Cursor()) return;
+    m_history.JumpTo(position);
+    SyncSelectionToScene();
+    LUMA_USER_INFO("Editor", "History -> {}", position);
+}
+
+void EditorScreen::DrawHistoryPanel(Slate::Context& ui, const Slate::Rect& body) {
+    using Slate::Rect;
+    Slate::Theme& t = ui.theme();
+    ui.Panel(body, t.surface0);
+    const f32 pad = 8.0f;
+    const f32 btnH = 24.0f;
+    const f32 gap = 6.0f;
+    const f32 btnW = (body.w - pad * 2.0f - gap * 2.0f) / 3.0f;
+    const f32 y0 = body.y + pad;
+    f32 bx = body.x + pad;
+    if (ui.Button(Slate::Context::ID("hist.undo"), {bx, y0, btnW, btnH}, "Undo")) {
+        if (m_history.CanUndo()) PerformUndo();
+    }
+    bx += btnW + gap;
+    if (ui.Button(Slate::Context::ID("hist.redo"), {bx, y0, btnW, btnH}, "Redo")) {
+        if (m_history.CanRedo()) PerformRedo();
+    }
+    bx += btnW + gap;
+    if (ui.Button(Slate::Context::ID("hist.clear"), {bx, y0, btnW, btnH}, "Clear")) {
+        if (m_history.Count() > 0) {
+            m_history.ClearHistory();
+            LUMA_USER_INFO("Editor", "Cleared the undo history");
+        }
+    }
+
+    // Rows: position 0 is the baseline ("Scene Opened"), then one per committed
+    // entry (position i+1 = the state after entry i). The current cursor row is
+    // highlighted; redoable rows (ahead of the cursor) are dimmed; the saved
+    // position carries a marker. Clicking a row jumps the document there.
+    const Rect list{body.x, y0 + btnH + pad, body.w, body.Bottom() - (y0 + btnH + pad)};
+    if (list.h <= 0.0f) return;
+    ui.PushClip(list);
+    const std::vector<std::string>& labels = m_history.Labels();
+    const usize count = labels.size();
+    const usize cursor = m_history.Cursor();
+    const isize saved = m_history.SavedCursor();
+    constexpr f32 rowH = 22.0f;
+    const f32 contentH = rowH * static_cast<f32>(count + 1);
+    m_historyScroll = ui.VerticalScroll(Slate::Context::ID("hist.scroll"), list, contentH, m_historyScroll);
+    f32 ry = list.y - m_historyScroll;
+    auto row = [&](usize pos, const std::string& label, bool redoable) {
+        const Rect r{list.x, ry, list.w, rowH};
+        ry += rowH;
+        if (r.Bottom() < list.y || r.y > list.Bottom()) return;  // clipped
+        const bool current = pos == cursor;
+        std::string text = label;
+        if (saved >= 0 && static_cast<usize>(saved) == pos) text += "   (saved)";
+        if (ui.Selectable(Slate::Context::ID("hist.row." + std::to_string(pos)), r, text, current)) {
+            HistoryJumpTo(pos);
+        }
+        if (redoable && !current) {  // overlay a dim tint on redoable rows
+            ui.drawList().AddRectFilled(r, t.surface0.WithAlpha(120));
+        }
+    };
+    row(0, "Scene Opened", 0 > cursor);
+    for (usize i = 0; i < count; ++i) row(i + 1, labels[i], (i + 1) > cursor);
+    ui.PopClip();
+}
+
+void EditorScreen::SyncSelectionToScene() {
+    // An undo/redo may have destroyed or recreated the selected entity; drop any
+    // dangling ids so the Inspector/gizmo never reference a dead entity.
+    m_selection.erase(std::remove_if(m_selection.begin(), m_selection.end(),
+                                     [this](Entity e) { return !ActiveScene().IsValid(e); }),
+                      m_selection.end());
+    if (!ActiveScene().IsValid(m_selected))
+        m_selected = m_selection.empty() ? kNullEntity : m_selection.front();
 }
 
 void EditorScreen::ShowAllActors() {
@@ -4667,6 +6100,336 @@ void EditorScreen::CreateSceneAsset(const std::filesystem::path& folder) {
     }
     m_assetRegistry.RefreshPath(path);
     LUMA_USER_INFO("Content", "Created scene '{}'", ProjectRelative(path));
+}
+
+void EditorScreen::PopulateScene(SceneTemplate type) {
+    auto spawn = [&](const char* id) {
+        if (const EntityTemplate* t = EntityTemplates().Find(id))
+            Instantiate(ActiveScene(), *t, {1});
+    };
+    switch (type) {
+        case SceneTemplate::Empty:
+            break;  // nothing — the user adds their own actors
+        case SceneTemplate::Basic:
+            spawn("Environment");
+            spawn("DirectionalLight");
+            break;
+        case SceneTemplate::Advanced: {
+            spawn("Environment");
+            spawn("DirectionalLight");
+            spawn("PostProcessVolume");
+            // A camera actor (no dedicated template): an empty actor carrying a
+            // Camera component.
+            Entity cam = ActiveScene().CreateEntity(UniqueEntityName(ActiveScene(), "Camera"));
+            if (const ComponentDesc* d = Components().Find("Camera")) d->add(ActiveScene(), cam);
+            break;
+        }
+    }
+}
+
+void EditorScreen::NewScene(SceneTemplate type) {
+    if (!m_project) {
+        LUMA_USER_WARN("Scene", "Open a project before creating a scene");
+        return;
+    }
+    if (m_runner.PlayScene()) {
+        LUMA_USER_WARN("Scene", "Stop play before creating a new scene");
+        return;
+    }
+    // Reset the authoring scene + editor state (mirrors LoadScene's teardown).
+    ActiveScene().Registry().clear();
+    m_selected = kNullEntity;
+    m_selection.clear();
+    m_history.Clear();
+    m_landscapeEditCapturing = false;
+    m_outlinerPanel.ClearSelection();
+    m_inspectorPanel.ClosePopups();
+    m_bridge.ClearPlacementPreview();
+
+    PopulateScene(type);
+
+    // Write the new scene to a fresh file under the project's Scenes folder and
+    // make it the active scene path.
+    std::error_code ec;
+    const std::filesystem::path dir = m_project->ScenesDir();
+    std::filesystem::create_directories(dir, ec);
+    std::filesystem::path path = dir / "NewScene.lscene";
+    for (int n = 1; std::filesystem::exists(path, ec); ++n)
+        path = dir / ("NewScene" + std::to_string(n) + ".lscene");
+
+    std::string err;
+    if (!SceneSerializer::SaveToFile(ActiveScene(), path, &err)) {
+        LUMA_USER_ERROR("Scene", "Could not create scene '{}': {}", ProjectRelative(path), err);
+        return;
+    }
+    m_scenePath = path;
+    m_history.Clear();  // the populate steps are not an undoable edit of a fresh scene
+    m_assetRegistry.RefreshPath(path);
+    RegisterRecentScene(path);
+    CaptureSceneThumbnail();  // next-frame render of the new scene becomes its preview
+    SyncScenePrefabs();
+    const char* kind = type == SceneTemplate::Empty ? "empty"
+                     : (type == SceneTemplate::Basic ? "basic" : "advanced");
+    LUMA_USER_INFO("Scene", "Created {} scene '{}'", kind, ProjectRelative(path));
+}
+
+void EditorScreen::OpenSceneFile(const std::filesystem::path& path) {
+    if (m_runner.PlayScene()) {
+        LUMA_USER_WARN("Scene", "Stop play before opening another scene");
+        return;
+    }
+    std::error_code ec;
+    if (path.empty() || !std::filesystem::exists(path, ec)) {
+        LUMA_USER_ERROR("Scene", "Scene not found: '{}'", path.string());
+        return;
+    }
+    m_scenePath = path;
+    if (LoadScene()) RegisterRecentScene(path);
+}
+
+void EditorScreen::OpenSceneDialog() {
+    if (!m_project) {
+        LUMA_USER_WARN("Scene", "Open a project before opening a scene");
+        return;
+    }
+#ifdef _WIN32
+    char buffer[2048] = {0};
+    const std::string initialDir = m_project->ScenesDir().string();
+    OPENFILENAMEA ofn{};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.lpstrFilter = "Luma Scene (*.lscene)\0*.lscene\0All Files\0*.*\0";
+    ofn.lpstrFile = buffer;
+    ofn.nMaxFile = static_cast<DWORD>(sizeof(buffer));
+    ofn.lpstrInitialDir = initialDir.c_str();
+    ofn.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
+    ofn.lpstrTitle = "Open Scene";
+    if (GetOpenFileNameA(&ofn)) OpenSceneFile(std::filesystem::path(buffer));
+#else
+    LUMA_USER_WARN("Scene", "Open Scene dialog is only available on Windows");
+#endif
+}
+
+std::filesystem::path EditorScreen::RecentScenesStorePath() {
+    const char* local = std::getenv("LOCALAPPDATA");
+    std::filesystem::path base =
+        local ? std::filesystem::path(local) : std::filesystem::temp_directory_path();
+    return base / "LumaEngine" / "RecentScenes.json";
+}
+
+void EditorScreen::LoadRecentScenes() {
+    m_recentScenesLoaded = true;
+    m_recentScenes.clear();
+    const std::filesystem::path store = RecentScenesStorePath();
+    std::error_code ec;
+    if (!std::filesystem::exists(store, ec)) return;
+    std::ifstream in(store, std::ios::binary);
+    if (!in) return;
+    std::string contents((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    std::string parseError;
+    auto doc = ParseJson(contents, &parseError);
+    if (!doc || !doc->IsArray()) return;
+    for (const SerialValue& e : doc->Elements()) {
+        if (e.IsString()) m_recentScenes.emplace_back(e.AsString());
+    }
+}
+
+void EditorScreen::SaveRecentScenes() const {
+    const std::filesystem::path store = RecentScenesStorePath();
+    std::error_code ec;
+    std::filesystem::create_directories(store.parent_path(), ec);
+    SerialValue arr = SerialValue::MakeArray();
+    for (const std::filesystem::path& p : m_recentScenes) arr.PushBack(SerialValue{p.string()});
+    const std::filesystem::path temp = store.string() + ".tmp";
+    {
+        std::ofstream out(temp, std::ios::binary | std::ios::trunc);
+        if (!out || !(out << WriteJson(arr, true))) return;
+    }
+    std::filesystem::rename(temp, store, ec);
+    if (ec) std::filesystem::remove(temp, ec);
+}
+
+void EditorScreen::RegisterRecentScene(const std::filesystem::path& path) {
+    if (!m_recentScenesLoaded) LoadRecentScenes();
+    std::error_code ec;
+    const std::filesystem::path abs = std::filesystem::absolute(path, ec);
+    // Move to front, de-duplicating by normalized path.
+    m_recentScenes.erase(std::remove_if(m_recentScenes.begin(), m_recentScenes.end(),
+                                        [&](const std::filesystem::path& p) {
+                                            return std::filesystem::absolute(p, ec).lexically_normal() ==
+                                                   abs.lexically_normal();
+                                        }),
+                         m_recentScenes.end());
+    m_recentScenes.insert(m_recentScenes.begin(), abs);
+    if (m_recentScenes.size() > 15) m_recentScenes.resize(15);
+    SaveRecentScenes();
+}
+
+void EditorScreen::DrawSceneThumb(Slate::Context& ui, const Rect& r, SceneTemplate type) {
+    auto& dl = ui.drawList();
+    ui.PushClip(r);
+    const bool lit = type != SceneTemplate::Empty;
+    if (lit) {
+        // Sky gradient + a ground strip: reads as a tiny 3D scene preview.
+        dl.AddRectFilledGradient(r, Color{92, 132, 186, 255}, Color{188, 206, 224, 255});
+        const f32 horizon = r.y + r.h * 0.64f;
+        dl.AddRectFilled({r.x, horizon, r.w, r.Bottom() - horizon}, Color{74, 92, 68, 255});
+        dl.AddRectFilled({r.x, horizon, r.w, 2.0f}, Color{60, 74, 56, 255});
+        // Sun / directional light, top-right.
+        dl.AddCircleFilled({r.Right() - r.w * 0.22f, r.y + r.h * 0.26f}, r.h * 0.11f,
+                           Color{255, 236, 170, 255});
+    } else {
+        // Empty: a flat dark panel with a faint grid.
+        dl.AddRectFilled(r, Color{34, 36, 42, 255});
+        const Color grid{255, 255, 255, 20};
+        for (int i = 1; i < 4; ++i) {
+            const f32 gx = r.x + r.w * static_cast<f32>(i) / 4.0f;
+            const f32 gy = r.y + r.h * static_cast<f32>(i) / 4.0f;
+            dl.AddLine({gx, r.y}, {gx, r.Bottom()}, grid);
+            dl.AddLine({r.x, gy}, {r.Right(), gy}, grid);
+        }
+    }
+    const f32 cx = r.x + r.w * 0.5f, cy = r.y + r.h * 0.5f;
+    const f32 glyph = std::min(r.w, r.h) * 0.3f;
+    auto iconBox = [&](f32 ox, f32 oy) {
+        return Rect{cx + ox - glyph * 0.5f, cy + oy - glyph * 0.5f, glyph, glyph};
+    };
+    switch (type) {
+        case SceneTemplate::Empty:
+            Slate::DrawIcon(ui, iconBox(0, 0), Slate::Icon::Plus, Color{255, 255, 255, 120});
+            break;
+        case SceneTemplate::Basic:
+            // A ground sphere (environment) centred on the horizon.
+            Slate::DrawIcon(ui, iconBox(0, r.h * 0.08f), Slate::Icon::Sphere, Color{230, 236, 244, 255});
+            break;
+        case SceneTemplate::Advanced:
+            Slate::DrawIcon(ui, iconBox(-r.w * 0.16f, r.h * 0.08f), Slate::Icon::Sphere,
+                            Color{230, 236, 244, 255});
+            Slate::DrawIcon(ui, iconBox(r.w * 0.18f, r.h * 0.10f), Slate::Icon::Camera,
+                            Color{40, 44, 52, 255});
+            break;
+    }
+    ui.PopClip();
+}
+
+void EditorScreen::DrawNewSceneDialog(Slate::Context& ui) {
+    if (!m_showNewSceneDialog) return;
+    const auto id = Slate::Context::ID("scene.new.modal");
+    const Rect content = ui.BeginModal(id, "New Scene", {760.0f, 460.0f}, m_icons.tabDetails,
+                                       true, false);
+    Slate::Theme& t = ui.theme();
+
+    struct Option {
+        SceneTemplate type;
+        const char* title;
+        const char* desc;
+        const char* contents[4];  // null-terminated list of contents
+    };
+    static const Option kOptions[3] = {
+        {SceneTemplate::Empty, "Empty Scene",
+         "A blank scene with nothing in it. Start from scratch and add your own "
+         "actors, lights and environment.",
+         {"No actors", nullptr, nullptr, nullptr}},
+        {SceneTemplate::Basic, "Basic Scene",
+         "A ready-to-light starting point: a sky & environment actor and a "
+         "directional light so your objects are lit immediately.",
+         {"Environment (sky)", "Directional Light", nullptr, nullptr}},
+        {SceneTemplate::Advanced, "Advanced Scene",
+         "A fuller setup for cinematic work: a camera, directional light, "
+         "environment and a post-process volume for grading and effects.",
+         {"Camera", "Directional Light", "Environment (sky)", "Post Process Volume"}},
+    };
+
+    // --- Left: a column of selectable scene thumbnails with names underneath. ---
+    const f32 gap = 16.0f;
+    const f32 leftW = content.w * 0.54f;
+    const f32 availH = content.h;
+    const f32 cardGap = 12.0f;
+    const f32 cardH = (availH - cardGap * 2.0f) / 3.0f;
+    const f32 nameH = 24.0f;
+    for (int i = 0; i < 3; ++i) {
+        const Option& o = kOptions[i];
+        const Rect card{content.x, content.y + static_cast<f32>(i) * (cardH + cardGap), leftW, cardH};
+        const bool selected = m_newSceneSelection == o.type;
+        const bool hovered = card.Contains(ui.mouse());
+        ui.PanelRoundedBordered(card, hovered || selected ? t.cardHover : t.cardBg,
+                                selected ? t.accent : t.panelBorder, t.rounding);
+        const Rect thumb{card.x + 8.0f, card.y + 8.0f, card.h - 16.0f, card.h - 16.0f};
+        DrawSceneThumb(ui, thumb, o.type);
+        ui.LabelIn({thumb.Right() + 12.0f, card.y, card.Right() - thumb.Right() - 20.0f,
+                    card.h - nameH},
+                   o.title, selected ? t.text : t.text, Align::Left, true);
+        ui.LabelIn({thumb.Right() + 12.0f, card.Bottom() - nameH - 6.0f,
+                    card.Right() - thumb.Right() - 20.0f, nameH},
+                   o.type == SceneTemplate::Empty ? "Empty" : (o.type == SceneTemplate::Basic ? "Basic" : "Advanced"),
+                   t.textDim, Align::Left);
+        // Clicking the card selects it (Create commits the selection).
+        if (hovered && ui.mousePressed(0)) m_newSceneSelection = o.type;
+    }
+
+    // --- Right: detail panel for the selected scene (large preview + details). ---
+    const Option& sel = kOptions[static_cast<int>(m_newSceneSelection)];
+    const Rect detail{content.x + leftW + gap, content.y, content.w - leftW - gap, content.h};
+    ui.PanelRoundedBordered(detail, t.surface0, t.panelBorder, t.rounding);
+    const f32 pad = 14.0f;
+    const Rect preview{detail.x + pad, detail.y + pad, detail.w - pad * 2.0f,
+                       (detail.w - pad * 2.0f) * 0.56f};
+    ui.PanelRounded(preview, t.surface2, t.rounding);
+    DrawSceneThumb(ui, preview.Inset(1.0f, 1.0f), m_newSceneSelection);
+    f32 dy = preview.Bottom() + 12.0f;
+    ui.LabelIn({detail.x + pad, dy, detail.w - pad * 2.0f, 24.0f}, sel.title, t.text, Align::Left,
+               true);
+    dy += 30.0f;
+    // Word-wrapped description (Slate has no paragraph widget; wrap by metrics).
+    {
+        const Slate::Font& f = ui.uiFont();
+        const f32 wrapW = detail.w - pad * 2.0f;
+        const f32 lineH = f.LineHeight();
+        std::string line, word;
+        std::istringstream words(sel.desc);
+        auto flush = [&] {
+            if (!line.empty()) {
+                ui.LabelIn({detail.x + pad, dy, wrapW, lineH}, line, t.textDim, Align::Left);
+                dy += lineH;
+                line.clear();
+            }
+        };
+        while (words >> word) {
+            const std::string candidate = line.empty() ? word : line + " " + word;
+            if (f.Measure(candidate).x > wrapW && !line.empty()) {
+                flush();
+                line = word;
+            } else {
+                line = candidate;
+            }
+        }
+        flush();
+    }
+    dy += 8.0f;
+    ui.LabelIn({detail.x + pad, dy, detail.w - pad * 2.0f, 20.0f}, "Includes:", t.text);
+    dy += 24.0f;
+    for (const char* item : sel.contents) {
+        if (!item) break;
+        ui.LabelIn({detail.x + pad + 6.0f, dy, detail.w - pad * 2.0f - 6.0f, 20.0f},
+                   std::string("- ") + item, t.textDim, Align::Left);
+        dy += 22.0f;
+    }
+
+    // --- Footer buttons: Create (commits the selection) + Cancel. ---
+    constexpr f32 buttonW = 110.0f, buttonH = Slate::Context::kModalButtonH;
+    const f32 buttonY = content.Bottom() + ui.theme().space.lg +
+                        (Slate::Context::kModalFooterH - buttonH) * 0.5f;
+    const Rect create{content.Right() - buttonW, buttonY, buttonW, buttonH};
+    const Rect cancel{create.x - buttonW - 8.0f, buttonY, buttonW, buttonH};
+    if (ui.Button(id ^ 0x55u, cancel, "Cancel") || ui.ModalDismissed(id)) {
+        m_showNewSceneDialog = false;
+        ui.CloseModal();
+    } else if (ui.PrimaryButton(id ^ 0x54u, create, "Create")) {
+        const SceneTemplate chosen = m_newSceneSelection;
+        m_showNewSceneDialog = false;
+        ui.CloseModal();
+        NewScene(chosen);
+    }
+    ui.EndModal();
 }
 
 void EditorScreen::DeleteAssetPath(const std::filesystem::path& path) {

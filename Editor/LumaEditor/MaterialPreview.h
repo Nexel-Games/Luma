@@ -102,6 +102,15 @@ public:
     // CaptureMaterial written to a PNG.
     bool Capture(std::string_view materialPath, const std::filesystem::path& png, u32 size);
 
+    // Camera of the most recent RenderCharacter/RenderMesh frame, so a caller
+    // (the Rig Builder) can project world points into its viewport and drive a
+    // transform gizmo that lines up with the rendered image. Updated even when
+    // a frame is served from cache. `GizmoScale` is a world length that draws
+    // the gizmo at a roughly constant on-screen size for the last framing.
+    const Math::Mat4& LastView() const noexcept { return m_lastView; }
+    const Math::Mat4& LastProjection() const noexcept { return m_lastProj; }
+    f32 LastGizmoScale() const noexcept { return m_lastGizmoScale; }
+
 private:
     // Points the actor at `materialPath` on a primitive or `mesh`, then
     // renders one frame orbiting the actor's bounds.
@@ -145,6 +154,10 @@ private:
     };
     std::unordered_map<u64, KeyState> m_keys;
     u64 m_renderedFrames = 0;
+    // Camera of the last frame (see LastView/LastProjection/LastGizmoScale).
+    Math::Mat4 m_lastView = Math::Mat4::Identity();
+    Math::Mat4 m_lastProj = Math::Mat4::Identity();
+    f32 m_lastGizmoScale = 0.2f;
 };
 
 }  // namespace Luma

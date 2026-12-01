@@ -110,5 +110,6 @@ void RegisterUtility(ExpressionRegistry&);
 void RegisterFunctions(ExpressionRegistry&);
 void RegisterPostProcess(ExpressionRegistry&);
 void RegisterOutput(ExpressionRegistry&);
+void RegisterLandscape(ExpressionRegistry&);
 
 }  // namespace Luma::MaterialGraph::Detail

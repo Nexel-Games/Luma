@@ -4,7 +4,10 @@
 #include <utility>
 #include <vector>
 
+#include <utility>
+
 #include "PanelContext.h"
+#include "Luma/Gizmo/TransformGizmo.h"
 #include "Luma/RHI/Renderer.h"
 #include "Luma/Slate/Context.h"
 #include "Luma/Slate/Types.h"
@@ -32,6 +35,8 @@ struct ViewportSettings {
     bool showBloom = true;         // honours the scene's post-process bloom
     bool showEyeAdaptation = true; // honours the scene's auto exposure
     bool showStats = false;        // frame time / FPS readout
+    bool showPhysicsColliders = false;
+    bool showPhysicsDeformables = false;
     int cameraSpeed = 4;           // 1..8 (Unreal camera speed setting)
 };
 
@@ -99,10 +104,17 @@ private:
     f32 m_frameMs = 0.0f;
     // Click-select tracking: a left press that ends without dragging picks.
     bool m_pickArmed = false;
+    bool m_landscapeStroke = false;  // a landscape brush stroke is in progress
     bool m_meshPreviewing = false;  // a mesh drag is previewed in the viewport
     Slate::Vec2 m_pressPos{};
     bool m_altOrbit = false;  // Alt + left drag started an orbit
     bool m_flying = false;    // right button pressed inside the view
+    // Transform-drag transaction state (one undo step per gizmo drag; the same
+    // manipulation is mirrored onto every co-selected actor).
+    bool m_gizmoDragging = false;
+    GizmoTransform m_primaryStart;  // active object's transform when the drag began
+    std::vector<std::pair<Entity, GizmoTransform>> m_groupStart;  // co-selected starts
+    void RestoreDrag(PanelContext& ctx);  // write every captured start back
 };
 
 }  // namespace Luma::Editor::Panels

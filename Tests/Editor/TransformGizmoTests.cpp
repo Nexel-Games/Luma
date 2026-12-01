@@ -146,6 +146,63 @@ TEST_CASE("Gizmo mode cannot change mid-drag", "[gizmo]") {
     CHECK(g.Mode() == GizmoMode::Translate);
 }
 
+TEST_CASE("Group translate shifts a co-selected actor by the same world delta", "[gizmo][group]") {
+    GizmoTransform ps;  // active object's start
+    GizmoTransform pn = ps;
+    pn.position = Vec3(2.0f, 0.0f, 0.0f);  // active moved +2X
+    GizmoTransform os;
+    os.position = Vec3(5.0f, 1.0f, -3.0f);
+    os.scale = Vec3(2.0f, 2.0f, 2.0f);
+    const GizmoTransform r = ApplyGizmoGroupDelta(GizmoMode::Translate, ps, pn, os);
+    CHECK(r.position.x == Approx(7.0f));
+    CHECK(r.position.y == Approx(1.0f));
+    CHECK(r.position.z == Approx(-3.0f));
+    CHECK(r.scale.x == Approx(2.0f));                 // scale untouched
+    CHECK(r.rotationEuler.y == Approx(0.0f).margin(1e-4));
+}
+
+TEST_CASE("Group rotate turns a co-selected actor about the active pivot", "[gizmo][group]") {
+    GizmoTransform ps;  // pivot at the origin, no start rotation
+    GizmoTransform pn = ps;
+    pn.rotationEuler = Vec3(0.0f, 90.0f, 0.0f);  // active rotated +90 about Y
+    GizmoTransform os;
+    os.position = Vec3(2.0f, 0.0f, 0.0f);  // 2 units along +X from the pivot
+    const GizmoTransform r = ApplyGizmoGroupDelta(GizmoMode::Rotate, ps, pn, os);
+    // +90 about Y maps +X -> -Z.
+    CHECK(r.position.x == Approx(0.0f).margin(1e-4));
+    CHECK(r.position.y == Approx(0.0f).margin(1e-4));
+    CHECK(r.position.z == Approx(-2.0f).margin(1e-4));
+    CHECK(r.rotationEuler.y == Approx(90.0f).margin(1e-3));  // orientation composed
+}
+
+TEST_CASE("Group scale multiplies scale and the offset from the pivot", "[gizmo][group]") {
+    GizmoTransform ps;  // pivot at the origin, unit scale
+    GizmoTransform pn = ps;
+    pn.scale = Vec3(2.0f, 2.0f, 2.0f);  // active doubled
+    GizmoTransform os;
+    os.position = Vec3(3.0f, 0.0f, 0.0f);
+    os.scale = Vec3(1.0f, 1.0f, 1.0f);
+    const GizmoTransform r = ApplyGizmoGroupDelta(GizmoMode::Scale, ps, pn, os);
+    CHECK(r.position.x == Approx(6.0f));  // offset doubled about the pivot
+    CHECK(r.scale.x == Approx(2.0f));
+    CHECK(r.scale.y == Approx(2.0f));
+    CHECK(r.scale.z == Approx(2.0f));
+}
+
+TEST_CASE("Group delta with a zero active scale leaves the co-selected scale finite",
+          "[gizmo][group]") {
+    GizmoTransform ps;
+    ps.scale = Vec3(0.0f, 1.0f, 1.0f);  // degenerate start (guarded)
+    GizmoTransform pn = ps;
+    pn.scale = Vec3(0.0f, 2.0f, 2.0f);
+    GizmoTransform os;
+    os.scale = Vec3(1.0f, 1.0f, 1.0f);
+    const GizmoTransform r = ApplyGizmoGroupDelta(GizmoMode::Scale, ps, pn, os);
+    CHECK(std::isfinite(r.scale.x));
+    CHECK(r.scale.x == Approx(1.0f));  // ratio of 0/0 falls back to 1
+    CHECK(r.scale.y == Approx(2.0f));
+}
+
 TEST_CASE("Edge-on plane handles never steal an axis grab", "[gizmo]") {
     // Local X along world +Y puts the local XZ plane edge-on to a camera on
     // +Z; grabbing the X axis must pick the axis, not the degenerate plane.

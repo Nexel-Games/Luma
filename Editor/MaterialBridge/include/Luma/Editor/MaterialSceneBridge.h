@@ -4,6 +4,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -15,6 +16,7 @@
 #include "Luma/Asset/LumaSkeletalMesh.h"
 #include "Luma/Editor/MaterialGpuCompile.h"
 #include "Luma/Jobs/JobSystem.h"
+#include "Luma/Material/LandscapeMaterial.h"
 #include "Luma/Material/MaterialLibrary.h"
 #include "Luma/MaterialCompiler/Preshader.h"
 #include "Luma/Rig/BoneMapping.h"
@@ -75,9 +77,19 @@ public:
 
     // One SceneInstance per entity with a Transform + Mesh Renderer. Section i
     // uses override slot i; an empty/missing slot uses the mesh's own material
-    // for that section, else the Default Material.
-    void BuildInstances(const Scene& scene, Entity selected,
+    // for that section, else the Default Material. Every entity in `selection`
+    // is flagged for the selection outline (the whole multi-selection, not just
+    // the primary).
+    void BuildInstances(const Scene& scene, std::span<const Entity> selection,
                         std::vector<SceneInstance>& out) const;
+    // Convenience: a single selected entity (kNullEntity = nothing selected).
+    void BuildInstances(const Scene& scene, Entity selected,
+                        std::vector<SceneInstance>& out) const {
+        const Entity one[1] = {selected};
+        BuildInstances(scene, selected == kNullEntity ? std::span<const Entity>{}
+                                                      : std::span<const Entity>(one, 1),
+                       out);
+    }
 
     // Applies the root motion accumulated by the last BuildInstances to the
     // actors: for each AnimationPlayer in "Drive" mode, moves its Transform by
@@ -129,12 +141,32 @@ public:
     // Renderer handle for a material slot path ("" = Default Material).
     MaterialHandle HandleFor(std::string_view materialPath) const;
 
+    // Registers a runtime-generated texture (e.g. the landscape height cache)
+    // under a virtual path so materials that reference `path` resolve to it
+    // instead of a file. Uploads on first call; a later call with the same path
+    // returns the existing handle (refresh by registering under a changed path).
+    // Call before Sync so materials pick it up. Returns kInvalidHandle on failure.
+    GpuTextureHandle SetRuntimeTexture(const std::string& path, const TextureUploadDesc& desc,
+                                       bool srgb, SceneRenderer& renderer);
+
     // A flat opaque material of the given base colour, compiled synchronously
     // from the Default Material graph and cached by colour. Used by editor
     // gizmos (e.g. the camera model) that aren't scene materials. Returns the
     // Default Material handle if the compile fails.
     MaterialHandle EnsureFlatMaterial(SceneRenderer& renderer, Material::MaterialLibrary& library,
                                       const Math::Vec3& color);
+
+    // Landscape asset blending. The editor sets the live height-cache mapping
+    // each frame (resident = cache uploaded); Sync compiles a blended variant of
+    // each asset-blend mesh's material, and BuildInstances routes those meshes
+    // to it. A variant is cached by base material + blend settings + mapping.
+    void SetLandscapeCacheParams(const Material::LandscapeHeightCacheParams& params, bool resident,
+                                 const Material::LandscapeMaterialSpec* terrain);
+    MaterialHandle EnsureAssetBlendMaterial(const std::string& basePath,
+                                            const Material::AssetBlendSettings& settings,
+                                            SceneRenderer& renderer, Material::MaterialLibrary& library);
+    MaterialHandle AssetBlendHandle(const std::string& basePath,
+                                    const Material::AssetBlendSettings& settings) const;
 
     // Shader compiles run on worker threads; Sync lands finished ones. This
     // blocks until every pending compile has landed (previews, thumbnails).
@@ -224,6 +256,11 @@ private:
 
     std::unordered_map<std::string, MaterialEntry> m_materials;  // by slot key
     std::unordered_map<u32, MaterialHandle> m_flatMaterials;     // editor flat colours (0xRRGGBB)
+    std::unordered_map<u64, MaterialHandle> m_assetBlendMaterials;  // landscape asset-blend variants
+    Material::LandscapeHeightCacheParams m_landscapeCache;       // live height-cache mapping
+    bool m_landscapeCacheResident = false;
+    Material::LandscapeMaterialSpec m_landscapeTerrainSpec;      // evaluated surface the asset blends to
+    bool m_landscapeTerrainSpecValid = false;
     std::unordered_map<std::string, TextureEntry> m_textures;    // by virtual path
     std::unordered_map<std::string, MeshEntry> m_meshes;  // by virtual path
     std::unordered_map<std::string, AnimationEntry> m_animations;

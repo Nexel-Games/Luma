@@ -192,6 +192,27 @@ TEST_CASE("Every catalogue expression compiles to its expected type and frequenc
          [](GraphMaterial& m, NodeId) { Node(m.graph, "NamedRerouteDeclaration"); }},
         {"Reroute", ValueType::Float1, C, {}},
         {"SceneTexture", ValueType::Float4, V, postProcess},
+        {"LandscapeLayerCoords", ValueType::Float2, V, {}},
+        {"LandscapeAutoLayerWeights", ValueType::Float4, V, {}},
+        {"LandscapeLayerBlend", ValueType::Float3, V,
+         [](GraphMaterial& m, NodeId n) {
+             Link(m.graph, Vector(m.graph, "Constant3Vector", {0.2f, 0.4f, 0.1f, 0.0f}), n, 0);
+             Link(m.graph, Vector(m.graph, "Constant3Vector", {0.5f, 0.5f, 0.5f, 0.0f}), n, 1);
+             Link(m.graph, Node(m.graph, "LandscapeAutoLayerWeights"), n, 4);
+         }},
+        {"LandscapeHeightBlend", ValueType::Float4, V,
+         [](GraphMaterial& m, NodeId n) {
+             Link(m.graph, Node(m.graph, "LandscapeAutoLayerWeights"), n, 0);
+             Link(m.graph, Vector(m.graph, "Constant3Vector", {0.3f, 0.3f, 0.3f, 0.0f}), n, 1);
+             Link(m.graph, Vector(m.graph, "Constant3Vector", {0.6f, 0.6f, 0.6f, 0.0f}), n, 2);
+         }},
+        {"LandscapeBiomeMask", ValueType::Float1, V, {}},
+        {"LandscapeContactMask", ValueType::Float1, V, {}},
+        {"LandscapeAssetBlend", ValueType::Float3, V, {}},
+        {"LandscapeNormalBlend", ValueType::Float3, V, {}},
+        {"LandscapeHeightSample", ValueType::Float1, V, texAsset},
+        {"LandscapeTerrainNormal", ValueType::Float3, V, texAsset},
+        {"LandscapeTriplanarSample", ValueType::Float3, V, texAsset},
         {"SceneColor", ValueType::Float3, V,
          [](GraphMaterial& m, NodeId) { m.settings.blendMode = Material::BlendMode::Translucent; }},
     };

@@ -375,6 +375,37 @@ bool TransformGizmo::Update(const GizmoTransform& current, const GizmoInput& in,
     return true;
 }
 
+// --- Multi-object manipulation -----------------------------------------------------
+
+GizmoTransform ApplyGizmoGroupDelta(GizmoMode mode, const GizmoTransform& ps,
+                                    const GizmoTransform& pn, const GizmoTransform& os) {
+    GizmoTransform out = os;
+    switch (mode) {
+        case GizmoMode::Translate:
+            out.position = os.position + (pn.position - ps.position);
+            break;
+        case GizmoMode::Rotate: {
+            // World-space rotation the primary underwent, applied about its pivot.
+            const Mat4 rDelta = TransformGizmo::RotationFromEuler(pn.rotationEuler) *
+                                Math::Inverse(TransformGizmo::RotationFromEuler(ps.rotationEuler));
+            out.position = ps.position + Rotate(rDelta, os.position - ps.position);
+            out.rotationEuler = TransformGizmo::EulerFromRotation(
+                rDelta * TransformGizmo::RotationFromEuler(os.rotationEuler));
+            break;
+        }
+        case GizmoMode::Scale: {
+            auto ratio = [](f32 n, f32 d) { return std::fabs(d) > 1e-6f ? n / d : 1.0f; };
+            const Vec3 f{ratio(pn.scale.x, ps.scale.x), ratio(pn.scale.y, ps.scale.y),
+                         ratio(pn.scale.z, ps.scale.z)};
+            out.scale = {os.scale.x * f.x, os.scale.y * f.y, os.scale.z * f.z};
+            const Vec3 off = os.position - ps.position;
+            out.position = ps.position + Vec3{off.x * f.x, off.y * f.y, off.z * f.z};
+            break;
+        }
+    }
+    return out;
+}
+
 // --- Geometry ---------------------------------------------------------------------
 
 const std::vector<LineVertex>& TransformGizmo::BuildLines(const GizmoTransform& t, f32 L,

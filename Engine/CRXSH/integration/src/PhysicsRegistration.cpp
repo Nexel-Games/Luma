@@ -1,0 +1,76 @@
+#include "Luma/CRXSH/Engine/PhysicsRegistration.h"
+
+#include <memory>
+
+#include "Luma/CRXSH/Engine/PhysicsComponents.h"
+#include "Luma/CRXSH/Engine/PhysicsReflection.h"
+#include "Luma/CRXSH/Engine/PhysicsSceneSystem.h"
+#include "Luma/Scene/ComponentRegistry.h"
+#include "Luma/Scene/SceneSystems.h"
+
+namespace Luma {
+
+namespace {
+
+ComponentDesc PhysicsComponent(std::string id, std::string displayName, std::string tooltip,
+                               std::string icon) {
+    ComponentDesc d;
+    d.id = std::move(id);
+    d.displayName = std::move(displayName);
+    d.category = "Physics";
+    d.tooltip = std::move(tooltip);
+    d.icon = std::move(icon);
+    d.owner = "Engine";
+    return d;
+}
+
+}  // namespace
+
+RegistrationSet RegisterCrxshPhysics(ComponentRegistry& components, SceneSystemRegistry& systems,
+                                     Math::Vec3 gravity) {
+    RegistrationSet set;
+
+    set.Add(components.Register<RigidBodyComponent>(PhysicsComponent(
+        "RigidBody", "Rigid Body",
+        "Simulates this entity as a static, dynamic or kinematic physics body.", "Cube")));
+    set.Add(components.Register<BoxColliderComponent>(PhysicsComponent(
+        "BoxCollider", "Box Collider", "A box collision shape for physics.", "Cube")));
+    set.Add(components.Register<SphereColliderComponent>(PhysicsComponent(
+        "SphereCollider", "Sphere Collider", "A sphere collision shape for physics.", "Sphere")));
+    set.Add(components.Register<CapsuleColliderComponent>(PhysicsComponent(
+        "CapsuleCollider", "Capsule Collider", "A capsule collision shape for physics.",
+        "Cylinder")));
+    set.Add(components.Register<JointComponent>(PhysicsComponent(
+        "Joint", "Physics Joint",
+        "Constrains this body to another body or the world (distance, hinge, slider, ball-socket).",
+        "Cube")));
+    set.Add(components.Register<PhysicsCharacterControllerComponent>(PhysicsComponent(
+        "PhysicsCharacterController", "Physics Character Controller",
+        "A kinematic capsule controller that walks, climbs steps and slides on slopes.",
+        "Cylinder")));
+    set.Add(components.Register<VehicleComponent>(PhysicsComponent(
+        "Vehicle", "Vehicle",
+        "A raycast vehicle (suspension, steering, drive) built on this entity's chassis body.",
+        "Cube")));
+    set.Add(components.Register<ClothComponent>(PhysicsComponent(
+        "Cloth", "Cloth",
+        "A simulated XPBD cloth sheet that drapes, folds and collides.",
+        "ActorPlane")));
+    set.Add(components.Register<SoftBodyComponent>(PhysicsComponent(
+        "SoftBody", "Soft Body",
+        "A deformable volumetric soft body (XPBD tetrahedral jello).",
+        "ActorCube")));
+
+    std::string error;
+    RegistrationToken systemToken =
+        systems.Register(std::make_unique<PhysicsSceneSystem>(gravity), /*order=*/0, &error);
+    set.Add(std::move(systemToken));
+
+    return set;
+}
+
+RegistrationSet RegisterCrxshPhysics(Math::Vec3 gravity) {
+    return RegisterCrxshPhysics(Components(), SceneSystems(), gravity);
+}
+
+}  // namespace Luma

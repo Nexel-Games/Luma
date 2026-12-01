@@ -1,4 +1,5 @@
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/catch_approx.hpp>
 
 #include <filesystem>
 #include <string>
@@ -183,6 +184,82 @@ TEST_CASE("Inspector sanitises out-of-range camera values", "[inspector]") {
     CHECK(cam.fovYDegrees >= 5.0f);
     CHECK(cam.nearZ >= 0.001f);
     CHECK(cam.farZ > cam.nearZ);
+}
+
+TEST_CASE("Multi-object edit mirrors a changed property to co-selected entities", "[inspector]") {
+    SlotFixture f;
+    NullRenderer renderer;
+    Context ui;
+    Luma::Slate::Typography typo;
+    typo.uiRegular = "C:/Windows/Fonts/segoeui.ttf";
+    typo.uiMedium = typo.uiSemiBold = typo.uiBold = typo.mono = typo.uiRegular;
+    ui.Init(renderer, typo);
+    InspectorPanel inspector;
+
+    // Primary and a co-selected entity, each with a camera holding distinct
+    // values.
+    Entity primary = f.scene.CreateEntity("CamA");
+    Entity other = f.scene.CreateEntity("CamB");
+    auto& camA = f.scene.Registry().emplace<CameraComponent>(primary);
+    auto& camB = f.scene.Registry().emplace<CameraComponent>(other);
+    camA.fovYDegrees = 60.0f; camA.nearZ = 0.10f; camA.farZ = 1000.0f;
+    camB.fovYDegrees = 30.0f; camB.nearZ = 0.50f; camB.farZ = 2000.0f;
+
+    PanelContext ctx;
+    ctx.scene = &f.scene;
+    ctx.selected = &primary;
+    std::vector<Entity> selection{primary, other};
+    ctx.selection = &selection;
+
+    auto frame = [&] {
+        ui.BeginFrame(1280, 720, 0.0166f);
+        inspector.Draw(ui, {0, 0, 400, 720}, ctx);
+        ui.EndFrame();
+    };
+
+    frame();  // establishes the multi-edit baseline (no propagation yet)
+    // An edit to the primary (as a property row would make it).
+    f.scene.Registry().get<CameraComponent>(primary).fovYDegrees = 75.0f;
+    frame();  // the changed property mirrors to the co-selected entity
+
+    const auto& after = f.scene.Registry().get<CameraComponent>(other);
+    CHECK(after.fovYDegrees == Catch::Approx(75.0f));  // changed field propagated
+    CHECK(after.nearZ == Catch::Approx(0.50f));        // untouched fields preserved
+    CHECK(after.farZ == Catch::Approx(2000.0f));
+}
+
+TEST_CASE("Single selection never propagates and tolerates a missing selection", "[inspector]") {
+    SlotFixture f;
+    NullRenderer renderer;
+    Context ui;
+    Luma::Slate::Typography typo;
+    typo.uiRegular = "C:/Windows/Fonts/segoeui.ttf";
+    typo.uiMedium = typo.uiSemiBold = typo.uiBold = typo.mono = typo.uiRegular;
+    ui.Init(renderer, typo);
+    InspectorPanel inspector;
+
+    Entity a = f.scene.CreateEntity("A");
+    Entity b = f.scene.CreateEntity("B");
+    auto& ca = f.scene.Registry().emplace<CameraComponent>(a);
+    auto& cb = f.scene.Registry().emplace<CameraComponent>(b);
+    ca.fovYDegrees = 60.0f;
+    cb.fovYDegrees = 30.0f;
+
+    PanelContext ctx;
+    ctx.scene = &f.scene;
+    ctx.selected = &a;
+    ctx.selection = nullptr;  // no multi-selection service wired
+
+    auto frame = [&] {
+        ui.BeginFrame(1280, 720, 0.0166f);
+        inspector.Draw(ui, {0, 0, 400, 720}, ctx);
+        ui.EndFrame();
+    };
+    frame();
+    f.scene.Registry().get<CameraComponent>(a).fovYDegrees = 90.0f;
+    frame();
+    // b is not co-selected, so it must be left exactly as it was.
+    CHECK(f.scene.Registry().get<CameraComponent>(b).fovYDegrees == Catch::Approx(30.0f));
 }
 
 TEST_CASE("Inspector field ids differ per selected entity", "[inspector]") {
