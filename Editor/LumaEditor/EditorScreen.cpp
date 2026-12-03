@@ -862,6 +862,7 @@ void EditorScreen::DropMesh(const Math::Vec3& origin, const Math::Vec3& dir, con
     xf.scale = placement.scale;
     auto& mr = ActiveScene().Registry().emplace<MeshRendererComponent>(e);
     Editor::Panels::AssignStaticMesh(mr, mesh);
+    CaptureRecastActorAddition(e);
     SelectOnly(e);
     LUMA_USER_INFO("Level", "Placed '{}'", name);
 }
@@ -1305,7 +1306,9 @@ void EditorScreen::CreateActor(const std::string& templateId) {
         LUMA_USER_ERROR("Scene", "Cannot create '{}': no such entity template", templateId);
         return;
     }
-    SelectOnly(Instantiate(ActiveScene(), *t, {m_nextNumber++}));
+    const Entity actor = Instantiate(ActiveScene(), *t, {m_nextNumber++});
+    CaptureRecastActorAddition(actor);
+    SelectOnly(actor);
 }
 
 void EditorScreen::ReportMissingComponentPlugins() {
@@ -1789,6 +1792,7 @@ bool EditorScreen::BeginPlayFrom(const Scene& scene, bool variant) {
         return false;
     }
     m_recastInspectorJournal.Clear();
+    m_recastActorEdits.clear();
     m_recastCaptureScene = RecastSceneKey();
     m_playingRecastVariant = variant;
     m_authoringSelected = m_selected;
@@ -1819,9 +1823,10 @@ void EditorScreen::StopPlay(bool reviewRecast) {
     m_playingRecastVariant = false;
     LUMA_LOG_INFO("Scene", "Stopped Play in Editor");
     const auto& captured = m_recastInspectorJournal.Edits();
-    if (reviewRecast && !m_recastCaptureScene.empty() && !captured.empty()) {
+    if (reviewRecast && !m_recastCaptureScene.empty() &&
+        (!captured.empty() || !m_recastActorEdits.empty())) {
         m_recastReviewPage = 0;
-        m_recastSelected.assign(captured.size(), 0);
+        m_recastSelected.assign(captured.size() + m_recastActorEdits.size(), 1);
         for (usize i = 0; i < captured.size(); ++i) {
             const auto& edit = captured[i];
             m_recastSelected[i] = !edit.persistentActorId.empty() &&
@@ -1997,12 +2002,12 @@ void EditorScreen::RegisterEditorUi() {
     step.isEnabled = [this] { return m_runner.Paused(); };
     reg.Add(menus.RegisterEntry(std::move(step)));
     auto recast = entry("Tools.RecastInspectorCapture", "Tools", "Simulation",
-                        "Toggle Recast Inspector Capture", "", 4, [this] {
+                        "Toggle Recast Capture", "", 4, [this] {
                             m_captureRecastInspector = !m_captureRecastInspector;
                             LUMA_USER_INFO("Recast", "Inspector capture {}",
                                           m_captureRecastInspector ? "enabled" : "disabled");
                         });
-    recast.tooltip = "Capture supported Inspector edits. Save the scene after enabling to assign IDs to legacy actors.";
+    recast.tooltip = "Capture supported Inspector edits, placement and removal. Save the scene after enabling to assign IDs to legacy actors.";
     reg.Add(menus.RegisterEntry(std::move(recast)));
     auto stop = entry("Tools.Stop", "Tools", "Simulation", "Stop", "Stop", 3, [this] { StopPlay(true); });
     stop.isEnabled = [this] { return m_runner.PlayScene() != nullptr; };
@@ -2100,7 +2105,7 @@ void EditorScreen::RegisterEditorUi() {
         [this](Slate::Context& c, const Rect& r, Editor::Panels::PanelContext& ctx) {
             CaptureRecastInspectorDraw([&] { m_inspectorPanel.Draw(c, r, ctx); });
         })));
-    auto recastPanel = panel("recast", "Recast", "", "Play saved Recast property variants.",
+    auto recastPanel = panel("recast", "Recast", "", "Play saved Recast variants.",
                              "inspector", Slate::DockDir::Center, 0.28f,
                              [this](Slate::Context& c, const Rect& r, Editor::Panels::PanelContext&) {
                                  DrawRecastPanel(c, r);
@@ -3014,6 +3019,7 @@ void EditorScreen::DeleteEntity(Entity e) {
         if (!ActiveScene().IsValid(root)) continue;
         const bool selectedInSubtree = m_selected == root || IsDescendantOf(ActiveScene(), root, m_selected);
         const std::string name = ActiveScene().Registry().get<NameComponent>(root).name;
+        CaptureRecastActorRemoval(root);
         DestroySubtree(ActiveScene(), root);
         if (selectedInSubtree) m_selected = kNullEntity;
         LUMA_USER_INFO("Scene", "Deleted '{}'", name);

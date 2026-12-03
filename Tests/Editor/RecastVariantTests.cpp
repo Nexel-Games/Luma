@@ -1,6 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "Luma/Scene/Scene.h"
+#include "Luma/Scene/Hierarchy.h"
 #include "Luma/Scene/SceneSerializer.h"
 #include "RecastVariant.h"
 
@@ -84,4 +85,68 @@ TEST_CASE("Recast does not publish a partial preview when a later actor is missi
     CHECK_FALSE(BuildRecastPreview(source, kScene, variant, preview, error));
     CHECK(preview.EntityCount() == 0);
     CHECK(source.Registry().get<LightComponent>(actor).intensity == 1.0f);
+}
+
+TEST_CASE("Recast place and remove round-trip and replay only on a copy", "[editor][recast]") {
+    Scene source;
+    const Entity old = source.CreateEntity("Old stall");
+    const auto oldId = source.PersistentId(old);
+    const auto remove = CaptureRecastRootActor(source, old, RecastActorEditKind::Remove);
+    REQUIRE(remove);
+    Scene play;
+    REQUIRE(SceneSerializer::Clone(source, play));
+    const Entity placed = play.CreateEntity("Courtyard storefront");
+    play.Registry().get<TransformComponent>(placed).position.x = 12.5f;
+    auto& mesh = play.Registry().emplace<MeshRendererComponent>(placed);
+    mesh.mesh = "/Game/Meshes/Storefront";
+    const auto newId = play.PersistentId(placed);
+    const auto add = CaptureRecastRootActor(play, placed, RecastActorEditKind::Add);
+    REQUIRE(add);
+    std::string error;
+    const auto encoded = EncodeRecastVariant({kScene, {}, {*add, *remove}}, error);
+    REQUIRE(encoded);
+    const auto decoded = DecodeRecastVariant(*encoded, error);
+    REQUIRE(decoded);
+    REQUIRE(decoded->actors.size() == 2);
+    Scene preview;
+    REQUIRE(BuildRecastPreview(source, kScene, *decoded, preview, error));
+    CHECK(source.FindByPersistentId(oldId) != kNullEntity);
+    CHECK(source.FindByPersistentId(newId) == kNullEntity);
+    CHECK(preview.FindByPersistentId(oldId) == kNullEntity);
+    const Entity previewActor = preview.FindByPersistentId(newId);
+    REQUIRE(previewActor != kNullEntity);
+    CHECK(preview.Registry().get<TransformComponent>(previewActor).position.x == 12.5f);
+    CHECK(preview.Registry().get<MeshRendererComponent>(previewActor).mesh == "/Game/Meshes/Storefront");
+}
+
+TEST_CASE("Recast rejects changed removals, duplicate identities and hierarchy capture", "[editor][recast]") {
+    Scene source;
+    const Entity existing = source.CreateEntity("Stall");
+    const auto remove = CaptureRecastRootActor(source, existing, RecastActorEditKind::Remove);
+    const auto add = CaptureRecastRootActor(source, existing, RecastActorEditKind::Add);
+    REQUIRE(remove);
+    REQUIRE(add);
+    source.Registry().get<TransformComponent>(existing).position.x = 4.0f;
+    const auto prior = SceneSerializer::SaveToString(source);
+    Scene preview;
+    std::string error;
+    CHECK_FALSE(BuildRecastPreview(source, kScene, {kScene, {}, {*remove}}, preview, error));
+    CHECK(error.find("Removal conflict") != std::string::npos);
+    CHECK_FALSE(BuildRecastPreview(source, kScene, {kScene, {}, {*add}}, preview, error));
+    CHECK(error.find("Placement conflict") != std::string::npos);
+    CHECK(SceneSerializer::SaveToString(source) == prior);
+    CHECK(preview.EntityCount() == 0);
+    const Entity child = source.CreateEntity("Child");
+    REQUIRE(SetParent(source, child, existing));
+    CHECK_FALSE(CaptureRecastRootActor(source, existing, RecastActorEditKind::Remove));
+    CHECK_FALSE(CaptureRecastRootActor(source, child, RecastActorEditKind::Add));
+}
+
+TEST_CASE("Recast still reads version one property variants", "[editor][recast]") {
+    const std::string v1 = R"({"version":1,"scene":"Market","edits":[{"actor":"0123456789abcdef0123456789abcdef","component":"Light","property":"intensity","before":1,"after":2}]})";
+    std::string error;
+    const auto decoded = DecodeRecastVariant(v1, error);
+    REQUIRE(decoded);
+    CHECK(decoded->edits.size() == 1);
+    CHECK(decoded->actors.empty());
 }

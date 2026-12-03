@@ -49,7 +49,7 @@
 #include "Luma/RHI/Renderer.h"
 #include "Luma/Renderer/DeferredSceneView.h"
 #include "Luma/Scene/Scene.h"
-#include "RecastInspectorJournal.h"
+#include "RecastVariant.h"
 #include "Luma/Slate/Context.h"
 #include "Luma/Slate/DockSpace.h"
 #include "Luma/VFS/FileWatcher.h"
@@ -371,6 +371,9 @@ private:
     bool m_playingRecastVariant = false;
     bool m_recastLibraryLoaded = false;
     void CaptureRecastInspectorDraw(const std::function<void()>& draw);
+    void CaptureRecastActorAddition(Entity actor);
+    void CaptureRecastActorRemoval(Entity actor);
+    std::vector<Editor::RecastActorEdit> m_recastActorEdits;
     Entity m_authoringSelected = kNullEntity;
     std::vector<Entity> m_authoringSelection;
     ActorClipboard m_authoringClipboard;

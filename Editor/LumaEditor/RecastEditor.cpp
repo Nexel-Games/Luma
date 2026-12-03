@@ -5,8 +5,10 @@
 #include <chrono>
 #include <fstream>
 #include <system_error>
+#include <utility>
 
 #include "Luma/Core/Log.h"
+#include "Luma/Scene/Hierarchy.h"
 #include "Luma/Serialization/Json.h"
 
 namespace Luma {
@@ -55,10 +57,43 @@ std::filesystem::path EditorScreen::RecastDirectory() const {
     return m_project->RootDir() / "Saved" / "Recast" / ToString(MakeAssetIdFromKey(key));
 }
 
+void EditorScreen::CaptureRecastActorAddition(Entity actor) {
+    if (!m_captureRecastInspector || m_playingRecastVariant || !m_runner.PlayScene()) return;
+    auto edit = Editor::CaptureRecastRootActor(ActiveScene(), actor, Editor::RecastActorEditKind::Add);
+    if (edit) m_recastActorEdits.push_back(std::move(*edit));
+    else LUMA_USER_WARN("Recast", "This placement is outside the current root-actor capture scope.");
+}
+
+void EditorScreen::CaptureRecastActorRemoval(Entity actor) {
+    if (!m_captureRecastInspector || m_playingRecastVariant || !m_runner.PlayScene()) return;
+    const auto id = ActiveScene().PersistentId(actor);
+    if (!id.IsValid() || ParentOf(ActiveScene(), actor) != kNullEntity ||
+        !ChildrenOf(ActiveScene(), actor).empty()) {
+        LUMA_USER_WARN("Recast", "Only unparented actors with no children and a saved ID can be captured for removal.");
+        return;
+    }
+    const auto key = ToString(id);
+    const auto previous = std::find_if(m_recastActorEdits.begin(), m_recastActorEdits.end(),
+        [&](const auto& edit) { return edit.actorId == key && edit.kind == Editor::RecastActorEditKind::Add; });
+    if (previous != m_recastActorEdits.end()) {
+        m_recastActorEdits.erase(previous);  // Place followed by Remove cancels.
+        return;
+    }
+    const Entity original = m_authoringScene.FindByPersistentId(id);
+    auto edit = Editor::CaptureRecastRootActor(m_authoringScene, original, Editor::RecastActorEditKind::Remove);
+    if (edit) {
+        m_recastInspectorJournal.ForgetActor(key);
+        m_recastActorEdits.push_back(std::move(*edit));
+    } else {
+        LUMA_USER_WARN("Recast", "This actor isn't a supported removal from the authored scene.");
+    }
+}
+
 void EditorScreen::ClearRecastReview() {
     m_recastReviewOpen = false;
     m_recastSelected.clear();
     m_recastInspectorJournal.Clear();
+    m_recastActorEdits.clear();
     m_recastCaptureScene.clear();
 }
 
@@ -73,6 +108,8 @@ bool EditorScreen::SaveRecastSelection() {
     const auto& edits = m_recastInspectorJournal.Edits();
     for (usize i = 0; i < edits.size() && i < m_recastSelected.size(); ++i)
         if (m_recastSelected[i]) variant.edits.push_back(edits[i]);
+    for (usize i = 0; i < m_recastActorEdits.size() && edits.size() + i < m_recastSelected.size(); ++i)
+        if (m_recastSelected[edits.size() + i]) variant.actors.push_back(m_recastActorEdits[i]);
 
     std::string error;
     const auto bytes = Editor::EncodeRecastVariant(variant, error);
@@ -169,31 +206,43 @@ void EditorScreen::DrawRecastReview(Slate::Context& ui) {
     const auto& edits = m_recastInspectorJournal.Edits();
     constexpr usize pageSize = 8;
     const usize first = m_recastReviewPage * pageSize;
-    const usize last = std::min(first + pageSize, edits.size());
+    const usize total = edits.size() + m_recastActorEdits.size();
+    const usize last = std::min(first + pageSize, total);
     const u64 id = Slate::Context::ID("recast.review");
     auto& theme = ui.theme();
     const auto rect = ui.BeginModal(id, "Review Playtest Edits", {655.0f, 300.0f});
-    ui.LabelIn({rect.x, rect.y, rect.w, 22}, "Select which property changes to save as a variant.", theme.text);
+    ui.LabelIn({rect.x, rect.y, rect.w, 22}, "Select which property and root-actor changes to save.", theme.text);
     ui.LabelIn({rect.x, rect.y + 25, rect.w, 20},
                "Legacy actors need a scene save with capture enabled; unsupported edits stay excluded.",
                theme.textDim);
     for (usize i = first; i < last; ++i) {
-        const auto& e = edits[i];
         const f32 y = rect.y + 49.0f + static_cast<f32>(i - first) * 25.0f;
-        const std::string label = "Actor " + std::to_string(e.actor) + "   " + e.component + "." +
-            e.property + "   " + ShortValue(e.before) + " > " + ShortValue(e.after);
-        if (CanSaveEdit(e)) {
+        bool eligible = true;
+        std::string label;
+        if (i < edits.size()) {
+            const auto& e = edits[i];
+            eligible = CanSaveEdit(e);
+            label = "Actor " + std::to_string(e.actor) + "   " + e.component + "." +
+                e.property + "   " + ShortValue(e.before) + " > " + ShortValue(e.after);
+        } else {
+            const auto& e = m_recastActorEdits[i - edits.size()];
+            const auto* name = e.components.Find("Name");
+            const auto* text = name ? name->Find("name") : nullptr;
+            label = e.kind == Editor::RecastActorEditKind::Add ? "Place   " : "Remove   ";
+            label += text ? text->AsString() : e.actorId;
+        }
+        if (eligible) {
             bool selected = m_recastSelected[i] != 0;
             if (ui.Checkbox(id + 100 + i, {rect.x, y, 18, 18}, "", selected))
                 m_recastSelected[i] = selected ? 1 : 0;
         }
         ui.LabelIn({rect.x + 25, y, rect.w - 25, 19}, label,
-                   CanSaveEdit(e) ? theme.text : theme.textDim);
+                   eligible ? theme.text : theme.textDim);
     }
     const f32 nav = rect.Bottom() - 31.0f;
     if (m_recastReviewPage > 0 && ui.Button(id ^ 11, {rect.x, nav, 90, 25}, "Previous"))
         --m_recastReviewPage;
-    if (last < edits.size() && ui.Button(id ^ 12, {rect.x + 98, nav, 90, 25}, "Next"))
+    if (last < total && ui.Button(id ^ 12, {rect.x + 98, nav, 90, 25}, "Next"))
         ++m_recastReviewPage;
     const auto count = std::count(m_recastSelected.begin(), m_recastSelected.end(), u8{1});
     ui.LabelIn({rect.x + 210, nav, 200, 25}, std::to_string(count) + " selected", theme.textDim);

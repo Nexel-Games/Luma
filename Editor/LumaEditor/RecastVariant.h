@@ -7,16 +7,29 @@
 
 #include "RecastInspectorJournal.h"
 
-namespace Luma { class Scene; }
+#include "Luma/Scene/Scene.h"
 
 namespace Luma::Editor {
+
+enum class RecastActorEditKind { Add, Remove };
+
+struct RecastActorEdit {
+    RecastActorEditKind kind;
+    std::string actorId;
+    SerialValue components;
+};
+
+// Only plain root leaves and known built-in components are supported.
+std::optional<RecastActorEdit> CaptureRecastRootActor(const Scene& scene, Entity actor,
+                                                    RecastActorEditKind kind);
 
 struct RecastVariant {
     std::string sourceScene;  // caller's canonical, project-relative scene key
     std::vector<RecastInspectorEdit> edits;
+    std::vector<RecastActorEdit> actors{};
 };
 
-// The format stores only authored property changes, not game state or transient handles.
+// The format stores authored property and root-actor changes, not game state or transient handles.
 std::optional<std::string> EncodeRecastVariant(const RecastVariant& variant, std::string& error);
 std::optional<RecastVariant> DecodeRecastVariant(std::string_view json, std::string& error);
 

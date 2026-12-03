@@ -23,6 +23,9 @@ struct RecastInspectorEdit {
 class RecastInspectorJournal {
 public:
     void Clear() { m_edits.clear(); }
+    void ForgetActor(std::string_view id) {
+        std::erase_if(m_edits, [&](const auto& edit) { return edit.persistentActorId == id; });
+    }
     const std::vector<RecastInspectorEdit>& Edits() const { return m_edits; }
 
     // Call around a synchronous, authored Inspector edit only. Component

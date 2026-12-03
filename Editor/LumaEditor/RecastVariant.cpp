@@ -6,6 +6,7 @@
 #include <utility>
 
 #include "Luma/Scene/ComponentRegistry.h"
+#include "Luma/Scene/Hierarchy.h"
 #include "Luma/Scene/SceneSerializer.h"
 #include "Luma/Serialization/Json.h"
 
@@ -14,7 +15,7 @@ namespace {
 
 constexpr usize kMaxBytes = 1024 * 1024;
 constexpr usize kMaxEdits = 4096;
-constexpr i64 kVersion = 1;
+constexpr i64 kVersion = 2;
 
 // Replay v1 deliberately supports known engine components only. A future
 // registry may declare a typed, replay-safe edit adapter for other components.
@@ -44,18 +45,47 @@ bool SupportedShape(const SerialValue& oldValue, const SerialValue& newValue) {
     return true;
 }
 
+AssetId ReadActorId(std::string_view text) {
+    return text.size() == 32 ? FromString(text) : AssetId{};
+}
+
+bool SafeActorComponents(const SerialValue& payload) {
+    const auto* name = payload.Find("Name");
+    const auto* transform = payload.Find("Transform");
+    if (!name || !transform || !name->IsObject() || !transform->IsObject()) return false;
+    for (const auto& [key, value] : payload.Members()) {
+        if (!value.IsObject() || (key != "Name" && key != "Transform" && key != "MeshRenderer" && key != "Light"))
+            return false;
+    }
+    return true;
+}
+
+bool IsRootLeaf(const Scene& scene, Entity actor) {
+    return ParentOf(scene, actor) == kNullEntity && ChildrenOf(scene, actor).empty();
+}
+
 bool Validate(const RecastVariant& variant, std::string& error) {
     if (variant.sourceScene.empty() || variant.sourceScene.size() > 1024 ||
-        variant.edits.empty() || variant.edits.size() > kMaxEdits) {
+        (variant.edits.empty() && variant.actors.empty()) || variant.edits.size() > kMaxEdits ||
+        variant.actors.size() > kMaxEdits - variant.edits.size()) {
         error = "Variant needs a source scene and a bounded, non-empty edit list.";
         return false;
+    }
+    std::set<AssetId> actorTargets;
+    for (const auto& operation : variant.actors) {
+        const AssetId id = ReadActorId(operation.actorId);
+        if (!id.IsValid() || !SafeActorComponents(operation.components) ||
+            !actorTargets.insert(id).second) {
+            error = "Variant has an invalid, unsupported, or duplicate root-actor edit.";
+            return false;
+        }
     }
     std::set<std::tuple<AssetId, std::string_view, std::string_view>> seen;
     for (const auto& edit : variant.edits) {
         const AssetId id = edit.persistentActorId.size() == 32
             ? FromString(edit.persistentActorId) : AssetId{};
         if (!id.IsValid() || !Supported(edit.component) || edit.property.empty() ||
-            !SupportedShape(edit.before, edit.after) ||
+            !SupportedShape(edit.before, edit.after) || actorTargets.contains(id) ||
             !seen.emplace(id, edit.component, edit.property).second) {
             error = "Variant has an invalid actor, unsupported property edit, or duplicate target.";
             return false;
@@ -65,6 +95,16 @@ bool Validate(const RecastVariant& variant, std::string& error) {
 }
 
 }  // namespace
+
+std::optional<RecastActorEdit> CaptureRecastRootActor(const Scene& scene, Entity actor,
+                                                    RecastActorEditKind kind) {
+    const AssetId id = scene.PersistentId(actor);
+    if (!id.IsValid() || !IsRootLeaf(scene, actor)) return std::nullopt;
+    SerialValue owners = SerialValue::MakeObject();
+    auto payload = SceneSerializer::WriteComponents(scene, actor, owners);
+    if (!SafeActorComponents(payload) || owners.Size() != 0) return std::nullopt;
+    return RecastActorEdit{kind, ToString(id), std::move(payload)};
+}
 
 std::optional<std::string> EncodeRecastVariant(const RecastVariant& variant, std::string& error) {
     error.clear();
@@ -82,9 +122,17 @@ std::optional<std::string> EncodeRecastVariant(const RecastVariant& variant, std
         entry["after"] = edit.after;
         doc["edits"].PushBack(std::move(entry));
     }
+    doc["actors"] = SerialValue::MakeArray();
+    for (const auto& operation : variant.actors) {
+        auto entry = SerialValue::MakeObject();
+        entry["kind"] = operation.kind == RecastActorEditKind::Add ? "add" : "remove";
+        entry["id"] = operation.actorId;
+        entry["components"] = operation.components;
+        doc["actors"].PushBack(std::move(entry));
+    }
     auto json = WriteJson(doc);
     if (json.size() > kMaxBytes) {
-        error = "Variant exceeds the v1 size limit.";
+        error = "Variant exceeds the size limit.";
         return std::nullopt;
     }
     return json;
@@ -93,10 +141,10 @@ std::optional<std::string> EncodeRecastVariant(const RecastVariant& variant, std
 std::optional<RecastVariant> DecodeRecastVariant(std::string_view json, std::string& error) {
     error.clear();
     if (json.size() > kMaxBytes) {
-        error = "Variant exceeds the v1 size limit.";
+        error = "Variant exceeds the size limit.";
         return std::nullopt;
     }
-    // v1 values are scalars or flat vectors. Cap nesting before the general
+    // Property values are scalars or flat vectors; root snapshots add one level. Cap nesting before the general
     // JSON parser recurses, including contents of otherwise ignored fields.
     usize depth = 0;
     bool string = false, escape = false;
@@ -109,7 +157,7 @@ std::optional<RecastVariant> DecodeRecastVariant(std::string_view json, std::str
             string = true;
         } else if (c == '{' || c == '[') {
             if (++depth > 8) {
-                error = "Variant JSON nesting exceeds the v1 limit.";
+                error = "Variant JSON nesting exceeds the limit.";
                 return std::nullopt;
             }
         } else if ((c == '}' || c == ']') && depth > 0) {
@@ -121,7 +169,10 @@ std::optional<RecastVariant> DecodeRecastVariant(std::string_view json, std::str
     const auto* version = doc->Find("version");
     const auto* scene = doc->Find("scene");
     const auto* edits = doc->Find("edits");
-    if (!version || !version->IsInt() || version->AsInt() != kVersion ||
+    const auto* actors = doc->Find("actors");
+    if (!version || !version->IsInt() ||
+        (version->AsInt() != 1 && version->AsInt() != kVersion) ||
+        (version->AsInt() == kVersion && (!actors || !actors->IsArray() || actors->Size() > kMaxEdits)) ||
         !scene || !scene->IsString() || !edits || !edits->IsArray() ||
         edits->Size() > kMaxEdits) {
         error = "Variant header is missing or has an unsupported version.";
@@ -141,6 +192,20 @@ std::optional<RecastVariant> DecodeRecastVariant(std::string_view json, std::str
         }
         result.edits.push_back({0, actor->AsString(), component->AsString(),
                                 property->AsString(), *before, *after});
+    }
+    if (version->AsInt() == kVersion) {
+        for (const auto& entry : actors->Elements()) {
+            const auto* kind = entry.Find("kind");
+            const auto* id = entry.Find("id");
+            const auto* components = entry.Find("components");
+            const std::string action = kind ? kind->AsString() : std::string{};
+            if ((action != "add" && action != "remove") || !id || !id->IsString() || !components) {
+                error = "Variant root-actor edit is incomplete.";
+                return std::nullopt;
+            }
+            result.actors.push_back({action == "add" ? RecastActorEditKind::Add : RecastActorEditKind::Remove,
+                                     id->AsString(), *components});
+        }
     }
     if (!Validate(result, error)) return std::nullopt;
     return result;
@@ -180,6 +245,31 @@ bool BuildRecastPreview(const Scene& source, std::string_view sourceKey,
         if (!checked || !ValuesMatch(*checked, edit.after)) {
             error = "Variant property was rejected by the component reader.";
             return false;
+        }
+    }
+    for (const auto& operation : variant.actors) {
+        const AssetId id = ReadActorId(operation.actorId);
+        const Entity existing = staged.FindByPersistentId(id);
+        SerialValue owners = SerialValue::MakeObject();
+        if (operation.kind == RecastActorEditKind::Remove) {
+            if (existing == kNullEntity || !IsRootLeaf(staged, existing) ||
+                !ValuesMatch(SceneSerializer::WriteComponents(staged, existing, owners), operation.components)) {
+                error = "Removal conflict: the original actor changed, moved in the hierarchy, or is missing.";
+                return false;
+            }
+            staged.DestroyEntity(existing);
+        } else {
+            if (existing != kNullEntity) {
+                error = "Placement conflict: this actor identity already exists.";
+                return false;
+            }
+            const Entity actor = staged.CreateEntity("Recast Actor");
+            staged.Registry().replace<SceneEntityIdentity>(actor, id);
+            SceneSerializer::ReadComponents(staged, actor, operation.components, nullptr);
+            if (!ValuesMatch(SceneSerializer::WriteComponents(staged, actor, owners), operation.components)) {
+                error = "Placed actor payload was rejected by the scene component readers.";
+                return false;
+            }
         }
     }
     preview = std::move(staged);
