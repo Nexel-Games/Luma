@@ -611,9 +611,11 @@ void ViewportPanel::Draw(Slate::Context& ui, const Slate::Rect& body, PanelConte
         GizmoTransform cur{tf.position, tf.rotationEuler, tf.scale};
         GizmoTransform next;
         if (gizmo.Update(cur, in, next)) {
+            const TransformComponent before = tf;
             tf.position = next.position;
             tf.rotationEuler = next.rotationEuler;
             tf.scale = next.scale;
+            if (ctx.onGizmoTransform) ctx.onGizmoTransform(*ctx.selected, before, tf);
         }
         gizmoBusy = gizmo.Dragging() || gizmo.Hovered() != GizmoHandle::None;
     }

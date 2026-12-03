@@ -150,3 +150,51 @@ TEST_CASE("Recast still reads version one property variants", "[editor][recast]"
     CHECK(decoded->edits.size() == 1);
     CHECK(decoded->actors.empty());
 }
+
+TEST_CASE("Recast coalesces gizmo steps and previews the net transform", "[editor][recast]") {
+    Scene source;
+    const auto actor = source.CreateEntity("West stall");
+    const auto id = source.PersistentId(actor);
+    TransformComponent before, middle, after;
+    middle.position.x = 4.0f;
+    after.position.x = 9.0f;
+    RecastInspectorJournal journal;
+    std::vector<RecastActorEdit> actors;
+    CaptureRecastGizmoTransform(actor, id, before, middle, journal, actors);
+    CaptureRecastGizmoTransform(actor, id, middle, after, journal, actors);
+    REQUIRE(journal.Edits().size() == 1);
+    CHECK(journal.Edits()[0].property == "position");
+    CHECK(journal.Edits()[0].before.At(0).AsFloat() == 0.0);
+    CHECK(journal.Edits()[0].after.At(0).AsFloat() == 9.0);
+    std::string error;
+    Scene preview;
+    REQUIRE(BuildRecastPreview(source, kScene, {kScene, journal.Edits()}, preview, error));
+    CHECK(preview.Registry().get<TransformComponent>(preview.FindByPersistentId(id)).position.x == 9.0f);
+    CHECK(source.Registry().get<TransformComponent>(actor).position.x == 0.0f);
+    CaptureRecastGizmoTransform(actor, id, after, before, journal, actors);
+    CHECK(journal.Edits().empty());
+}
+
+TEST_CASE("Recast folds gizmo changes into a placement without saving unrelated runtime fields",
+          "[editor][recast]") {
+    Scene play;
+    const auto actor = play.CreateEntity("Courtyard stall");
+    const auto id = play.PersistentId(actor);
+    const auto place = CaptureRecastRootActor(play, actor, RecastActorEditKind::Add);
+    REQUIRE(place);
+    std::vector<RecastActorEdit> actors{*place};
+    TransformComponent before, after;
+    before.rotationEuler.y = 40.0f;
+    after.rotationEuler.y = 40.0f;
+    after.position.x = 5.0f;
+    RecastInspectorJournal journal;
+    CaptureRecastGizmoTransform(actor, id, before, after, journal, actors);
+    CHECK(journal.Edits().empty());
+    Scene source, preview;
+    std::string error;
+    REQUIRE(BuildRecastPreview(source, kScene, {kScene, {}, actors}, preview, error));
+    const auto created = preview.FindByPersistentId(id);
+    REQUIRE(created != kNullEntity);
+    CHECK(preview.Registry().get<TransformComponent>(created).position.x == 5.0f);
+    CHECK(preview.Registry().get<TransformComponent>(created).rotationEuler.y == 0.0f);
+}

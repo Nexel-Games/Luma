@@ -1345,6 +1345,20 @@ Editor::Panels::PanelContext EditorScreen::BuildPanelContext() {
     ctx.view = &m_view;
     ctx.gizmoScale = &m_gizmoScale;
     ctx.gizmo = &m_gizmo;
+    if (m_captureRecastInspector && m_runner.PlayScene() && !m_playingRecastVariant) {
+        ctx.onGizmoTransform = [this](Entity actor, const TransformComponent& before,
+                                     const TransformComponent& after) {
+            const AssetId id = ActiveScene().PersistentId(actor);
+            if (!id.IsValid()) return;
+            const std::string idText = ToString(id);
+            const bool capturedPlacement = std::any_of(m_recastActorEdits.begin(), m_recastActorEdits.end(),
+                [&](const auto& edit) { return edit.kind == Editor::RecastActorEditKind::Add &&
+                                                edit.actorId == idText; });
+            if (capturedPlacement || m_authoringScene.FindByPersistentId(id) != kNullEntity)
+                Editor::CaptureRecastGizmoTransform(actor, id, before, after,
+                                                    m_recastInspectorJournal, m_recastActorEdits);
+        };
+    }
     ctx.onCreateEntity = [this](const std::string& templateId) { CreateActor(templateId); };
     ctx.onSaveScene = [this] { SaveScene(); };
     ctx.onImportAssets = [this](const std::filesystem::path& folder) {

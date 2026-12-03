@@ -23,6 +23,12 @@ struct RecastActorEdit {
 std::optional<RecastActorEdit> CaptureRecastRootActor(const Scene& scene, Entity actor,
                                                     RecastActorEditKind kind);
 
+// Capture only Transform fields changed by an authored gizmo update. Newly
+// placed actors carry the edited transform in their existing placement record.
+void CaptureRecastGizmoTransform(Entity actor, const AssetId& actorId,
+                                 const TransformComponent& before, const TransformComponent& after,
+                                 RecastInspectorJournal& journal, std::vector<RecastActorEdit>& actors);
+
 struct RecastVariant {
     std::string sourceScene;  // caller's canonical, project-relative scene key
     std::vector<RecastInspectorEdit> edits;

@@ -66,6 +66,8 @@ struct PanelContext {
 
     // Gizmo (viewport hosts it; selection feeds it).
     GizmoPtr gizmo = nullptr;
+    // Report only changes authored by the viewport gizmo, not simulation ticks.
+    std::function<void(Entity, const TransformComponent&, const TransformComponent&)> onGizmoTransform;
 
     // EditorScreen hooks (lightweight callbacks so panels don't have to
     // know about the EditorScreen type).

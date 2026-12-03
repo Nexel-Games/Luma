@@ -6,6 +6,7 @@
 #include <utility>
 
 #include "Luma/Scene/ComponentRegistry.h"
+#include "Luma/Scene/ComponentReflection.h"
 #include "Luma/Scene/Hierarchy.h"
 #include "Luma/Scene/SceneSerializer.h"
 #include "Luma/Serialization/Json.h"
@@ -104,6 +105,30 @@ std::optional<RecastActorEdit> CaptureRecastRootActor(const Scene& scene, Entity
     auto payload = SceneSerializer::WriteComponents(scene, actor, owners);
     if (!SafeActorComponents(payload) || owners.Size() != 0) return std::nullopt;
     return RecastActorEdit{kind, ToString(id), std::move(payload)};
+}
+
+void CaptureRecastGizmoTransform(Entity actor, const AssetId& actorId,
+                                 const TransformComponent& before, const TransformComponent& after,
+                                 RecastInspectorJournal& journal, std::vector<RecastActorEdit>& actors) {
+    if (!actorId.IsValid()) return;
+    const auto id = ToString(actorId);
+    SerialValue prior = SerialValue::MakeObject();
+    SerialValue next = SerialValue::MakeObject();
+    prior["Transform"] = SerializeObject(before);
+    next["Transform"] = SerializeObject(after);
+    const auto placed = std::find_if(actors.begin(), actors.end(), [&](const auto& operation) {
+        return operation.kind == RecastActorEditKind::Add && operation.actorId == id;
+    });
+    if (placed == actors.end()) {
+        journal.Record(static_cast<u32>(actor), prior, next, id);
+        return;
+    }
+    // Leave any field the gizmo didn't touch as it was at placement. A runtime
+    // rotation that happened between drag updates is not an editor change.
+    RecastInspectorJournal frame;
+    frame.Record(static_cast<u32>(actor), prior, next, id);
+    for (const auto& changed : frame.Edits())
+        placed->components["Transform"][changed.property] = changed.after;
 }
 
 std::optional<std::string> EncodeRecastVariant(const RecastVariant& variant, std::string& error) {
