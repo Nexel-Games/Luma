@@ -13,10 +13,11 @@
 //
 //   { "version": 3,
 //     "componentOwners": { "RigidBody": "Luma.Physics.PhysX" },   // only if any
-//     "entities": [ { "parent": <index>, "components": { "Name": {...}, ... } } ] }
+//     "entities": [ { "parent": <index>, "actorId": "<hex>", "components": { "Name": {...}, ... } } ] }
 //
 // "parent" is optional. It is the index of the parent in this entities array.
-// Transforms stay in world space across that link.
+// Transforms stay in world space across that link. "actorId" is an optional
+// persistent identity; existing files that omit it remain readable.
 //
 // Only entities carrying a NameComponent (the canonical scene objects) are
 // written. Components are written and read through the runtime ComponentRegistry

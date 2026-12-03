@@ -5,6 +5,7 @@
 #include <map>
 #include <sstream>
 #include <span>
+#include <unordered_set>
 
 #include "Luma/Scene/ComponentReflection.h"
 #include "Luma/Scene/ComponentRegistry.h"
@@ -132,6 +133,8 @@ std::string SceneSerializer::SaveToString(const Scene& scene, bool pretty) {
             const auto it = std::find(order.begin(), order.end(), parent);
             if (it != order.end()) entity["parent"] = static_cast<i64>(it - order.begin());
         }
+        if (const AssetId id = scene.PersistentId(e); id.IsValid())
+            entity["actorId"] = ToString(id);
         entity["components"] = WriteComponents(scene, e, owners);
         entities.PushBack(std::move(entity));
     }
@@ -176,6 +179,28 @@ static bool ReadScene(Scene& scene, std::string_view json, std::string* outError
     MigrateDocument(*parsed, version);
     const SerialValue& entities = *parsed->Find("entities");
 
+    // Reject malformed/ambiguous identities before clearing the destination.
+    // Older files omit actorId and are deliberately unchanged until opted in.
+    std::unordered_set<AssetId> identities;
+    usize validEntities = 0;
+    for (const SerialValue& entity : entities.Elements()) {
+        const auto* components = entity.Find("components");
+        if (!components || !components->IsObject()) continue;
+        ++validEntities;
+        if (const auto* field = entity.Find("actorId")) {
+            const std::string text = field->AsString();
+            const AssetId id = text.size() == 32 ? FromString(text) : AssetId{};
+            if (!id.IsValid() || !identities.insert(id).second) {
+                if (outError) *outError = "scene contains an invalid or duplicate actorId";
+                return false;
+            }
+        }
+    }
+    if (!originalIds.empty() && originalIds.size() != validEntities) {
+        if (outError) *outError = "scene clone entity count does not match its source";
+        return false;
+    }
+
     const SerialValue* owners = parsed->Find("componentOwners");
     entt::registry& reg = scene.Registry();
     reg.clear();  // replace any existing contents
@@ -188,6 +213,8 @@ static bool ReadScene(Scene& scene, std::string_view json, std::string* outError
         if (!comps || !comps->IsObject()) continue;
         entt::entity e = originalIds.empty() ? reg.create() : reg.create(originalIds[created.size()]);
         created.push_back(e);
+        if (const auto* field = entity.Find("actorId"))
+            reg.emplace<SceneEntityIdentity>(e, FromString(field->AsString()));
         parents.push_back(entity.Find("parent") ? entity.Find("parent")->AsInt(-1) : -1);
         SceneSerializer::ReadComponents(scene, e, *comps, owners);
         ReadLegacyMaterial(e, *comps, outLegacy);

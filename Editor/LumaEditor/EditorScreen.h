@@ -49,6 +49,7 @@
 #include "Luma/RHI/Renderer.h"
 #include "Luma/Renderer/DeferredSceneView.h"
 #include "Luma/Scene/Scene.h"
+#include "RecastInspectorJournal.h"
 #include "Luma/Slate/Context.h"
 #include "Luma/Slate/DockSpace.h"
 #include "Luma/VFS/FileWatcher.h"
@@ -344,11 +345,14 @@ private:
 
     Scene m_authoringScene;
     SceneRunner m_runner;
+    Editor::RecastInspectorJournal m_recastInspectorJournal;
+    bool m_captureRecastInspector = false;
     SimulationSettings m_simulation;
     Scene& ActiveScene() { return m_runner.PlayScene() ? *m_runner.PlayScene() : m_authoringScene; }
     const Scene& ActiveScene() const { return m_runner.PlayScene() ? *m_runner.PlayScene() : m_authoringScene; }
     void BeginPlay();
     void StopPlay();
+    void CaptureRecastInspectorDraw(const std::function<void()>& draw);
     Entity m_authoringSelected = kNullEntity;
     std::vector<Entity> m_authoringSelection;
     ActorClipboard m_authoringClipboard;

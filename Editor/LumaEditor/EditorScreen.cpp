@@ -1236,6 +1236,7 @@ void EditorScreen::SaveScene() {
     std::error_code ec;
     std::filesystem::create_directories(path.parent_path(), ec);
     std::string err;
+    if (m_captureRecastInspector) m_authoringScene.AssignMissingPersistentIds();
     if (SceneSerializer::SaveToFile(ActiveScene(), path, &err)) {
         LUMA_USER_INFO("Scene", "Saved scene '{}'", ProjectRelative(path));
     } else {
@@ -1779,6 +1780,7 @@ void EditorScreen::BeginPlay() {
         LUMA_USER_ERROR("Scene", "Cannot start Play in Editor: {}", error);
         return;
     }
+    m_recastInspectorJournal.Clear();
     m_authoringSelected = m_selected;
     m_authoringSelection = m_selection;
     m_authoringClipboard = std::move(m_clipboard);
@@ -1804,6 +1806,33 @@ void EditorScreen::StopPlay() {
     m_clipboard = std::move(m_authoringClipboard);
     m_nextNumber = m_authoringNextNumber;
     LUMA_LOG_INFO("Scene", "Stopped Play in Editor");
+    const auto& captured = m_recastInspectorJournal.Edits();
+    if (!captured.empty()) {
+        LUMA_USER_INFO("Recast", "Captured {} Inspector property edit(s) in Play Mode", captured.size());
+        for (const auto& edit : captured) {
+            LUMA_USER_INFO("Recast", "Actor {} / {}.{}: {} -> {}", edit.actor, edit.component,
+                          edit.property, WriteJson(edit.before, false), WriteJson(edit.after, false));
+        }
+    }
+}
+
+void EditorScreen::CaptureRecastInspectorDraw(const std::function<void()>& draw) {
+    Scene* play = m_runner.PlayScene();
+    const Entity actor = m_selected;
+    if (!m_captureRecastInspector || !play || !play->IsValid(actor) ||
+        !m_authoringScene.IsValid(actor)) {
+        draw();
+        return;
+    }
+    SerialValue owners = SerialValue::MakeObject();
+    const SerialValue before = SceneSerializer::WriteComponents(*play, actor, owners);
+    draw();
+    if (m_runner.PlayScene() != play || !play->IsValid(actor)) return;
+    owners = SerialValue::MakeObject();
+    const SerialValue after = SceneSerializer::WriteComponents(*play, actor, owners);
+    const AssetId id = m_authoringScene.PersistentId(actor);
+    m_recastInspectorJournal.Record(static_cast<u32>(actor), before, after,
+                                    id.IsValid() ? ToString(id) : std::string{});
 }
 
 void EditorScreen::RegisterEditorUi() {
@@ -1945,6 +1974,14 @@ void EditorScreen::RegisterEditorUi() {
     auto step = entry("Tools.Step", "Tools", "Simulation", "Single Step", "Play", 2, [this] { m_runner.Step(); });
     step.isEnabled = [this] { return m_runner.Paused(); };
     reg.Add(menus.RegisterEntry(std::move(step)));
+    auto recast = entry("Tools.RecastInspectorCapture", "Tools", "Simulation",
+                        "Toggle Recast Inspector Capture", "", 4, [this] {
+                            m_captureRecastInspector = !m_captureRecastInspector;
+                            LUMA_USER_INFO("Recast", "Inspector capture {}",
+                                          m_captureRecastInspector ? "enabled" : "disabled");
+                        });
+    recast.tooltip = "Record Inspector property edits during Play Mode and review them in the Console after Stop.";
+    reg.Add(menus.RegisterEntry(std::move(recast)));
     auto stop = entry("Tools.Stop", "Tools", "Simulation", "Stop", "Stop", 3, [this] { StopPlay(); });
     stop.isEnabled = [this] { return m_runner.PlayScene() != nullptr; };
     reg.Add(menus.RegisterEntry(std::move(stop)));
@@ -2039,7 +2076,7 @@ void EditorScreen::RegisterEditorUi() {
         "inspector", "Inspector", "TabDetails", "Components of the selected object.", "viewport",
         Slate::DockDir::Right, 0.24f,
         [this](Slate::Context& c, const Rect& r, Editor::Panels::PanelContext& ctx) {
-            m_inspectorPanel.Draw(c, r, ctx);
+            CaptureRecastInspectorDraw([&] { m_inspectorPanel.Draw(c, r, ctx); });
         })));
     reg.Add(panels.Register(panel(
         "content", "Content Browser", "TabContent", "The project's assets.", "outliner",
@@ -2751,7 +2788,7 @@ void EditorScreen::Draw(Slate::Context& ui, f32 width, f32 height) {
     // clipped to the inspector column (the dock scissor-clips every panel).
     {
         auto ctx = BuildPanelContext();
-        m_inspectorPanel.DrawFloatingPickers(ui, ctx);
+        CaptureRecastInspectorDraw([&] { m_inspectorPanel.DrawFloatingPickers(ui, ctx); });
         for (const auto& editor : m_materialEditors) editor->DrawFloatingPickers(ui);
     }
     if (m_tasks) m_backgroundTasks.DrawPanel(ui, *m_tasks);

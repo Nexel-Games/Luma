@@ -99,6 +99,7 @@ add_executable(LumaTests
     Editor/MaterialSceneBridgeTests.cpp
     Editor/MaterialEditorTests.cpp
     Editor/InspectorMaterialTests.cpp
+    Editor/RecastInspectorJournalTests.cpp
     Editor/PrefabAssetEditorTests.cpp
     Editor/InspectorRegistryTests.cpp
     Editor/OutlinerRegistryTests.cpp
@@ -245,5 +246,6 @@ target_compile_definitions(LumaTests PRIVATE
     LUMA_SHADER_SOURCE_DIR="${CMAKE_SOURCE_DIR}/Engine/Rendering/Vulkan/shaders")
 
 # Backend tests drive the Vulkan module's internal classes on a real device.
+target_include_directories(LumaTests PRIVATE ${CMAKE_SOURCE_DIR}/Editor/LumaEditor)
 target_include_directories(LumaTests PRIVATE ${CMAKE_SOURCE_DIR}/Engine/Rendering/Vulkan/src ${CMAKE_SOURCE_DIR}/ThirdParty/stb)
 target_link_libraries(LumaTests PRIVATE Vulkan::Vulkan Luma::Renderer)

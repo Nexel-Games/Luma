@@ -194,3 +194,50 @@ TEST_CASE("Post-process materials survive a save/load round-trip", "[scene][seri
     CHECK(out.materials[1].material == "/Game/Materials/PP_Outline");
     CHECK_FALSE(out.materials[1].enabled);
 }
+
+TEST_CASE("Scene actor IDs survive clone and reload; duplicates get fresh IDs",
+          "[scene][serialize][recast]") {
+    Scene scene;
+    const Luma::Entity actor = scene.CreateEntity("Storefront");
+    const Luma::AssetId id = scene.PersistentId(actor);
+    REQUIRE(id.IsValid());
+    const Luma::Entity duplicate = scene.DuplicateEntity(actor);
+    REQUIRE(scene.PersistentId(duplicate).IsValid());
+    REQUIRE(scene.PersistentId(duplicate) != id);
+
+    Scene play;
+    REQUIRE(SceneSerializer::Clone(scene, play));
+    REQUIRE(play.FindByPersistentId(id) == actor);
+
+    Scene reopened;
+    REQUIRE(SceneSerializer::LoadFromString(reopened, SceneSerializer::SaveToString(scene)));
+    const auto found = reopened.FindByPersistentId(id);
+    REQUIRE(found != Luma::kNullEntity);
+    CHECK(reopened.Registry().get<NameComponent>(found).name == "Storefront");
+}
+
+TEST_CASE("Legacy scenes opt into persistent identity and reject duplicate or invalid IDs",
+          "[scene][serialize][recast]") {
+    const std::string legacy =
+        R"({"version":3,"entities":[{"components":{"Name":{"name":"Existing"}}}]})";
+    Scene scene;
+    REQUIRE(SceneSerializer::LoadFromString(scene, legacy));
+    const auto object = scene.Registry().view<const NameComponent>().front();
+    CHECK_FALSE(scene.PersistentId(object).IsValid());
+    scene.AssignMissingPersistentIds();
+    const auto id = scene.PersistentId(object);
+    REQUIRE(id.IsValid());
+    scene.AssignMissingPersistentIds();
+    CHECK(scene.PersistentId(object) == id);
+
+    const std::string duplicate =
+        R"({"version":3,"entities":[{"actorId":"0123456789abcdef0123456789abcdef","components":{"Name":{"name":"One"}}},{"actorId":"0123456789abcdef0123456789abcdef","components":{"Name":{"name":"Two"}}}]})";
+    const std::string invalid =
+        R"({"version":3,"entities":[{"actorId":"bad","components":{"Name":{"name":"Bad"}}}]})";
+    std::string error;
+    for (const auto* input : {&duplicate, &invalid}) {
+        CHECK_FALSE(SceneSerializer::LoadFromString(scene, *input, &error));
+        CHECK_FALSE(error.empty());
+        CHECK(scene.FindByPersistentId(id) == object);
+    }
+}
