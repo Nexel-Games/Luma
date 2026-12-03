@@ -1775,12 +1775,22 @@ void EditorScreen::BeginPlay() {
         m_runner.SetPaused(false);
         return;
     }
+    BeginPlayFrom(m_authoringScene, false);
+}
+
+bool EditorScreen::BeginPlayFrom(const Scene& scene, bool variant) {
+    if (m_recastReviewOpen) {
+        LUMA_USER_INFO("Recast", "Save or discard the current capture before playing again.");
+        return false;
+    }
     std::string error;
-    if (!m_runner.Begin(m_authoringScene, m_simulation, &error)) {
+    if (!m_runner.Begin(scene, m_simulation, &error)) {
         LUMA_USER_ERROR("Scene", "Cannot start Play in Editor: {}", error);
-        return;
+        return false;
     }
     m_recastInspectorJournal.Clear();
+    m_recastCaptureScene = RecastSceneKey();
+    m_playingRecastVariant = variant;
     m_authoringSelected = m_selected;
     m_authoringSelection = m_selection;
     m_authoringClipboard = std::move(m_clipboard);
@@ -1792,9 +1802,10 @@ void EditorScreen::BeginPlay() {
     m_outlinerPanel.ClearSelection();
     m_bridge.ClearPlacementPreview();
     LUMA_LOG_INFO("Scene", "Started Play in Editor");
+    return true;
 }
 
-void EditorScreen::StopPlay() {
+void EditorScreen::StopPlay(bool reviewRecast) {
     if (!m_runner.PlayScene()) return;
     m_inspectorPanel.ClosePopups();
     m_outlinerPanel.ClearSelection();
@@ -1805,8 +1816,19 @@ void EditorScreen::StopPlay() {
     m_selected = m_authoringScene.IsValid(m_authoringSelected) ? m_authoringSelected : kNullEntity;
     m_clipboard = std::move(m_authoringClipboard);
     m_nextNumber = m_authoringNextNumber;
+    m_playingRecastVariant = false;
     LUMA_LOG_INFO("Scene", "Stopped Play in Editor");
     const auto& captured = m_recastInspectorJournal.Edits();
+    if (reviewRecast && !m_recastCaptureScene.empty() && !captured.empty()) {
+        m_recastReviewPage = 0;
+        m_recastSelected.assign(captured.size(), 0);
+        for (usize i = 0; i < captured.size(); ++i) {
+            const auto& edit = captured[i];
+            m_recastSelected[i] = !edit.persistentActorId.empty() &&
+                (edit.component == "Transform" || edit.component == "Light" || edit.component == "Camera");
+        }
+        m_recastReviewOpen = true;
+    }
     if (!captured.empty()) {
         LUMA_USER_INFO("Recast", "Captured {} Inspector property edit(s) in Play Mode", captured.size());
         for (const auto& edit : captured) {
@@ -1819,7 +1841,7 @@ void EditorScreen::StopPlay() {
 void EditorScreen::CaptureRecastInspectorDraw(const std::function<void()>& draw) {
     Scene* play = m_runner.PlayScene();
     const Entity actor = m_selected;
-    if (!m_captureRecastInspector || !play || !play->IsValid(actor) ||
+    if (!m_captureRecastInspector || m_playingRecastVariant || !play || !play->IsValid(actor) ||
         !m_authoringScene.IsValid(actor)) {
         draw();
         return;
@@ -1980,9 +2002,9 @@ void EditorScreen::RegisterEditorUi() {
                             LUMA_USER_INFO("Recast", "Inspector capture {}",
                                           m_captureRecastInspector ? "enabled" : "disabled");
                         });
-    recast.tooltip = "Record Inspector property edits during Play Mode and review them in the Console after Stop.";
+    recast.tooltip = "Capture supported Inspector edits. Save the scene after enabling to assign IDs to legacy actors.";
     reg.Add(menus.RegisterEntry(std::move(recast)));
-    auto stop = entry("Tools.Stop", "Tools", "Simulation", "Stop", "Stop", 3, [this] { StopPlay(); });
+    auto stop = entry("Tools.Stop", "Tools", "Simulation", "Stop", "Stop", 3, [this] { StopPlay(true); });
     stop.isEnabled = [this] { return m_runner.PlayScene() != nullptr; };
     reg.Add(menus.RegisterEntry(std::move(stop)));
     reg.Add(Editor::Panels::RegisterSimulationPage(Editor::SettingsPages(), m_simulation));
@@ -2078,6 +2100,13 @@ void EditorScreen::RegisterEditorUi() {
         [this](Slate::Context& c, const Rect& r, Editor::Panels::PanelContext& ctx) {
             CaptureRecastInspectorDraw([&] { m_inspectorPanel.Draw(c, r, ctx); });
         })));
+    auto recastPanel = panel("recast", "Recast", "", "Play saved Recast property variants.",
+                             "inspector", Slate::DockDir::Center, 0.28f,
+                             [this](Slate::Context& c, const Rect& r, Editor::Panels::PanelContext&) {
+                                 DrawRecastPanel(c, r);
+                             });
+    recastPanel.openByDefault = false;  // Window > Panels > Recast
+    reg.Add(panels.Register(std::move(recastPanel)));
     reg.Add(panels.Register(panel(
         "content", "Content Browser", "TabContent", "The project's assets.", "outliner",
         Slate::DockDir::Down, 0.45f,
@@ -2700,7 +2729,7 @@ void EditorScreen::Draw(Slate::Context& ui, f32 width, f32 height) {
     const Rect stopR{width / 2 + 18, top + 3.0f, 30, 28};
     if (ui.IconButton(Slate::Context::ID("play"), playR, m_iconPlay)) BeginPlay();
     if (ui.IconButton(Slate::Context::ID("pause"), pauseR, m_iconPause)) m_runner.SetPaused(!m_runner.Paused());
-    if (ui.IconButton(Slate::Context::ID("stop"), stopR, m_iconStop)) StopPlay();
+    if (ui.IconButton(Slate::Context::ID("stop"), stopR, m_iconStop)) StopPlay(true);
     ui.Tooltip(Slate::Context::ID("tip.play"), playR, "Play in Editor");
     ui.Tooltip(Slate::Context::ID("tip.pause"), pauseR, m_runner.Paused() ? "Resume" : "Pause");
     ui.Tooltip(Slate::Context::ID("tip.stop"), stopR, "Stop and restore the authoring scene");
@@ -2709,7 +2738,7 @@ void EditorScreen::Draw(Slate::Context& ui, f32 width, f32 height) {
         if (m_runner.Paused()) {
             if (ui.Button(Slate::Context::ID("play.step"), status, "Step")) m_runner.Step();
         } else {
-            ui.LabelIn(status, "Playing", t.textDim);
+            ui.LabelIn(status, m_playingRecastVariant ? "Playing Variant" : "Playing", t.textDim);
         }
     }
 
@@ -2794,6 +2823,7 @@ void EditorScreen::Draw(Slate::Context& ui, f32 width, f32 height) {
     if (m_tasks) m_backgroundTasks.DrawPanel(ui, *m_tasks);
     DrawMaterialEditorClosePrompt(ui);
     DrawClosePrompt(ui);
+    if (!m_closeRequested && !m_importDialog.IsOpen()) DrawRecastReview(ui);
     if (m_importDialog.IsOpen()) {
         OnImportDialog(m_importDialog.Draw(ui, width, height));
     }
@@ -2888,7 +2918,7 @@ std::string EditorScreen::ProjectRelative(const std::filesystem::path& path) con
 void EditorScreen::HandleShortcuts(Slate::Context& ui) {
     // Editor-wide shortcuts. Text entry owns the keyboard while focused, and
     // an open menu hides key presses from this pass entirely.
-    if (ui.textFieldFocused() || ui.AnyMenuOpen()) return;
+    if (m_recastReviewOpen || ui.textFieldFocused() || ui.AnyMenuOpen()) return;
     constexpr int kKeyS = 83, kKeyD = 68, kKeyF = 70, kKeyC = 67, kKeyX = 88, kKeyV = 86;
     const bool ctrl = ui.ctrlDown();
     if (ctrl && ui.keyPressed(kKeyS)) {

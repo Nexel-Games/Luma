@@ -351,7 +351,25 @@ private:
     Scene& ActiveScene() { return m_runner.PlayScene() ? *m_runner.PlayScene() : m_authoringScene; }
     const Scene& ActiveScene() const { return m_runner.PlayScene() ? *m_runner.PlayScene() : m_authoringScene; }
     void BeginPlay();
-    void StopPlay();
+    bool BeginPlayFrom(const Scene& scene, bool variant);
+    void StopPlay(bool reviewRecast = false);
+    void DrawRecastReview(Slate::Context& ui);
+    void DrawRecastPanel(Slate::Context& ui, const Slate::Rect& body);
+    void RefreshRecastLibrary();
+    void PlayRecastVariant(const std::filesystem::path& path);
+    bool SaveRecastSelection();
+    void ClearRecastReview();
+    std::string RecastSceneKey() const;
+    std::filesystem::path RecastDirectory() const;
+    std::string m_recastCaptureScene;
+    std::vector<u8> m_recastSelected;
+    std::vector<std::filesystem::path> m_recastLibrary;
+    std::string m_recastLibraryScene;
+    usize m_recastReviewPage = 0;
+    usize m_recastLibraryPage = 0;
+    bool m_recastReviewOpen = false;
+    bool m_playingRecastVariant = false;
+    bool m_recastLibraryLoaded = false;
     void CaptureRecastInspectorDraw(const std::function<void()>& draw);
     Entity m_authoringSelected = kNullEntity;
     std::vector<Entity> m_authoringSelection;
