@@ -100,6 +100,8 @@ add_executable(LumaTests
     Editor/MaterialEditorTests.cpp
     Editor/InspectorMaterialTests.cpp
     Editor/RecastInspectorJournalTests.cpp
+    Editor/RecastVariantTests.cpp
+    ${CMAKE_SOURCE_DIR}/Editor/LumaEditor/RecastVariant.cpp
     Editor/PrefabAssetEditorTests.cpp
     Editor/InspectorRegistryTests.cpp
     Editor/OutlinerRegistryTests.cpp

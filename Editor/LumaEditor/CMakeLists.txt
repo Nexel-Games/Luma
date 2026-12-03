@@ -6,6 +6,7 @@ add_executable(LumaEditor
     SettingsWindow.cpp
     SplashScreen.cpp
     EditorScreen.cpp
+    RecastVariant.cpp
     MaterialPreview.cpp)
 
 # Panels live under Editor/panels/ and expose their headers via
