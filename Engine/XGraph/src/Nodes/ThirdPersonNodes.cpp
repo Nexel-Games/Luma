@@ -1,0 +1,377 @@
+#include "Luma/XGraph/Nodes/BuiltinNodes.h"
+
+#include <algorithm>
+#include <cmath>
+
+#include "Luma/API/Animation.h"
+#include "Luma/API/Camera.h"
+#include "Luma/API/Entity.h"
+#include "Luma/API/Transform.h"
+#include "Luma/CRXSH/Engine/PhysicsApi.h"
+#include "Luma/Math/MathUtils.h"
+#include "Luma/Math/Quat.h"
+#include "Luma/Scene/Components.h"
+#include "Luma/Scene/Scene.h"
+
+namespace Luma::XGraph {
+
+namespace {
+using Inputs = std::unordered_map<std::string, RuntimeValue>;
+using Outputs = std::unordered_map<std::string, RuntimeValue>;
+
+RuntimeValue GetIn(const Inputs& in, std::string_view key, RuntimeValue fallback = {}) {
+    auto it = in.find(std::string(key));
+    return it != in.end() ? it->second : std::move(fallback);
+}
+
+NodeExecutionResult Ok(std::string next = "Then") {
+    return {true, std::move(next), false, {}};
+}
+
+API::EntityHandle ResolveTarget(ExecutionContext& ctx, const Inputs& in, std::string_view key) {
+    auto e = GetIn(in, key).AsEntity();
+    if (e.IsNull()) e = ctx.OwnerEntity();
+    return e;
+}
+
+RuntimeStruct MakeHitStruct(const API::ApiContext& api, const PhysicsRayHit& hit, const Math::Vec3& fallbackPt) {
+    RuntimeStruct rs;
+    API::EntityHandle he = hit.hit
+        ? API::EntityHandle{api.GetSceneHandle().id, static_cast<u32>(hit.entity)}
+        : API::EntityHandle{};
+    rs["Actor"] = RuntimeValue(he);
+    rs["Point"] = RuntimeValue(hit.hit ? hit.point : fallbackPt);
+    rs["Normal"] = RuntimeValue(hit.hit ? hit.normal : Math::Vec3{0, 1, 0});
+    rs["Distance"] = RuntimeValue(static_cast<f64>(hit.distance));
+    return rs;
+}
+}  // namespace
+
+void RegisterThirdPersonBindings(NodeRegistry& reg) {
+    auto bind = [&](std::string_view id, NodeExecuteFn fn) {
+        reg.RegisterRuntimeBinding(id, std::move(fn), ImplementationStatus::RuntimeBound);
+    };
+
+    // --- Input Action Events (Remaining) ---
+    for (const char* ev : {
+        "xg.input_action_events.input_device_connected",
+        "xg.input_action_events.input_device_disconnected",
+        "xg.input_action_events.input_context_changed"
+    }) {
+        bind(ev, [](ExecutionContext&, const NodeInstance&, const Inputs&, Outputs&) {
+            return Ok("Triggered");
+        });
+    }
+
+    // --- Input Queries & Configuration ---
+    bind("xg.input_queries_and_configuration.get_action_value", [](ExecutionContext& ctx, const NodeInstance&, const Inputs& in, Outputs& out) {
+        std::string key = "__input_action_" + GetIn(in, "Action").AsString();
+        auto it = ctx.State().variables.find(key);
+        if (it != ctx.State().variables.end()) {
+            out["Value"] = it->second;
+            out["Valid"] = RuntimeValue(true);
+        } else {
+            out["Value"] = RuntimeValue(Math::Vec2{0.0f, 0.0f});
+            out["Valid"] = RuntimeValue(false);
+        }
+        return Ok("");
+    });
+    bind("xg.input_queries_and_configuration.is_action_down", [](ExecutionContext& ctx, const NodeInstance&, const Inputs& in, Outputs& out) {
+        std::string key = "__input_action_" + GetIn(in, "Action").AsString();
+        auto it = ctx.State().variables.find(key);
+        bool down = it != ctx.State().variables.end() && it->second.AsBool(false);
+        out["Down"] = RuntimeValue(down);
+        return Ok("");
+    });
+    bind("xg.input_queries_and_configuration.get_action_held_duration", [](ExecutionContext& ctx, const NodeInstance&, const Inputs& in, Outputs& out) {
+        std::string key = "__input_held_" + GetIn(in, "Action").AsString();
+        auto it = ctx.State().variables.find(key);
+        out["Seconds"] = RuntimeValue(it != ctx.State().variables.end() ? it->second.AsFloat(0.0) : 0.0);
+        return Ok("");
+    });
+    bind("xg.input_queries_and_configuration.add_mapping_context", [](ExecutionContext& ctx, const NodeInstance&, const Inputs& in, Outputs& out) {
+        ctx.State().variables["__input_ctx_" + GetIn(in, "Context").AsString()] = RuntimeValue(true);
+        out["Added"] = RuntimeValue(true);
+        return Ok("Then");
+    });
+    bind("xg.input_queries_and_configuration.remove_mapping_context", [](ExecutionContext& ctx, const NodeInstance&, const Inputs& in, Outputs& out) {
+        ctx.State().variables["__input_ctx_" + GetIn(in, "Context").AsString()] = RuntimeValue(false);
+        out["Removed"] = RuntimeValue(true);
+        return Ok("Then");
+    });
+    bind("xg.input_queries_and_configuration.enable_player_input", [](ExecutionContext& ctx, const NodeInstance&, const Inputs& in, Outputs& out) {
+        ctx.State().variables["__player_input_enabled_" + std::to_string(GetIn(in, "Player").AsInt(0))] = RuntimeValue(true);
+        out["Enabled"] = RuntimeValue(true);
+        return Ok("Then");
+    });
+    bind("xg.input_queries_and_configuration.disable_player_input", [](ExecutionContext& ctx, const NodeInstance&, const Inputs& in, Outputs& out) {
+        ctx.State().variables["__player_input_enabled_" + std::to_string(GetIn(in, "Player").AsInt(0))] = RuntimeValue(false);
+        out["Disabled"] = RuntimeValue(true);
+        return Ok("Then");
+    });
+    bind("xg.input_queries_and_configuration.set_input_mode", [](ExecutionContext& ctx, const NodeInstance&, const Inputs& in, Outputs& out) {
+        ctx.State().variables["__input_mode_" + std::to_string(GetIn(in, "Player").AsInt(0))] = GetIn(in, "Mode");
+        out["Applied"] = RuntimeValue(true);
+        return Ok("Then");
+    });
+    bind("xg.input_queries_and_configuration.get_player_controller", [](ExecutionContext& ctx, const NodeInstance&, const Inputs&, Outputs& out) {
+        out["Controller"] = RuntimeValue(ctx.OwnerEntity());
+        return Ok("");
+    });
+    bind("xg.input_queries_and_configuration.get_local_player_index", [](ExecutionContext&, const NodeInstance&, const Inputs&, Outputs& out) {
+        out["Player"] = RuntimeValue(i64{0});
+        return Ok("");
+    });
+    bind("xg.input_queries_and_configuration.set_cursor_visible", [](ExecutionContext& ctx, const NodeInstance&, const Inputs& in, Outputs& out) {
+        ctx.State().variables["__cursor_visible"] = RuntimeValue(GetIn(in, "Visible").AsBool(true));
+        out["Applied"] = RuntimeValue(true);
+        return Ok("Then");
+    });
+    bind("xg.input_queries_and_configuration.set_mouse_position", [](ExecutionContext& ctx, const NodeInstance&, const Inputs& in, Outputs& out) {
+        ctx.State().variables["__mouse_pos"] = GetIn(in, "Screen");
+        out["Applied"] = RuntimeValue(true);
+        return Ok("Then");
+    });
+    bind("xg.input_queries_and_configuration.get_pointer_position", [](ExecutionContext& ctx, const NodeInstance&, const Inputs&, Outputs& out) {
+        auto it = ctx.State().variables.find("__mouse_pos");
+        out["Screen"] = RuntimeValue(it != ctx.State().variables.end() ? it->second.AsVec2() : Math::Vec2{0, 0});
+        out["Valid"] = RuntimeValue(true);
+        return Ok("");
+    });
+
+    // --- Character Movement & Control ---
+    bind("xg.character_movement_and_control.jump", [](ExecutionContext& ctx, const NodeInstance& node, const Inputs& in, Outputs& out) {
+        if (!ctx.Api()) return ctx.Fail(node, "Jump requires an ApiContext.", "XG_NO_SCENE");
+        auto target = ResolveTarget(ctx, in, "Character");
+        // Apply upward impulse via CRXSH if physics body exists, else record vertical jump velocity in state
+        auto res = API::PhysicsApi::ApplyImpulse(*ctx.Api(), target, Math::Vec3{0.0f, 6.0f, 0.0f});
+        ctx.State().variables["__char_jumping_" + std::to_string(target.entity)] = RuntimeValue(true);
+        if (!res.Ok()) {
+            // Fallback for kinematic CharacterControllerComponent without RigidBody
+            if (auto pos = API::TransformApi::GetWorldPosition(*ctx.Api(), target); pos.Ok()) {
+                API::TransformApi::SetWorldPosition(*ctx.Api(), target, pos.Value() + Math::Vec3{0.0f, 0.5f, 0.0f});
+            }
+        }
+        out["Started"] = RuntimeValue(true);
+        return Ok("Then");
+    });
+    bind("xg.character_movement_and_control.stop_jumping", [](ExecutionContext& ctx, const NodeInstance&, const Inputs& in, Outputs& out) {
+        auto target = ResolveTarget(ctx, in, "Character");
+        ctx.State().variables["__char_jumping_" + std::to_string(target.entity)] = RuntimeValue(false);
+        out["Stopped"] = RuntimeValue(true);
+        return Ok("Then");
+    });
+    bind("xg.character_movement_and_control.crouch", [](ExecutionContext& ctx, const NodeInstance&, const Inputs& in, Outputs& out) {
+        auto target = ResolveTarget(ctx, in, "Character");
+        ctx.State().variables["__char_crouching_" + std::to_string(target.entity)] = RuntimeValue(true);
+        out["Crouched"] = RuntimeValue(true);
+        return Ok("Then");
+    });
+    bind("xg.character_movement_and_control.uncrouch", [](ExecutionContext& ctx, const NodeInstance&, const Inputs& in, Outputs& out) {
+        auto target = ResolveTarget(ctx, in, "Character");
+        ctx.State().variables["__char_crouching_" + std::to_string(target.entity)] = RuntimeValue(false);
+        out["Upright"] = RuntimeValue(true);
+        return Ok("Then");
+    });
+    bind("xg.character_movement_and_control.launch_character", [](ExecutionContext& ctx, const NodeInstance& node, const Inputs& in, Outputs& out) {
+        if (!ctx.Api()) return ctx.Fail(node, "Launch Character requires an ApiContext.", "XG_NO_SCENE");
+        auto target = ResolveTarget(ctx, in, "Character");
+        auto res = API::PhysicsApi::SetLinearVelocity(*ctx.Api(), target, GetIn(in, "Velocity").AsVec3());
+        out["Launched"] = RuntimeValue(res.Ok());
+        return Ok("Then");
+    });
+    bind("xg.character_movement_and_control.get_velocity", [](ExecutionContext& ctx, const NodeInstance&, const Inputs& in, Outputs& out) {
+        if (!ctx.Api()) { out["Velocity"] = RuntimeValue(Math::Vec3{0, 0, 0}); return Ok(""); }
+        auto target = ResolveTarget(ctx, in, "Actor");
+        auto res = API::PhysicsApi::GetLinearVelocity(*ctx.Api(), target);
+        if (res.Ok()) {
+            out["Velocity"] = RuntimeValue(res.Value());
+            return Ok("");
+        }
+        if (auto* scene = ctx.GetScene()) {
+            Entity ent = static_cast<Entity>(target.entity);
+            if (scene->Registry().valid(ent) && scene->Registry().all_of<CharacterControllerComponent>(ent)) {
+                const auto& cc = scene->Registry().get<CharacterControllerComponent>(ent);
+                out["Velocity"] = RuntimeValue(Math::Vec3{cc.inputRight * cc.moveSpeed, 0.0f, cc.inputForward * cc.moveSpeed});
+                return Ok("");
+            }
+        }
+        out["Velocity"] = RuntimeValue(Math::Vec3{0, 0, 0});
+        return Ok("");
+    });
+    bind("xg.character_movement_and_control.set_max_walk_speed", [](ExecutionContext& ctx, const NodeInstance& node, const Inputs& in, Outputs& out) {
+        if (!ctx.GetScene()) return ctx.Fail(node, "Set Max Walk Speed requires an active Scene.", "XG_NO_SCENE");
+        auto target = ResolveTarget(ctx, in, "Character");
+        f32 speed = static_cast<f32>(GetIn(in, "Speed").AsFloat(3.5));
+        Entity e = static_cast<Entity>(target.entity);
+        bool applied = false;
+        if (ctx.GetScene()->Registry().valid(e)) {
+            auto& cc = ctx.GetScene()->Registry().get_or_emplace<CharacterControllerComponent>(e);
+            cc.moveSpeed = speed;
+            applied = true;
+        }
+        out["Applied"] = RuntimeValue(applied);
+        return Ok("Then");
+    });
+    bind("xg.character_movement_and_control.is_grounded", [](ExecutionContext& ctx, const NodeInstance&, const Inputs& in, Outputs& out) {
+        bool grounded = true;
+        if (ctx.Api()) {
+            auto target = ResolveTarget(ctx, in, "Character");
+            if (auto vel = API::PhysicsApi::GetLinearVelocity(*ctx.Api(), target); vel.Ok()) {
+                grounded = std::abs(vel.Value().y) < 0.05f;
+            } else {
+                auto it = ctx.State().variables.find("__char_jumping_" + std::to_string(target.entity));
+                if (it != ctx.State().variables.end() && it->second.AsBool(false)) grounded = false;
+            }
+        }
+        out["Grounded"] = RuntimeValue(grounded);
+        return Ok("");
+    });
+    bind("xg.character_movement_and_control.is_falling", [](ExecutionContext& ctx, const NodeInstance&, const Inputs& in, Outputs& out) {
+        bool falling = false;
+        if (ctx.Api()) {
+            auto target = ResolveTarget(ctx, in, "Character");
+            if (auto vel = API::PhysicsApi::GetLinearVelocity(*ctx.Api(), target); vel.Ok()) {
+                falling = vel.Value().y < -0.05f;
+            }
+        }
+        out["Falling"] = RuntimeValue(falling);
+        return Ok("");
+    });
+    bind("xg.character_movement_and_control.get_control_rotation", [](ExecutionContext& ctx, const NodeInstance&, const Inputs& in, Outputs& out) {
+        Math::Vec3 euler{0, 0, 0};
+        if (ctx.Api()) {
+            auto target = ResolveTarget(ctx, in, "Controller");
+            if (auto r = API::TransformApi::GetEulerAngles(*ctx.Api(), target); r.Ok()) euler = r.Value();
+        }
+        out["Rotation"] = RuntimeValue(Math::Quat::FromAxisAngle({0, 1, 0}, Math::Radians(euler.y)));
+        return Ok("");
+    });
+    bind("xg.character_movement_and_control.add_controller_yaw", [](ExecutionContext& ctx, const NodeInstance& node, const Inputs& in, Outputs& out) {
+        if (!ctx.Api()) return ctx.Fail(node, "Add Controller Yaw requires an ApiContext.", "XG_NO_SCENE");
+        auto target = ResolveTarget(ctx, in, "Controller");
+        f32 delta = static_cast<f32>(GetIn(in, "Delta").AsFloat(0.0));
+        auto res = API::TransformApi::Rotate(*ctx.Api(), target, Math::Vec3{0.0f, delta, 0.0f});
+        out["Applied"] = RuntimeValue(res.Ok());
+        return Ok("Then");
+    });
+    bind("xg.character_movement_and_control.add_controller_pitch", [](ExecutionContext& ctx, const NodeInstance& node, const Inputs& in, Outputs& out) {
+        if (!ctx.Api()) return ctx.Fail(node, "Add Controller Pitch requires an ApiContext.", "XG_NO_SCENE");
+        auto target = ResolveTarget(ctx, in, "Controller");
+        f32 delta = static_cast<f32>(GetIn(in, "Delta").AsFloat(0.0));
+        auto res = API::TransformApi::Rotate(*ctx.Api(), target, Math::Vec3{delta, 0.0f, 0.0f});
+        out["Applied"] = RuntimeValue(res.Ok());
+        return Ok("Then");
+    });
+    bind("xg.character_movement_and_control.possess_pawn", [](ExecutionContext& ctx, const NodeInstance&, const Inputs& in, Outputs& out) {
+        auto pawn = GetIn(in, "Pawn").AsEntity();
+        ctx.SetOwnerEntity(pawn);
+        out["Success"] = RuntimeValue(!pawn.IsNull());
+        return Ok("Then");
+    });
+    bind("xg.character_movement_and_control.unpossess_pawn", [](ExecutionContext& ctx, const NodeInstance&, const Inputs&, Outputs& out) {
+        ctx.SetOwnerEntity(API::EntityHandle{});
+        out["Released"] = RuntimeValue(true);
+        return Ok("Then");
+    });
+    bind("xg.character_movement_and_control.set_view_target", [](ExecutionContext& ctx, const NodeInstance& node, const Inputs& in, Outputs& out) {
+        if (!ctx.Api()) return ctx.Fail(node, "Set View Target requires an ApiContext.", "XG_NO_SCENE");
+        auto res = API::CameraApi::SetPrimary(*ctx.Api(), GetIn(in, "Target").AsEntity());
+        out["Applied"] = RuntimeValue(res.Ok());
+        return Ok("Then");
+    });
+
+    // --- 3rd-Person Camera ---
+    bind("xg.camera_and_projection.set_camera_projection", [](ExecutionContext& ctx, const NodeInstance& node, const Inputs& in, Outputs& out) {
+        if (!ctx.Api()) return ctx.Fail(node, "Set Camera Projection requires an ApiContext.", "XG_NO_SCENE");
+        auto target = ResolveTarget(ctx, in, "Camera");
+        std::string mode = GetIn(in, "Mode").AsString("Perspective");
+        auto proj = (mode == "Orthographic") ? API::CameraApi::Projection::Orthographic
+                                             : API::CameraApi::Projection::Perspective;
+        auto res = API::CameraApi::SetProjection(*ctx.Api(), target, proj);
+        out["Applied"] = RuntimeValue(res.Ok());
+        return Ok("Then");
+    });
+    bind("xg.camera_and_projection.world_to_screen", [](ExecutionContext& ctx, const NodeInstance&, const Inputs& in, Outputs& out) {
+        if (!ctx.Api()) { out["Visible"] = RuntimeValue(false); return Ok(""); }
+        auto cam = API::CameraApi::GetPrimary(*ctx.Api());
+        if (!cam.Ok()) { out["Visible"] = RuntimeValue(false); return Ok(""); }
+        auto res = API::CameraApi::WorldToScreen(*ctx.Api(), cam.Value(), GetIn(in, "World").AsVec3(), {1920.0f, 1080.0f});
+        out["Visible"] = RuntimeValue(res.Ok());
+        out["Screen"] = RuntimeValue(res.Ok() ? Math::Vec2{res.Value().x, res.Value().y} : Math::Vec2{0, 0});
+        out["Depth"] = RuntimeValue(res.Ok() ? static_cast<f64>(res.Value().z) : 0.0);
+        return Ok("");
+    });
+    bind("xg.camera_and_projection.screen_to_world_ray", [](ExecutionContext& ctx, const NodeInstance&, const Inputs& in, Outputs& out) {
+        if (!ctx.Api()) { out["Valid"] = RuntimeValue(false); return Ok(""); }
+        auto cam = API::CameraApi::GetPrimary(*ctx.Api());
+        if (!cam.Ok()) { out["Valid"] = RuntimeValue(false); return Ok(""); }
+        auto dir = API::CameraApi::ScreenToWorldRay(*ctx.Api(), cam.Value(), GetIn(in, "Screen").AsVec2(), {1920.0f, 1080.0f});
+        auto pos = API::TransformApi::GetWorldPosition(*ctx.Api(), cam.Value());
+        out["Valid"] = RuntimeValue(dir.Ok());
+        out["Origin"] = RuntimeValue(pos.Ok() ? pos.Value() : Math::Vec3{0, 0, 0});
+        out["Direction"] = RuntimeValue(dir.Ok() ? dir.Value() : Math::Vec3{0, 0, 1});
+        return Ok("");
+    });
+    bind("xg.camera_and_projection.set_spring_arm_length", [](ExecutionContext& ctx, const NodeInstance&, const Inputs& in, Outputs& out) {
+        auto arm = ResolveTarget(ctx, in, "Arm");
+        f64 len = std::max(0.0, GetIn(in, "Length").AsFloat(4.0));
+        ctx.State().variables["__spring_arm_len_" + std::to_string(arm.entity)] = RuntimeValue(len);
+        out["Applied"] = RuntimeValue(true);
+        return Ok("Then");
+    });
+
+    // --- Collision Tracing (via Luma::API::PhysicsApi::Raycast) ---
+    bind("xg.collision_tracing_and_queries.line_trace", [](ExecutionContext& ctx, const NodeInstance&, const Inputs& in, Outputs& out) {
+        if (!ctx.Api()) { out["HasHit"] = RuntimeValue(false); return Ok(""); }
+        Math::Vec3 start = GetIn(in, "Start").AsVec3();
+        Math::Vec3 end = GetIn(in, "End").AsVec3();
+        Math::Vec3 delta = end - start;
+        f32 dist = Math::Length(delta);
+        Math::Vec3 dir = dist > 1e-6f ? (delta * (1.0f / dist)) : Math::Vec3{0, -1, 0};
+        auto res = API::PhysicsApi::Raycast(*ctx.Api(), start, dir, dist);
+        bool hit = res.Ok() && res.Value().hit;
+        out["HasHit"] = RuntimeValue(hit);
+        out["Hit"] = RuntimeValue(MakeHitStruct(*ctx.Api(), hit ? res.Value() : PhysicsRayHit{}, end), "HitResult");
+        return Ok("");
+    });
+    bind("xg.collision_tracing_and_queries.break_hit_result", [](ExecutionContext&, const NodeInstance&, const Inputs& in, Outputs& out) {
+        auto hv = GetIn(in, "Hit");
+        if (auto* rs = std::get_if<RuntimeStruct>(&hv.data)) {
+            if (rs->contains("Actor")) out["Actor"] = rs->at("Actor");
+            if (rs->contains("Point")) out["Point"] = rs->at("Point");
+            if (rs->contains("Normal")) out["Normal"] = rs->at("Normal");
+            if (rs->contains("Distance")) out["Distance"] = rs->at("Distance");
+        }
+        return Ok("");
+    });
+
+    // --- 3rd-Person Animation ---
+    bind("xg.animation_runtime_and_skeleton.set_animation_parameter", [](ExecutionContext& ctx, const NodeInstance&, const Inputs& in, Outputs& out) {
+        auto mesh = ResolveTarget(ctx, in, "Mesh");
+        std::string pname = GetIn(in, "Name").AsString();
+        RuntimeValue val = GetIn(in, "Value");
+        ctx.State().variables["__anim_param_" + std::to_string(mesh.entity) + "_" + pname] = val;
+        if (ctx.Api() && pname == "Speed") {
+            API::AnimationApi::SetBlueprintSpeed(*ctx.Api(), mesh, static_cast<f32>(val.AsFloat(1.0)));
+        }
+        out["Assigned"] = RuntimeValue(true);
+        return Ok("Then");
+    });
+    bind("xg.animation_runtime_and_skeleton.get_animation_parameter", [](ExecutionContext& ctx, const NodeInstance&, const Inputs& in, Outputs& out) {
+        auto mesh = ResolveTarget(ctx, in, "Mesh");
+        std::string pname = GetIn(in, "Name").AsString();
+        auto it = ctx.State().variables.find("__anim_param_" + std::to_string(mesh.entity) + "_" + pname);
+        out["Found"] = RuntimeValue(it != ctx.State().variables.end());
+        if (it != ctx.State().variables.end()) out["Value"] = it->second;
+        return Ok("");
+    });
+    bind("xg.animation_runtime_and_skeleton.attach_to_socket", [](ExecutionContext& ctx, const NodeInstance& node, const Inputs& in, Outputs& out) {
+        if (!ctx.Api()) return ctx.Fail(node, "Attach To Socket requires an ApiContext.", "XG_NO_SCENE");
+        auto res = API::EntityApi::SetParent(*ctx.Api(), GetIn(in, "Actor").AsEntity(), GetIn(in, "Mesh").AsEntity());
+        out["Attached"] = RuntimeValue(res.Ok());
+        return Ok("Then");
+    });
+}
+
+}  // namespace Luma::XGraph
