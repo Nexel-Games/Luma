@@ -1,0 +1,718 @@
+Catalog nodes: 702
+Bound: 361
+Unbound (bindable): 224
+ApiPending (skipped): 117
+
+### Actors, objects and components (8)
+- xg.actors_objects_and_components.finish_deferred_spawn  [A] 
+    in:Actor:ActorRef | in:Transform:Transform | out:Actor:ActorRef | out:Success:Bool
+    props: RunConstruction:Bool=true
+- xg.actors_objects_and_components.set_owner  [A] 
+    in:Actor:ActorRef | in:Owner:ActorRef? | out:Applied:Bool
+    props: —:
+- xg.actors_objects_and_components.set_tick_enabled  [A] 
+    in:Actor:ActorRef | in:Enabled:Bool | out:Applied:Bool
+    props: —:
+- xg.actors_objects_and_components.activate_component  [A] 
+    in:Component:ComponentRef | out:Active:Bool
+    props: Reset:Bool=false
+- xg.actors_objects_and_components.deactivate_component  [A] 
+    in:Component:ComponentRef | out:Inactive:Bool
+    props: —:
+- xg.actors_objects_and_components.get_component_transform  [P] 
+    in:Component:SceneComponentRef | out:Transform:Transform
+    props: —:
+- xg.actors_objects_and_components.set_component_relative_transform  [A] 
+    in:Component:SceneComponentRef | in:Transform:Transform | out:Applied:Bool
+    props: Sweep:Bool=false
+- xg.actors_objects_and_components.find_actor_by_tag  [P] 
+    in:World:WorldRef | in:Tag:GameplayTag | out:Actor:ActorRef?
+    props: MatchParents:Bool=false
+
+### Advanced state and concurrency (4)
+- xg.advanced_state_and_concurrency.read_atomic  [P] 
+    in:Handle:AtomicHandle<T> | out:Value:T
+    props: MemoryOrder:Acquire
+- xg.advanced_state_and_concurrency.write_atomic  [A] 
+    in:Handle:AtomicHandle<T> | in:Value:T | out:Previous:T
+    props: MemoryOrder:Release
+- xg.advanced_state_and_concurrency.compare_exchange  [A] 
+    in:Handle:AtomicHandle<T> | in:Expected:T | in:Desired:T | out:Previous:T | out:Changed:Bool
+    props: MemoryOrder:AcqRel
+- xg.advanced_state_and_concurrency.dispatch_worker_thread  [F] 
+    in:In:Exec | in:Task:TaskRef | out:Scheduled:Exec | out:Handle:TaskHandle
+    props: Priority:Normal
+
+### Animation pose graph and states (25)
+- xg.animation_pose_graph_and_states.animation_graph_entry  [G] 
+    in:—:? | out:Pose:Pose
+    props: Skeleton:SkeletonRef, ThreadSafe:Bool=true
+- xg.animation_pose_graph_and_states.output_pose  [G] 
+    in:Pose:Pose | out:—:?
+    props: OutputRole:FinalPose
+- xg.animation_pose_graph_and_states.sequence_player  [G] 
+    in:Clip:AnimationClipRef | in:Time:Float | out:Pose:Pose | out:Remaining:Float
+    props: Loop:Bool=true, Rate:Float=1, SyncGroup:Name
+- xg.animation_pose_graph_and_states.blend_poses_by_bool  [G] 
+    in:Condition:Bool | in:A:Pose | in:B:Pose | out:Pose:Pose
+    props: Blend:Seconds=0.2
+- xg.animation_pose_graph_and_states.blend_poses_by_int  [G] 
+    in:Index:Int32 | in:Poses:Pose[N] | out:Pose:Pose
+    props: Count:Int32=2, Blend:Seconds=0.2
+- xg.animation_pose_graph_and_states.blend_poses_by_enum  [G] 
+    in:State:Enum | in:Poses:Pose[N] | out:Pose:Pose
+    props: EnumType:TypeRef, Blend:Seconds=0.2
+- xg.animation_pose_graph_and_states.layered_blend_per_bone  [G] 
+    in:Base:Pose | in:Layers:Pose[N] | out:Pose:Pose
+    props: BoneMasks:BoneMaskList, MeshSpaceRotation:Bool=false
+- xg.animation_pose_graph_and_states.additive_blend  [G] 
+    in:Base:Pose | in:Additive:Pose | in:Alpha:Float | out:Pose:Pose
+    props: Space:Local/Mesh
+- xg.animation_pose_graph_and_states.blend_space_player  [G] 
+    in:BlendSpace:BlendSpaceRef | in:X:Float | in:Y:Float | out:Pose:Pose
+    props: Loop:Bool=true, Smoothing:Float=0.1
+- xg.animation_pose_graph_and_states.aim_offset  [G] 
+    in:Base:Pose | in:Yaw:Degrees | in:Pitch:Degrees | out:Pose:Pose
+    props: Asset:AimOffsetRef
+- xg.animation_pose_graph_and_states.state_machine  [G] 
+    in:Parameters:Dynamic | out:Pose:Pose
+    props: Graph:GraphId, ResetOnReenter:Bool=false
+- xg.animation_pose_graph_and_states.state_entry  [G] 
+    in:—:? | out:Transition:Transition
+    props: Initial:StateId
+- xg.animation_pose_graph_and_states.state  [G] 
+    in:Enter:Transition | out:Pose:Pose | out:Exit:Transition
+    props: Name:Name, Graph:GraphId
+- xg.animation_pose_graph_and_states.state_transition  [G] 
+    in:Source:StateRef | in:Target:StateRef | in:Rule:Bool | out:Allowed:Bool
+    props: Priority:Int32=0, Blend:Seconds=0.2, Interrupt:HigherPriority
+- xg.animation_pose_graph_and_states.any_state  [G] 
+    in:—:? | out:Transition:Transition
+    props: AllowSelf:Bool=false
+- xg.animation_pose_graph_and_states.save_cached_pose  [G] 
+    in:Pose:Pose | out:Cached:Pose
+    props: Name:Name
+- xg.animation_pose_graph_and_states.use_cached_pose  [G] 
+    in:—:? | out:Pose:Pose
+    props: Name:Name
+- xg.animation_pose_graph_and_states.two_bone_ik  [G] 
+    in:Pose:Pose | in:Target:Vector3 | in:Pole:Vector3 | out:Pose:Pose
+    props: Root:Name, Joint:Name, Tip:Name, Alpha:Float=1
+- xg.animation_pose_graph_and_states.fabrik_ik  [G] 
+    in:Pose:Pose | in:Target:Transform | out:Pose:Pose
+    props: Root:Name, Tip:Name, Iterations:Int32=12, Tolerance:Float=0.001
+- xg.animation_pose_graph_and_states.look_at_bone  [G] 
+    in:Pose:Pose | in:Target:Vector3 | out:Pose:Pose
+    props: Bone:Name, Axis:Vector3, Clamp:Degrees=90
+- xg.animation_pose_graph_and_states.modify_bone  [G] 
+    in:Pose:Pose | in:Transform:Transform | out:Pose:Pose
+    props: Bone:Name, Mode:Add/Replace, Space:Component, Alpha:Float=1
+- xg.animation_pose_graph_and_states.copy_bone  [G] 
+    in:Pose:Pose | out:Pose:Pose
+    props: Source:Name, Target:Name, Translation:Bool=true, Rotation:Bool=true, Scale:Bool=false
+- xg.animation_pose_graph_and_states.spring_bone  [G] 
+    in:Pose:Pose | out:Pose:Pose
+    props: Bone:Name, Stiffness:Float=40, Damping:Float=4
+- xg.animation_pose_graph_and_states.capture_pose_snapshot  [G] 
+    in:Mesh:SkeletalMeshComponentRef | out:Snapshot:PoseSnapshot
+    props: Space:Component
+- xg.animation_pose_graph_and_states.apply_pose_snapshot  [G] 
+    in:Base:Pose | in:Snapshot:PoseSnapshot | in:Alpha:Float | out:Pose:Pose
+    props: —:
+
+### Animation runtime and skeleton (11)
+- xg.animation_runtime_and_skeleton.play_montage  [A] 
+    in:Mesh:SkeletalMeshComponentRef | in:Montage:MontageRef | out:Handle:MontageHandle
+    props: Rate:Float=1, Section:Name
+- xg.animation_runtime_and_skeleton.stop_montage  [A] 
+    in:Handle:MontageHandle | out:Stopped:Bool
+    props: BlendOut:Seconds=0.2
+- xg.animation_runtime_and_skeleton.jump_montage_section  [A] 
+    in:Handle:MontageHandle | in:Section:Name | out:Succeeded:Bool
+    props: —:
+- xg.animation_runtime_and_skeleton.get_animation_instance  [P] 
+    in:Mesh:SkeletalMeshComponentRef | out:Instance:AnimationInstanceRef?
+    props: —:
+- xg.animation_runtime_and_skeleton.set_skeletal_mesh  [A] 
+    in:Mesh:SkeletalMeshComponentRef | in:Asset:SkeletalMeshRef | out:Applied:Bool
+    props: Reinitialize:Bool=true
+- xg.animation_runtime_and_skeleton.get_bone_transform  [P] 
+    in:Mesh:SkeletalMeshComponentRef | in:Bone:Name | out:Transform:Transform | out:Found:Bool
+    props: Space:World/Component/Local
+- xg.animation_runtime_and_skeleton.set_bone_transform  [A] 
+    in:Mesh:SkeletalMeshComponentRef | in:Bone:Name | in:Transform:Transform | out:Applied:Bool
+    props: Space:Component, Alpha:Float=1, Phase:PostAnimation
+- xg.animation_runtime_and_skeleton.get_socket_transform  [P] 
+    in:Mesh:SkeletalMeshComponentRef | in:Socket:Name | out:Transform:Transform | out:Found:Bool
+    props: Space:World
+- xg.animation_runtime_and_skeleton.set_morph_target  [A] 
+    in:Mesh:SkeletalMeshComponentRef | in:Target:Name | in:Weight:Float | out:Applied:Bool
+    props: Clamp:Bool=true
+- xg.animation_runtime_and_skeleton.get_animation_curve_value  [P] 
+    in:Mesh:SkeletalMeshComponentRef | in:Curve:Name | out:Value:Float | out:Found:Bool
+    props: —:
+- xg.animation_runtime_and_skeleton.set_root_motion_enabled  [A] 
+    in:Mesh:SkeletalMeshComponentRef | in:Enabled:Bool | out:Applied:Bool
+    props: Mode:Extract/Apply/Ignore
+
+### Asset loading and data sources (9)
+- xg.asset_loading_and_data_sources.load_asset_async  [D] 
+    in:Asset:SoftAssetRef<T> | out:Loaded:Exec | out:Failed:Exec | out:Object:T?
+    props: Priority:Normal, KeepAlive:Bool=true
+- xg.asset_loading_and_data_sources.unload_asset  [D] 
+    in:Handle:AssetLoadHandle | out:Unloaded:Exec
+    props: RequireNoOwners:Bool=true
+- xg.asset_loading_and_data_sources.preload_bundle  [D] 
+    in:Bundle:AssetBundleRef | out:Completed:Exec | out:Failed:Exec | out:Handle:AssetLoadHandle
+    props: Priority:Normal
+- xg.asset_loading_and_data_sources.get_asset_metadata  [P] 
+    in:Asset:SoftAssetRef | out:Metadata:AssetMetadata? | out:Found:Bool
+    props: IncludeTags:Bool=true
+- xg.asset_loading_and_data_sources.get_data_table_row  [P] 
+    in:Table:DataTableRef | in:Row:Name | out:Value:T? | out:Found:Bool
+    props: RowType:StructRef
+- xg.asset_loading_and_data_sources.get_data_row_names  [P] 
+    in:Table:DataTableRef | out:Rows:Array<Name>
+    props: —:
+- xg.asset_loading_and_data_sources.sample_data_curve  [P] 
+    in:Curve:CurveRef | in:Time:Float | out:Value:Float
+    props: Extrapolate:Clamp
+- xg.asset_loading_and_data_sources.load_localization_table  [D] 
+    in:Table:LocalizationTableRef | out:Loaded:Exec | out:Failed:Exec
+    props: Culture:Current
+- xg.asset_loading_and_data_sources.get_data_asset_field  [P] 
+    in:Asset:DataAssetRef | in:Member:PropertyPath | out:Value:T | out:Found:Bool
+    props: —:
+
+### Audio and mixing (15)
+- xg.audio_and_mixing.play_sound_2d  [A] 
+    in:Sound:SoundRef | out:Voice:AudioHandle
+    props: Volume:Float=1, Pitch:Float=1, Bus:AudioBusRef?
+- xg.audio_and_mixing.play_sound_at_location  [A] 
+    in:Sound:SoundRef | in:Position:Vector3 | out:Voice:AudioHandle
+    props: Volume:Float=1, Attenuation:AttenuationRef?, Concurrency:ConcurrencyRef?
+- xg.audio_and_mixing.spawn_audio_component  [A] 
+    in:Sound:SoundRef | in:Parent:SceneComponentRef? | out:Component:AudioComponentRef?
+    props: AutoPlay:Bool=true, AutoDestroy:Bool=true
+- xg.audio_and_mixing.stop_sound  [A] 
+    in:Voice:AudioHandle | out:Stopped:Bool
+    props: FadeOut:Seconds=0
+- xg.audio_and_mixing.pause_sound  [A] 
+    in:Voice:AudioHandle | out:Paused:Bool
+    props: —:
+- xg.audio_and_mixing.resume_sound  [A] 
+    in:Voice:AudioHandle | out:Resumed:Bool
+    props: —:
+- xg.audio_and_mixing.set_volume  [A] 
+    in:Voice:AudioHandle | in:Value:Float | out:Applied:Bool
+    props: Fade:Seconds=0
+- xg.audio_and_mixing.set_pitch  [A] 
+    in:Voice:AudioHandle | in:Value:Float | out:Applied:Bool
+    props: Pitch:Float=1
+- xg.audio_and_mixing.set_sound_parameter  [A] 
+    in:Voice:AudioHandle | in:Parameter:Name | in:Value:T | out:Applied:Bool
+    props: Type:Float/Bool/Int/Wave
+- xg.audio_and_mixing.get_playback_time  [P] 
+    in:Voice:AudioHandle | out:Seconds:Float
+    props: —:
+- xg.audio_and_mixing.set_bus_volume  [A] 
+    in:Bus:AudioBusRef | in:Volume:Float | out:Applied:Bool
+    props: Fade:Seconds=0
+- xg.audio_and_mixing.push_mix_snapshot  [A] 
+    in:Snapshot:AudioMixRef | out:Added:Bool
+    props: Fade:Seconds=0.25
+- xg.audio_and_mixing.pop_mix_snapshot  [A] 
+    in:Snapshot:AudioMixRef | out:Removed:Bool
+    props: Fade:Seconds=0.25
+- xg.audio_and_mixing.set_audio_listener  [A] 
+    in:Player:Int32 | in:Transform:Transform | out:Applied:Bool
+    props: Listener:Int32=0
+- xg.audio_and_mixing.play_dialogue  [A] 
+    in:Dialogue:DialogueRef | in:Speaker:ActorRef? | out:Handle:DialogueHandle
+    props: Subtitles:Bool=true, Priority:Int32=0
+
+### CRXSH physics and constraints (23)
+- xg.crxsh_physics_and_constraints.set_simulate_physics  [A] 
+    in:Body:PrimitiveComponentRef | in:Enabled:Bool | out:Applied:Bool
+    props: WakeOnEnable:Bool=true
+- xg.crxsh_physics_and_constraints.get_simulate_physics  [P] 
+    in:Body:PrimitiveComponentRef | out:Enabled:Bool
+    props: —:
+- xg.crxsh_physics_and_constraints.add_force  [A] 
+    in:Body:PhysicsBodyRef | in:Force:Vector3 | out:Applied:Bool
+    props: Space:World/Local, AccelerationChange:Bool=false
+- xg.crxsh_physics_and_constraints.add_force_at_location  [A] 
+    in:Body:PhysicsBodyRef | in:Force:Vector3 | in:Position:Vector3 | out:Applied:Bool
+    props: —:
+- xg.crxsh_physics_and_constraints.add_impulse  [A] 
+    in:Body:PhysicsBodyRef | in:Impulse:Vector3 | out:Applied:Bool
+    props: VelocityChange:Bool=false
+- xg.crxsh_physics_and_constraints.add_impulse_at_location  [A] 
+    in:Body:PhysicsBodyRef | in:Impulse:Vector3 | in:Position:Vector3 | out:Applied:Bool
+    props: —:
+- xg.crxsh_physics_and_constraints.add_torque  [A] 
+    in:Body:PhysicsBodyRef | in:Torque:Vector3 | out:Applied:Bool
+    props: Units:NewtonMeters
+- xg.crxsh_physics_and_constraints.set_angular_velocity  [A] 
+    in:Body:PhysicsBodyRef | in:Velocity:Vector3 | out:Applied:Bool
+    props: Unit:RadiansPerSecond
+- xg.crxsh_physics_and_constraints.get_angular_velocity  [P] 
+    in:Body:PhysicsBodyRef | out:Velocity:Vector3
+    props: Unit:RadiansPerSecond
+- xg.crxsh_physics_and_constraints.set_gravity_enabled  [A] 
+    in:Body:PhysicsBodyRef | in:Enabled:Bool | out:Applied:Bool
+    props: —:
+- xg.crxsh_physics_and_constraints.set_gravity_scale  [A] 
+    in:Body:PhysicsBodyRef | in:Scale:Float | out:Applied:Bool
+    props: Scale:Float=1
+- xg.crxsh_physics_and_constraints.set_mass  [A] 
+    in:Body:PhysicsBodyRef | in:Mass:Float | out:Applied:Bool
+    props: Unit:Kilograms, RecomputeInertia:Bool=true
+- xg.crxsh_physics_and_constraints.get_mass  [P] 
+    in:Body:PhysicsBodyRef | out:Kilograms:Float
+    props: —:
+- xg.crxsh_physics_and_constraints.set_linear_damping  [A] 
+    in:Body:PhysicsBodyRef | in:Damping:Float | out:Applied:Bool
+    props: Damping:Float=0.01
+- xg.crxsh_physics_and_constraints.set_angular_damping  [A] 
+    in:Body:PhysicsBodyRef | in:Damping:Float | out:Applied:Bool
+    props: Damping:Float=0.05
+- xg.crxsh_physics_and_constraints.wake_body  [A] 
+    in:Body:PhysicsBodyRef | out:Woke:Bool
+    props: —:
+- xg.crxsh_physics_and_constraints.sleep_body  [A] 
+    in:Body:PhysicsBodyRef | out:Slept:Bool
+    props: —:
+- xg.crxsh_physics_and_constraints.get_physical_material  [P] 
+    in:Body:PhysicsBodyRef | out:Material:PhysicsMaterialRef?
+    props: —:
+- xg.crxsh_physics_and_constraints.create_constraint  [A] 
+    in:A:PhysicsBodyRef | in:B:PhysicsBodyRef | in:FrameA:Transform | in:FrameB:Transform | out:Constraint:ConstraintHandle?
+    props: Mode:Fixed/Hinge/Ball/Slider/SixDOF, BreakForce:Float=0
+- xg.crxsh_physics_and_constraints.set_constraint_limits  [A] 
+    in:Constraint:ConstraintHandle | in:Linear:Vector3 | in:Angular:Vector3 | out:Applied:Bool
+    props: Mode:Locked/Limited/Free
+- xg.crxsh_physics_and_constraints.break_constraint  [A] 
+    in:Constraint:ConstraintHandle | out:Removed:Bool
+    props: —:
+- xg.crxsh_physics_and_constraints.apply_radial_force  [A] 
+    in:Center:Vector3 | in:Radius:Float | in:Strength:Float | out:Affected:Int32
+    props: Falloff:Constant/Linear, Impulse:Bool=false
+- xg.crxsh_physics_and_constraints.get_body_contacts  [P] 
+    in:Body:PhysicsBodyRef | out:Contacts:Array<ContactPoint>
+    props: Snapshot:LatestFixedStep
+
+### Camera and projection (4)
+- xg.camera_and_projection.set_camera_post_process  [A] 
+    in:Camera:CameraComponentRef | in:Settings:PostProcessSettings | out:Applied:Bool
+    props: Weight:Float=1
+- xg.camera_and_projection.start_camera_shake  [A] 
+    in:Player:Int32 | in:Shake:CameraShakeRef | out:Handle:CameraShakeHandle
+    props: Scale:Float=1, Space:Camera
+- xg.camera_and_projection.stop_camera_shake  [A] 
+    in:Handle:CameraShakeHandle | out:Stopped:Bool
+    props: Fade:Seconds=0
+- xg.camera_and_projection.blend_to_camera  [D] 
+    in:Player:Int32 | in:Camera:CameraComponentRef | out:Completed:Exec | out:Failed:Exec
+    props: Duration:Seconds=1, Curve:CurveRef?
+
+### Canvas UI callbacks (12)
+- xg.canvas_ui_callbacks.on_widget_construct  [E] 
+    in:—:? | out:Triggered:Exec | out:Widget:WidgetRef
+    props: —:
+- xg.canvas_ui_callbacks.on_widget_destruct  [E] 
+    in:—:? | out:Triggered:Exec | out:Widget:WidgetRef
+    props: —:
+- xg.canvas_ui_callbacks.on_button_clicked  [E] 
+    in:—:? | out:Triggered:Exec | out:Button:ButtonWidgetRef
+    props: WidgetPath:WidgetPath, RequireEnabled:Bool=true
+- xg.canvas_ui_callbacks.on_button_pressed  [E] 
+    in:—:? | out:Triggered:Exec | out:Button:ButtonWidgetRef
+    props: WidgetPath:WidgetPath
+- xg.canvas_ui_callbacks.on_button_released  [E] 
+    in:—:? | out:Triggered:Exec | out:Button:ButtonWidgetRef
+    props: WidgetPath:WidgetPath
+- xg.canvas_ui_callbacks.on_text_changed  [E] 
+    in:—:? | out:Triggered:Exec | out:Text:Text
+    props: Field:WidgetPath, DebounceMs:Int32=0
+- xg.canvas_ui_callbacks.on_text_committed  [E] 
+    in:—:? | out:Triggered:Exec | out:Text:Text | out:Method:CommitMethod
+    props: Field:WidgetPath
+- xg.canvas_ui_callbacks.on_slider_changed  [E] 
+    in:—:? | out:Triggered:Exec | out:Value:Float
+    props: Slider:WidgetPath
+- xg.canvas_ui_callbacks.on_checkbox_changed  [E] 
+    in:—:? | out:Triggered:Exec | out:Checked:Bool
+    props: Checkbox:WidgetPath
+- xg.canvas_ui_callbacks.on_selection_changed  [E] 
+    in:—:? | out:Triggered:Exec | out:Value:Any
+    props: List:WidgetPath
+- xg.canvas_ui_callbacks.on_widget_focus_changed  [E] 
+    in:—:? | out:Triggered:Exec | out:Focused:Bool
+    props: Widget:WidgetPath
+- xg.canvas_ui_callbacks.on_widget_drag_drop  [E] 
+    in:—:? | out:Triggered:Exec | out:Payload:DragPayload
+    props: Widget:WidgetPath, AcceptedTypes:TypeList
+
+### Canvas UI widget operations (16)
+- xg.canvas_ui_widget_operations.create_widget  [A] 
+    in:Class:ClassRef<Widget> | in:Player:Int32 | out:Widget:WidgetRef?
+    props: Owner:Player/World, AutoInitialize:Bool=true
+- xg.canvas_ui_widget_operations.add_widget_to_viewport  [A] 
+    in:Widget:WidgetRef | out:Added:Bool
+    props: ZOrder:Int32=0, Layer:Default
+- xg.canvas_ui_widget_operations.remove_widget  [A] 
+    in:Widget:WidgetRef | out:Removed:Bool
+    props: Destroy:Bool=false
+- xg.canvas_ui_widget_operations.set_widget_visibility  [A] 
+    in:Widget:WidgetRef | in:Visible:Bool | out:Applied:Bool
+    props: Mode:Visible/Hidden/Collapsed/HitTestInvisible
+- xg.canvas_ui_widget_operations.set_widget_text  [A] 
+    in:Widget:TextWidgetRef | in:Value:Text | out:Applied:Bool
+    props: —:
+- xg.canvas_ui_widget_operations.set_widget_image  [A] 
+    in:Widget:ImageWidgetRef | in:Texture:TextureRef | out:Applied:Bool
+    props: Tint:LinearColor=White
+- xg.canvas_ui_widget_operations.set_widget_progress  [A] 
+    in:Widget:ProgressBarRef | in:Value:Float | out:Applied:Bool
+    props: Clamp:Bool=true
+- xg.canvas_ui_widget_operations.set_widget_enabled  [A] 
+    in:Widget:WidgetRef | in:Enabled:Bool | out:Applied:Bool
+    props: —:
+- xg.canvas_ui_widget_operations.focus_widget  [A] 
+    in:Widget:WidgetRef | in:Player:Int32 | out:Focused:Bool
+    props: Cause:Programmatic
+- xg.canvas_ui_widget_operations.set_widget_position  [A] 
+    in:Widget:WidgetRef | in:Position:Vector2 | out:Applied:Bool
+    props: Space:Local/Viewport
+- xg.canvas_ui_widget_operations.set_widget_size  [A] 
+    in:Widget:WidgetRef | in:Size:Vector2 | out:Applied:Bool
+    props: RespectConstraints:Bool=true
+- xg.canvas_ui_widget_operations.play_widget_animation  [A] 
+    in:Widget:WidgetRef | in:Animation:UIAnimationRef | out:Handle:UIAnimationHandle
+    props: Rate:Float=1, Loop:Bool=false
+- xg.canvas_ui_widget_operations.stop_widget_animation  [A] 
+    in:Handle:UIAnimationHandle | out:Stopped:Bool
+    props: RestoreStart:Bool=false
+- xg.canvas_ui_widget_operations.bind_widget_property  [A] 
+    in:Widget:WidgetRef | in:Member:Name | in:Source:PropertyPath | out:Binding:BindingHandle?
+    props: Update:OnChange, Converter:FunctionRef?
+- xg.canvas_ui_widget_operations.unbind_widget_property  [A] 
+    in:Binding:BindingHandle | out:Removed:Bool
+    props: —:
+- xg.canvas_ui_widget_operations.show_tooltip  [A] 
+    in:Text:Text | in:Anchor:WidgetRef | out:Handle:TooltipHandle
+    props: Delay:Seconds=0.3
+
+### Character movement and control (3)
+- xg.character_movement_and_control.get_acceleration  [P] 
+    in:Movement:MovementComponentRef | out:Acceleration:Vector3
+    props: —:
+- xg.character_movement_and_control.get_movement_mode  [P] 
+    in:Character:CharacterRef | out:Mode:MovementMode
+    props: —:
+- xg.character_movement_and_control.set_movement_mode  [A] 
+    in:Character:CharacterRef | in:Mode:MovementMode | out:Applied:Bool
+    props: CustomMode:Byte=0
+
+### Collision tracing and queries (12)
+- xg.collision_tracing_and_queries.multi_line_trace  [P] 
+    in:Start:Vector3 | in:End:Vector3 | out:Hits:Array<HitResult>
+    props: Channel:Visibility, SortByDistance:Bool=true
+- xg.collision_tracing_and_queries.sphere_trace  [P] 
+    in:Start:Vector3 | in:End:Vector3 | in:Radius:Float | out:Hit:HitResult | out:HasHit:Bool
+    props: Channel:Visibility, IgnoreSelf:Bool=true
+- xg.collision_tracing_and_queries.box_trace  [P] 
+    in:Start:Vector3 | in:End:Vector3 | in:HalfExtents:Vector3 | in:Rotation:Quat | out:Hit:HitResult | out:HasHit:Bool
+    props: Channel:Visibility
+- xg.collision_tracing_and_queries.capsule_trace  [P] 
+    in:Start:Vector3 | in:End:Vector3 | in:Radius:Float | in:HalfHeight:Float | out:Hit:HitResult | out:HasHit:Bool
+    props: Channel:Visibility
+- xg.collision_tracing_and_queries.sphere_overlap  [P] 
+    in:Center:Vector3 | in:Radius:Float | out:Components:Array<ComponentRef>
+    props: ObjectMask:CollisionObjectMask, MaxCount:Int32=0
+- xg.collision_tracing_and_queries.box_overlap  [P] 
+    in:Center:Vector3 | in:Extents:Vector3 | in:Rotation:Quat | out:Components:Array<ComponentRef>
+    props: ObjectMask:CollisionObjectMask
+- xg.collision_tracing_and_queries.capsule_overlap  [P] 
+    in:Center:Vector3 | in:Radius:Float | in:HalfHeight:Float | out:Components:Array<ComponentRef>
+    props: ObjectMask:CollisionObjectMask
+- xg.collision_tracing_and_queries.closest_collision_point  [P] 
+    in:Component:PrimitiveComponentRef | in:Point:Vector3 | out:Closest:Vector3 | out:Distance:Float | out:Valid:Bool
+    props: —:
+- xg.collision_tracing_and_queries.set_collision_enabled  [A] 
+    in:Component:PrimitiveComponentRef | in:Mode:CollisionMode | out:Applied:Bool
+    props: Mode:None/Query/Physics/QueryPhysics
+- xg.collision_tracing_and_queries.set_collision_response  [A] 
+    in:Component:PrimitiveComponentRef | in:Channel:CollisionChannel | in:Response:CollisionResponse | out:Applied:Bool
+    props: Propagate:Bool=false
+- xg.collision_tracing_and_queries.ignore_actor_while_moving  [A] 
+    in:Component:PrimitiveComponentRef | in:Actor:ActorRef | in:Ignore:Bool | out:Applied:Bool
+    props: —:
+- xg.collision_tracing_and_queries.get_overlapping_actors  [P] 
+    in:Component:PrimitiveComponentRef | out:Actors:Array<ActorRef>
+    props: ClassFilter:ClassRef?
+
+### Debug, logs and graph profiler (2)
+- xg.debug_logs_and_graph_profiler.draw_debug_text  [A] 
+    in:Position:Vector3 | in:Text:String | out:Drawn:Bool
+    props: Color:LinearColor, Duration:Seconds=2
+- xg.debug_logs_and_graph_profiler.trace_event  [A] 
+    in:Name:Name | in:Payload:Struct? | out:TraceId:TraceId
+    props: Category:Name=XGraph, Sampling:Float=1
+
+### Editor utility automation (13)
+- xg.editor_utility_automation.editor_utility_entry  [E] 
+    in:—:? | out:Triggered:Exec
+    props: Command:Name, Undoable:Bool=true, EditorOnly:Bool=true
+- xg.editor_utility_automation.get_selected_actors  [P] 
+    in:—:? | out:Actors:Array<ActorRef>
+    props: EditorOnly:Bool=true
+- xg.editor_utility_automation.set_selected_actors  [A] 
+    in:Actors:Array<ActorRef> | out:Applied:Bool
+    props: Additive:Bool=false, EditorOnly:Bool=true
+- xg.editor_utility_automation.begin_undo_transaction  [A] 
+    in:Label:String | out:Handle:TransactionHandle
+    props: EditorOnly:Bool=true
+- xg.editor_utility_automation.end_undo_transaction  [A] 
+    in:Handle:TransactionHandle | out:Committed:Bool
+    props: EditorOnly:Bool=true
+- xg.editor_utility_automation.create_asset  [A] 
+    in:Class:ClassRef<Asset> | in:Path:AssetPath | out:Asset:AssetRef?
+    props: Overwrite:Bool=false, EditorOnly:Bool=true
+- xg.editor_utility_automation.rename_asset  [A] 
+    in:Asset:AssetRef | in:NewPath:AssetPath | out:Renamed:Bool
+    props: FixReferences:Bool=true, EditorOnly:Bool=true
+- xg.editor_utility_automation.import_asset  [A] 
+    in:Source:FilePath | in:Destination:AssetPath | out:Asset:AssetRef?
+    props: Preset:ImportPresetRef?, EditorOnly:Bool=true
+- xg.editor_utility_automation.save_dirty_assets  [A] 
+    in:Assets:Array<AssetRef> | out:Saved:Int32
+    props: PromptConflicts:Bool=true, EditorOnly:Bool=true
+- xg.editor_utility_automation.rebuild_navigation  [A] 
+    in:World:WorldRef | out:Queued:Bool
+    props: EditorOnly:Bool=true
+- xg.editor_utility_automation.rebuild_landscape  [A] 
+    in:Terrain:LandscapeRef | out:Queued:Bool
+    props: Async:Bool=true, EditorOnly:Bool=true
+- xg.editor_utility_automation.validate_asset  [A] 
+    in:Asset:AssetRef | out:Report:ValidationReport
+    props: Rules:ValidationRulesetRef?, EditorOnly:Bool=true
+- xg.editor_utility_automation.run_automated_test  [A] 
+    in:Test:TestCaseRef | out:Passed:Bool | out:Report:TestReport
+    props: Timeout:Seconds=60, EditorOnly:Bool=true
+
+### Gameplay framework and gameplay tags (16)
+- xg.gameplay_framework_and_gameplay_tags.get_game_instance  [P] 
+    in:World:WorldRef | out:Game:GameInstanceRef?
+    props: —:
+- xg.gameplay_framework_and_gameplay_tags.get_game_mode  [P] 
+    in:World:WorldRef | out:Mode:GameModeRef?
+    props: ServerOnly:Bool=true
+- xg.gameplay_framework_and_gameplay_tags.get_game_state  [P] 
+    in:World:WorldRef | out:State:GameStateRef?
+    props: —:
+- xg.gameplay_framework_and_gameplay_tags.get_player_state  [P] 
+    in:Player:Int32 | out:State:PlayerStateRef?
+    props: —:
+- xg.gameplay_framework_and_gameplay_tags.get_player_pawn  [P] 
+    in:Player:Int32 | out:Pawn:PawnRef?
+    props: —:
+- xg.gameplay_framework_and_gameplay_tags.get_all_controllers  [P] 
+    in:World:WorldRef | out:Controllers:Array<ControllerRef>
+    props: IncludeRemote:Bool=true
+- xg.gameplay_framework_and_gameplay_tags.add_gameplay_tag  [A] 
+    in:Owner:GameplayTagOwnerRef | in:Tag:GameplayTag | out:Added:Bool
+    props: —:
+- xg.gameplay_framework_and_gameplay_tags.remove_gameplay_tag  [A] 
+    in:Owner:GameplayTagOwnerRef | in:Tag:GameplayTag | out:Removed:Bool
+    props: —:
+- xg.gameplay_framework_and_gameplay_tags.has_gameplay_tag  [P] 
+    in:Owner:GameplayTagOwnerRef | in:Tag:GameplayTag | out:Result:Bool
+    props: Exact:Bool=false
+- xg.gameplay_framework_and_gameplay_tags.has_all_tags  [P] 
+    in:Owner:GameplayTagOwnerRef | in:Tags:GameplayTagContainer | out:Result:Bool
+    props: Exact:Bool=false
+- xg.gameplay_framework_and_gameplay_tags.has_any_tags  [P] 
+    in:Owner:GameplayTagOwnerRef | in:Tags:GameplayTagContainer | out:Result:Bool
+    props: Exact:Bool=false
+- xg.gameplay_framework_and_gameplay_tags.query_tags  [P] 
+    in:Owner:GameplayTagOwnerRef | in:Query:GameplayTagQuery | out:Matches:Bool
+    props: —:
+- xg.gameplay_framework_and_gameplay_tags.apply_gameplay_effect  [A] 
+    in:Target:ActorRef | in:Effect:GameplayEffectRef | out:Handle:GameplayEffectHandle?
+    props: Stack:EffectDefault, Source:ActorRef?
+- xg.gameplay_framework_and_gameplay_tags.remove_gameplay_effect  [A] 
+    in:Handle:GameplayEffectHandle | out:Removed:Bool
+    props: —:
+- xg.gameplay_framework_and_gameplay_tags.activate_ability  [A] 
+    in:Actor:ActorRef | in:Ability:GameplayAbilityRef | out:Active:Bool
+    props: Predict:Auto, Queue:Bool=false
+- xg.gameplay_framework_and_gameplay_tags.cancel_ability  [A] 
+    in:Actor:ActorRef | in:Ability:GameplayAbilityRef | out:Cancelled:Bool
+    props: —:
+
+### Input queries and configuration (4)
+- xg.input_queries_and_configuration.get_last_input_device  [P] 
+    in:Player:Int32 | out:Device:InputDeviceId
+    props: —:
+- xg.input_queries_and_configuration.start_action_rebinding  [A] 
+    in:Action:InputActionRef | in:Player:Int32 | out:Session:RebindHandle | out:Started:Bool
+    props: Timeout:Seconds=10, Conflict:Prompt, RejectReserved:Bool=true
+- xg.input_queries_and_configuration.cancel_rebinding  [A] 
+    in:Session:RebindHandle | out:Cancelled:Bool
+    props: —:
+- xg.input_queries_and_configuration.save_input_bindings  [A] 
+    in:Player:Int32 | out:Saved:Bool
+    props: Slot:String=Default
+
+### Landscape, mesh terrain and foliage (10)
+- xg.landscape_mesh_terrain_and_foliage.sample_terrain_layer  [P] 
+    in:Terrain:LandscapeRef | in:Point:Vector3 | in:Layer:Name | out:Weight:Float | out:Found:Bool
+    props: —:
+- xg.landscape_mesh_terrain_and_foliage.paint_terrain_layer  [A] 
+    in:Terrain:LandscapeRef | in:Bounds:Bounds3 | in:Layer:Name | in:Weight:Float | out:Queued:Bool
+    props: Falloff:CurveRef?, EditScope:Editor/RuntimeAuthorized
+- xg.landscape_mesh_terrain_and_foliage.sculpt_terrain  [A] 
+    in:Terrain:LandscapeRef | in:Center:Vector3 | in:Radius:Float | in:Delta:Float | out:Queued:Bool
+    props: Strength:Float=1, Falloff:CurveRef?, EditScope:Editor/RuntimeAuthorized
+- xg.landscape_mesh_terrain_and_foliage.smooth_terrain  [A] 
+    in:Terrain:LandscapeRef | in:Bounds:Bounds3 | out:Queued:Bool
+    props: Strength:Float=0.5, Iterations:Int32=1
+- xg.landscape_mesh_terrain_and_foliage.erode_terrain  [A] 
+    in:Terrain:LandscapeRef | in:Bounds:Bounds3 | out:Queued:Bool
+    props: Mode:Hydraulic/Thermal, Iterations:Int32=10, Seed:Int64=0
+- xg.landscape_mesh_terrain_and_foliage.sample_mesh_terrain  [P] 
+    in:Terrain:MeshTerrainRef | in:Point:Vector3 | out:Hit:HitResult | out:Valid:Bool
+    props: Direction:Vector3=(0,0,-1)
+- xg.landscape_mesh_terrain_and_foliage.set_landscape_material  [A] 
+    in:Terrain:LandscapeRef | in:Material:MaterialRef | out:Applied:Bool
+    props: Recompile:Bool=false
+- xg.landscape_mesh_terrain_and_foliage.spawn_foliage  [A] 
+    in:Type:FoliageTypeRef | in:Transforms:Array<Transform> | out:Added:Int32
+    props: Collision:Skip/Validate, UpdateNav:Bool=false
+- xg.landscape_mesh_terrain_and_foliage.remove_foliage  [A] 
+    in:Type:FoliageTypeRef | in:Bounds:Bounds3 | out:Removed:Int32
+    props: KeepHandPlaced:Bool=true
+- xg.landscape_mesh_terrain_and_foliage.update_asset_blend_mask  [A] 
+    in:Actor:ActorRef | in:Terrain:LandscapeRef | out:Queued:Bool
+    props: Radius:Float=100, HeightBias:Float=0, Quality:Medium
+
+### Materials, meshes and rendering (16)
+- xg.materials_meshes_and_rendering.create_dynamic_material  [A] 
+    in:Mesh:MeshComponentRef | in:Slot:Int32 | out:Material:MaterialInstanceRef?
+    props: Parent:MaterialRef?, Name:Name
+- xg.materials_meshes_and_rendering.set_scalar_material_parameter  [A] 
+    in:Material:MaterialInstanceRef | in:Name:Name | in:Value:Float | out:Set:Bool
+    props: —:
+- xg.materials_meshes_and_rendering.set_vector_material_parameter  [A] 
+    in:Material:MaterialInstanceRef | in:Name:Name | in:Value:LinearColor | out:Set:Bool
+    props: —:
+- xg.materials_meshes_and_rendering.set_texture_material_parameter  [A] 
+    in:Material:MaterialInstanceRef | in:Name:Name | in:Texture:TextureRef | out:Set:Bool
+    props: —:
+- xg.materials_meshes_and_rendering.get_scalar_material_parameter  [P] 
+    in:Material:MaterialInstanceRef | in:Name:Name | out:Value:Float | out:Found:Bool
+    props: —:
+- xg.materials_meshes_and_rendering.set_mesh_visibility  [A] 
+    in:Mesh:MeshComponentRef | in:Visible:Bool | out:Applied:Bool
+    props: Propagate:Bool=true
+- xg.materials_meshes_and_rendering.set_cast_shadow  [A] 
+    in:Mesh:PrimitiveComponentRef | in:Enabled:Bool | out:Applied:Bool
+    props: —:
+- xg.materials_meshes_and_rendering.set_custom_depth  [A] 
+    in:Mesh:PrimitiveComponentRef | in:Enabled:Bool | out:Applied:Bool
+    props: Stencil:Byte=0
+- xg.materials_meshes_and_rendering.set_mesh_lod_bias  [A] 
+    in:Mesh:MeshComponentRef | in:Bias:Int32 | out:Applied:Bool
+    props: Bias:Int32=0
+- xg.materials_meshes_and_rendering.add_mesh_instance  [A] 
+    in:Component:InstancedMeshComponentRef | in:Transform:Transform | out:Index:Int32
+    props: Space:World/Local
+- xg.materials_meshes_and_rendering.remove_mesh_instance  [A] 
+    in:Component:InstancedMeshComponentRef | in:Index:Int32 | out:Removed:Bool
+    props: PreserveOrder:Bool=false
+- xg.materials_meshes_and_rendering.set_mesh_instance_transform  [A] 
+    in:Component:InstancedMeshComponentRef | in:Index:Int32 | in:Transform:Transform | out:Applied:Bool
+    props: Space:World/Local, RenderDirty:Bool=true
+- xg.materials_meshes_and_rendering.set_custom_primitive_data  [A] 
+    in:Mesh:PrimitiveComponentRef | in:Index:Int32 | in:Value:Float | out:Applied:Bool
+    props: Index:Int32=0
+- xg.materials_meshes_and_rendering.create_render_target  [A] 
+    in:Width:Int32 | in:Height:Int32 | out:Target:RenderTargetRef?
+    props: Format:RGBA16F, Mips:Bool=false
+- xg.materials_meshes_and_rendering.clear_render_target  [A] 
+    in:Target:RenderTargetRef | in:Color:LinearColor | out:Cleared:Bool
+    props: —:
+- xg.materials_meshes_and_rendering.capture_scene  [A] 
+    in:Capture:SceneCaptureComponentRef | out:Captured:Bool
+    props: Mode:Once
+
+### Random, noise, curves and easing (3)
+- xg.random_noise_curves_and_easing.sample_float_curve  [P] 
+    in:Curve:CurveRef | in:Time:Float | out:Value:Float
+    props: Extrapolation:Clamp
+- xg.random_noise_curves_and_easing.sample_vector_curve  [P] 
+    in:Curve:CurveRef | in:Time:Float | out:Value:Vector3
+    props: Extrapolation:Clamp
+- xg.random_noise_curves_and_easing.sample_gradient  [P] 
+    in:Gradient:GradientRef | in:Alpha:Float | out:Color:LinearColor
+    props: ClampAlpha:Bool=true
+
+### Time, timers, latent tasks (6)
+- xg.time_timers_latent_tasks.timeline  [D] 
+    in:Play:Exec | in:Reverse:Exec | in:Stop:Exec | in:Seek:Float | out:Update:Exec | out:Finished:Exec | out:Tracks:Dynamic
+    props: Timeline:TimelineRef, Loop:Bool=false, Speed:Float=1
+- xg.time_timers_latent_tasks.wait_for_event  [D] 
+    in:Delegate:DelegateRef | out:Fired:Exec | out:TimedOut:Exec | out:Args:Dynamic
+    props: Timeout:Seconds=-1, Unbind:Bool=true
+- xg.time_timers_latent_tasks.start_async_task  [A] 
+    in:Task:TaskRef | in:Args:Dynamic | out:Started:Exec | out:Failed:Exec | out:Handle:TaskHandle
+    props: Executor:Worker/Main, Priority:Normal
+- xg.time_timers_latent_tasks.await_task  [D] 
+    in:Handle:TaskHandle | out:Completed:Exec | out:Failed:Exec | out:Result:Dynamic
+    props: Timeout:Seconds=-1, Cancellation:CancelToken?
+- xg.time_timers_latent_tasks.cancel_task  [A] 
+    in:Handle:TaskHandle | out:Cancelled:Exec | out:NotFound:Exec
+    props: WaitAcknowledgement:Bool=false
+- xg.time_timers_latent_tasks.parallel_tasks  [D] 
+    in:Tasks:Array<TaskRef> | out:Completed:Exec | out:Failed:Exec | out:Results:Array<Any>
+    props: Join:All/Any, Failure:FailFast/Collect
+
+### World, level and environment (12)
+- xg.world_level_and_environment.open_level  [D] 
+    in:Level:LevelAssetRef | out:Opened:Exec | out:Failed:Exec
+    props: Travel:Absolute, PreserveGameInstance:Bool=true
+- xg.world_level_and_environment.load_stream_level  [D] 
+    in:Level:LevelAssetRef | out:Loaded:Exec | out:Failed:Exec
+    props: Visible:Bool=true, Block:Bool=false
+- xg.world_level_and_environment.unload_stream_level  [D] 
+    in:Level:LevelAssetRef | out:Unloaded:Exec | out:Failed:Exec
+    props: KeepActors:Bool=false
+- xg.world_level_and_environment.get_actor_count  [P] 
+    in:World:WorldRef | out:Count:Int32
+    props: ClassFilter:ClassRef?
+- xg.world_level_and_environment.set_world_gravity  [A] 
+    in:World:WorldRef | in:Gravity:Vector3 | out:Applied:Bool
+    props: AuthorityRequired:Bool=true
+- xg.world_level_and_environment.get_world_gravity  [P] 
+    in:World:WorldRef | out:Gravity:Vector3
+    props: —:
+- xg.world_level_and_environment.set_fog_density  [A] 
+    in:Fog:FogComponentRef | in:Density:Float | out:Applied:Bool
+    props: Density:Float=0.02
+- xg.world_level_and_environment.set_wind_direction  [A] 
+    in:Wind:WindSourceRef | in:Direction:Vector3 | out:Applied:Bool
+    props: Normalize:Bool=true
+- xg.world_level_and_environment.set_wind_strength  [A] 
+    in:Wind:WindSourceRef | in:Strength:Float | out:Applied:Bool
+    props: Unit:WorldUnitsPerSecond
+- xg.world_level_and_environment.set_weather_state  [A] 
+    in:Weather:WeatherSystemRef | in:Preset:WeatherPresetRef | out:Started:Bool
+    props: Blend:Seconds=5
+- xg.world_level_and_environment.set_time_of_day  [A] 
+    in:Sky:TimeOfDaySystemRef | in:Hours:Float | out:Applied:Bool
+    props: Hours:Float=12, Animate:Bool=true
+- xg.world_level_and_environment.get_time_of_day  [P] 
+    in:Sky:TimeOfDaySystemRef | out:Hours:Float
+    props: —:
