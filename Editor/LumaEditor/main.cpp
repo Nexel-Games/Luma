@@ -22,7 +22,6 @@
 #include "Luma/Platform/Window.h"
 #include "Luma/RHI/Renderer.h"
 #include "Luma/RHI/VulkanRenderer.h"
-#include "Luma/RHI/VulkanRHIDevice.h"
 #include "Luma/Rendering/Vulkan/VulkanDeferredRenderer.h"
 #include "Luma/Renderer/DeferredSceneView.h"
 #include "Luma/Renderer/SceneViewFingerprint.h"

@@ -230,6 +230,7 @@ void WorldOutlinerPanel::Draw(Slate::Context& ui, const Slate::Rect& body,
                     // Inline rename: Enter / focus loss commits, Escape cancels.
                     const u64 fieldId = Slate::Context::ID("outliner.rename");
                     if (m_renameFocusPending) {
+                        if (m_renameBuf.empty()) m_renameBuf = name;  // seed (e.g. from BeginRename)
                         ui.FocusField(fieldId, m_renameBuf.size());
                         m_renameFocusPending = false;
                     }
@@ -241,7 +242,13 @@ void WorldOutlinerPanel::Draw(Slate::Context& ui, const Slate::Rect& body,
                         m_renaming = kNullEntity;
                     } else if (!ui.IsFieldFocused(fieldId)) {
                         if (!m_renameBuf.empty() && ctx.scene->IsValid(e)) {
-                            ctx.scene->Registry().get<NameComponent>(e).name = m_renameBuf;
+                            // Route through the editor so the rename is one
+                            // undoable step; fall back to a direct write if no
+                            // host hook is wired (e.g. tests).
+                            if (ctx.onRenameEntity)
+                                ctx.onRenameEntity(e, m_renameBuf);
+                            else
+                                ctx.scene->Registry().get<NameComponent>(e).name = m_renameBuf;
                         }
                         m_renaming = kNullEntity;
                     }
@@ -250,7 +257,8 @@ void WorldOutlinerPanel::Draw(Slate::Context& ui, const Slate::Rect& body,
                               row.y + (row.h - ui.font().LineHeight()) * 0.5f},
                              name, hidden ? t.textDisabled : (selected ? t.selectionText : textColor));
                 }
-                // Drag a row onto the Content Browser to make it a prefab.
+                // Drag a row onto the Content Browser to make it a prefab, or
+                // onto another row to parent it under that actor.
                 {
                     Slate::DragPayload payload;
                     payload.type = "actor";
@@ -259,13 +267,55 @@ void WorldOutlinerPanel::Draw(Slate::Context& ui, const Slate::Rect& body,
                     ui.BeginDrag(Slate::Context::ID("outliner.drag") ^ static_cast<u64>(static_cast<u32>(e)), row,
                                  payload);
                 }
+                // Drop another actor onto this row -> make it a child of `e`.
+                if (const Slate::DragPayload* drop = ui.AcceptDrop(row, "actor")) {
+                    const Entity dragged = static_cast<Entity>(static_cast<u32>(std::stoul(drop->data)));
+                    if (dragged != e && ctx.onReparentEntity) ctx.onReparentEntity(dragged, e);
+                }
                 if (clicked) {
-                    *ctx.selected = e;
-                    if (ctx.onEntityPicked) ctx.onEntityPicked();
-                    if (ctx.selection != nullptr) {
-                        ctx.selection->clear();
-                        ctx.selection->push_back(e);
+                    std::vector<Entity>* sel = ctx.selection;
+                    const bool ctrl = ui.ctrlDown();
+                    const bool shift = ui.shiftDown();
+                    if (shift && sel != nullptr && m_selectionAnchor != kNullEntity &&
+                        ctx.scene->IsValid(m_selectionAnchor)) {
+                        // Range from the anchor to `e` in visible (displayed) order.
+                        int ai = -1, ci = -1;
+                        for (int i = 0; i < static_cast<int>(visible.size()); ++i) {
+                            if (visible[i].entity == m_selectionAnchor) ai = i;
+                            if (visible[i].entity == e) ci = i;
+                        }
+                        if (ai >= 0 && ci >= 0) {
+                            if (ai > ci) std::swap(ai, ci);
+                            if (!ctrl) sel->clear();  // Ctrl+Shift adds to the existing selection
+                            for (int i = ai; i <= ci; ++i) {
+                                const Entity re = visible[i].entity;
+                                if (std::find(sel->begin(), sel->end(), re) == sel->end())
+                                    sel->push_back(re);
+                            }
+                            *ctx.selected = e;
+                        }
+                    } else if (ctrl && sel != nullptr) {
+                        // Toggle `e` in the selection, keeping the others.
+                        const auto it = std::find(sel->begin(), sel->end(), e);
+                        if (it != sel->end()) {
+                            sel->erase(it);
+                            if (*ctx.selected == e)
+                                *ctx.selected = sel->empty() ? kNullEntity : sel->back();
+                        } else {
+                            sel->push_back(e);
+                            *ctx.selected = e;
+                        }
+                        m_selectionAnchor = e;
+                    } else {
+                        // Plain click: single selection.
+                        *ctx.selected = e;
+                        if (sel != nullptr) {
+                            sel->clear();
+                            sel->push_back(e);
+                        }
+                        m_selectionAnchor = e;
                     }
+                    if (ctx.onEntityPicked) ctx.onEntityPicked();
                 }
                 if (hovered && m_renaming != e && !(hasChildren && chevron.Contains(ui.mouse())) &&
                     ui.mouseDoubleClicked(0) && ctx.onOpenEntity) {
@@ -298,6 +348,13 @@ void WorldOutlinerPanel::Draw(Slate::Context& ui, const Slate::Rect& body,
 
     // Right-click on empty list space: Place Actors at the cursor.
     const Rect listArea{body.x, body.y + kHeaderH, body.w, body.h - kHeaderH};
+    // Drop an actor onto empty list space -> move it (and the selection) to the
+    // scene root. Rows consume their own drops first, so this only fires on a
+    // drop that missed every row.
+    if (const Slate::DragPayload* drop = ui.AcceptDrop(listArea, "actor")) {
+        const Entity dragged = static_cast<Entity>(static_cast<u32>(std::stoul(drop->data)));
+        if (ctx.onReparentEntity) ctx.onReparentEntity(dragged, kNullEntity);
+    }
     if (ui.mousePressed(1) && listArea.Contains(ui.mouse()) && !ui.AnyMenuOpen()) {
         Slate::MenuOptions mo;
         mo.searchable = true;
@@ -441,6 +498,9 @@ std::vector<Slate::MenuEntry> WorldOutlinerPanel::BuildEntityMenu(Entity e,
     command("Create Empty Child", "", Icon::Plus, static_cast<bool>(ctx.onCreateChild),
             "Create an empty actor under this one.",
             [create = ctx.onCreateChild, e] { if (create) create(e); });
+    command("Create Parent", "", Icon::Plus, static_cast<bool>(ctx.onCreateParent),
+            "Group the selected actor(s) under a new empty parent. World positions stay.",
+            [create = ctx.onCreateParent, e] { if (create) create(e); });
     command("Select Children", "", Icon::None, hasChildren && static_cast<bool>(ctx.onSelectChildren),
             hasChildren ? "Select every descendant." : "This actor has no children.",
             [select = ctx.onSelectChildren, e] { if (select) select(e); });
@@ -453,8 +513,11 @@ std::vector<Slate::MenuEntry> WorldOutlinerPanel::BuildEntityMenu(Entity e,
             hasTransform && static_cast<bool>(ctx.onFocusEntity),
             "Move the viewport camera to frame this actor.",
             [focus = ctx.onFocusEntity, e] { if (focus) focus(e); });
-    command("Hide Actor", "", Icon::EyeOff, static_cast<bool>(ctx.onHideEntities),
-            "Hide this actor in the editor viewport. Saving the scene does not keep this.",
+    const bool hidden = ctx.isEntityHidden && ctx.isEntityHidden(e);
+    command(hidden ? "Show Actor" : "Hide Actor", "", hidden ? Icon::Eye : Icon::EyeOff,
+            static_cast<bool>(ctx.onHideEntities),
+            hidden ? "Show this actor in the editor viewport again."
+                   : "Hide this actor in the editor viewport. Saving the scene does not keep this.",
             [hide = ctx.onHideEntities, e] { if (hide) hide(e); });
     command("Show All Actors", "", Icon::Eye, static_cast<bool>(ctx.onShowAllActors),
             "Show every actor hidden in this session.",

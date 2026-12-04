@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "Luma/Asset/AssetId.h"
@@ -108,4 +109,41 @@ TEST_CASE("Without a render callback no material thumbnail is produced", "[thumb
     ThumbnailManager::Get().SetRenderCallback({});
     const fs::path mat = f.Write("M_Blue.lmat", R"({"version":3,"type":"Material","name":"M_Blue"})");
     CHECK_FALSE(ThumbnailManager::Get().GetThumbnail(Id(mat), mat).has_value());
+}
+
+// Regression: the GPU preview callback owns the renderer thread. A background
+// worker that reaches RenderViaCallback (e.g. loading a thumbnail for a type
+// the Content Browser does not render in-frame) must be refused — it must not
+// drive the renderer off-thread. The same request on the owning thread renders.
+TEST_CASE("GPU thumbnail generation is refused off the render thread", "[thumbnail]") {
+    ThumbnailFixture f;  // installs the callback on this (the render) thread
+    ThumbnailSettings settings;
+    settings.width = settings.height = 32;
+
+    const fs::path meshWorker = f.Write("Rock_Worker.lmesh", "LMESH");
+    bool workerProduced = true;
+    std::thread worker([&] {
+        workerProduced =
+            ThumbnailManager::Get().GetThumbnail(Id(meshWorker), meshWorker, settings).has_value();
+    });
+    worker.join();
+    // The callback never ran off-thread and no thumbnail came back.
+    CHECK_FALSE(workerProduced);
+    CHECK(f.calls == 0);
+
+    // Same asset on the owning thread renders normally.
+    const fs::path meshMain = f.Write("Rock_Main.lmesh", "LMESH");
+    REQUIRE(ThumbnailManager::Get().GetThumbnail(Id(meshMain), meshMain, settings).has_value());
+    CHECK(f.calls == 1);
+}
+
+// Skeletal meshes are classified as not rendered in-frame, so the Content
+// Browser loads a cached preview on a worker (or shows the type icon) rather
+// than blocking a frame. Static mesh and material still render in-frame.
+TEST_CASE("Skeletal mesh thumbnails are not generated on the main thread", "[thumbnail]") {
+    auto& mgr = ThumbnailManager::Get();
+    CHECK_FALSE(mgr.GeneratesOnMainThread(fs::path("SK_Hero.lskmesh")));
+    CHECK(mgr.GeneratesOnMainThread(fs::path("SM_Rock.lmesh")));
+    CHECK(mgr.GeneratesOnMainThread(fs::path("M_Rock.lmat")));
+    CHECK_FALSE(mgr.GeneratesOnMainThread(fs::path("T_Rock.png")));
 }

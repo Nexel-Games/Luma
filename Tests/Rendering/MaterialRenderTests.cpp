@@ -516,3 +516,89 @@ TEST_CASE("Depth-tested debug lines hide behind geometry, overlay lines do not",
     CHECK(greenish(r.RenderScene(plate)));
     CHECK(r.f.ValidationErrors().empty());
 }
+
+// Exercises the deferred light storage buffer (Project A/Task 5): a Lit render
+// with punctual lights reads lightBuffer.lights[] in deferred_lighting.frag.
+// Before the SSBO path this was lit from the UBO array; the editor scene (which
+// has lights) is the real stress, so this pins the path in CI.
+TEST_CASE("Deferred lighting reads punctual lights from the storage buffer",
+          "[vulkan][render]") {
+    RenderRig r;
+    const MaterialHandle mat = r.renderer->UpdateMaterial(90, r.Build(TintMaterial({0.8f, 0.8f, 0.8f, 1.0f})).gpu,
+                                                          r.Build(TintMaterial({0.8f, 0.8f, 0.8f, 1.0f})).block);
+    r.view.viewMode = ViewMode::Lit;
+    r.view.sky.enabled = false;
+    r.view.lighting.iblIntensity = 0.0f;
+    r.view.lighting.sunShadows = false;
+    r.view.postProcess.autoExposure = false;
+    r.view.postProcess.bloomEnabled = false;
+    // A bright point light in front of the cube.
+    SceneLight light;
+    light.type = 1;  // point
+    light.position = {0.0f, 0.0f, 3.0f};
+    light.direction = {0.0f, 0.0f, -1.0f};
+    light.range = 20.0f;
+    light.color = {1.0f, 1.0f, 1.0f};
+    light.intensity = 40.0f;
+    r.view.lights = &light;
+    r.view.lightCount = 1;
+    const auto lit = r.RenderCentre(mat);
+    CHECK(Brightness(lit) > 30u);            // the point light reaches the surface
+    CHECK(r.f.ValidationErrors().empty());   // SSBO binding 12 is valid, no crash
+}
+
+// Review Focus (Task 6): far more lights than a cluster's cap, all overlapping,
+// must clamp without overflowing the index buffer or tripping validation.
+TEST_CASE("Clustered culling clamps an over-full cluster without corruption",
+          "[vulkan][render]") {
+    RenderRig r;
+    const auto gpu = r.Build(TintMaterial({0.6f, 0.6f, 0.6f, 1.0f}));
+    const MaterialHandle mat = r.renderer->UpdateMaterial(91, gpu.gpu, gpu.block);
+    r.view.viewMode = ViewMode::Lit;
+    r.view.sky.enabled = false;
+    r.view.lighting.iblIntensity = 0.0f;
+    r.view.lighting.sunShadows = false;
+    r.view.postProcess.autoExposure = false;
+    r.view.postProcess.bloomEnabled = false;
+    std::vector<SceneLight> many(600);  // > the 512 Epic per-cluster cap
+    for (auto& l : many) {
+        l.type = 1;
+        l.position = {0.0f, 0.0f, 2.5f};
+        l.direction = {0.0f, 0.0f, -1.0f};
+        l.range = 20.0f;
+        l.color = {1.0f, 1.0f, 1.0f};
+        l.intensity = 1.0f;
+    }
+    r.view.lights = many.data();
+    r.view.lightCount = static_cast<u32>(many.size());
+    const auto lit = r.RenderCentre(mat);
+    CHECK(Brightness(lit) > 30u);
+    CHECK(r.f.ValidationErrors().empty());  // no index-buffer overflow / OOB
+}
+
+// Area shaping (Task 7): a sphere source radius and a tube emitter exercise the
+// representative-point path; they must stay lit and validation-clean.
+TEST_CASE("Area lights (sphere radius, tube) render without errors", "[vulkan][render]") {
+    RenderRig r;
+    const auto gpu = r.Build(TintMaterial({0.7f, 0.7f, 0.7f, 1.0f}));
+    const MaterialHandle mat = r.renderer->UpdateMaterial(92, gpu.gpu, gpu.block);
+    r.view.viewMode = ViewMode::Lit;
+    r.view.sky.enabled = false;
+    r.view.lighting.iblIntensity = 0.0f;
+    r.view.lighting.sunShadows = false;
+    r.view.postProcess.autoExposure = false;
+    r.view.postProcess.bloomEnabled = false;
+    SceneLight sphere;  // point light with a soft source radius
+    sphere.type = 1; sphere.position = {0.0f, 0.0f, 3.0f}; sphere.direction = {0, 0, -1};
+    sphere.range = 20.0f; sphere.color = {1, 1, 1}; sphere.intensity = 40.0f;
+    sphere.sourceRadius = 1.5f;
+    SceneLight tube;    // tube emitter (type 3) with length + radius
+    tube.type = 3; tube.position = {0.0f, 0.0f, 3.0f}; tube.direction = {1, 0, 0};
+    tube.range = 20.0f; tube.color = {1, 1, 1}; tube.intensity = 30.0f;
+    tube.sourceRadius = 0.3f; tube.sourceLength = 4.0f;
+    SceneLight lights[2] = {sphere, tube};
+    r.view.lights = lights; r.view.lightCount = 2;
+    const auto lit = r.RenderCentre(mat);
+    CHECK(Brightness(lit) > 30u);
+    CHECK(r.f.ValidationErrors().empty());
+}

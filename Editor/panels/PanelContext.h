@@ -42,6 +42,18 @@ struct MeshSlotInfo {
     std::string name;             // "Paint", "Element 0"
     std::string defaultMaterial;  // the mesh's own material (virtual path) or ""
 };
+
+// Inspector property-edit activity accumulated over one frame: InspectorRows ORs
+// into it as it draws each property row. EditorScreen resets it before the dock
+// draws and reads it afterwards, turning one finished edit (a scrub, a typed
+// value, a toggle, a colour pick) into a single global undo step.
+struct PropertyEditSignal {
+    bool changed = false;      // a property row's value changed this frame
+    bool dragStarted = false;  // a numeric scrub began
+    bool dragEnded = false;    // a numeric scrub ended
+    bool active = false;       // an edit is still in progress (e.g. colour picker open)
+};
+
 struct PanelContext {
     // Renderer for uploading dynamic textures (e.g. asset thumbnails).
     Renderer* renderer = nullptr;
@@ -68,12 +80,23 @@ struct PanelContext {
 
     // Gizmo (viewport hosts it; selection feeds it).
     GizmoPtr gizmo = nullptr;
+    // Scene-authored UI drawn over the rendered scene but beneath viewport
+    // chrome and gizmos.
+    std::function<void(Slate::Context&, const Slate::Rect&)> drawViewportCanvas;
 
     // EditorScreen hooks (lightweight callbacks so panels don't have to
     // know about the EditorScreen type).
     // Outliner's Place Actors menu: instantiate the EntityTemplates() entry `id`.
     std::function<void(const std::string& templateId)> onCreateEntity;
     std::function<void()> onSaveScene;     // File menu "Save Scene"
+    std::function<void()> onCreateLandscape;
+    bool landscapeMode = false;
+    // Landscape mode viewport input: the pointer ray every frame it is over the
+    // viewport (brush cursor), each frame of a left-drag stroke (`invert` =
+    // Shift held: lower / the tool's opposite, as in Unreal), and the release.
+    std::function<void(const Math::Vec3& origin, const Math::Vec3& direction)> onLandscapeHover;
+    std::function<void(const Math::Vec3& origin, const Math::Vec3& direction, bool invert)> onLandscapeStroke;
+    std::function<void()> onLandscapeStrokeEnd;
 
     // Content Browser right-click menu "GET > Import to Current Folder":
     // opens a native file picker and imports the chosen files into `folder`
@@ -114,6 +137,22 @@ struct PanelContext {
     std::function<void(Entity)> onCreateChild;
     std::function<void(Entity)> onSelectChildren;
     std::function<void(Entity)> onMoveToRoot;
+    // Commit an inline rename through the editor so it becomes one undoable step
+    // (the panel must not write NameComponent directly). No-op for an empty or
+    // unchanged name.
+    std::function<void(Entity, const std::string& newName)> onRenameEntity;
+    // Component add / remove / reset routed through the editor so each is one
+    // undoable step (`variant` < 0 = the component's default add, else a variant
+    // index). The Inspector falls back to a direct edit when a hook is unset.
+    std::function<void(Entity, const std::string& componentId, int variant)> onAddComponent;
+    std::function<void(Entity, const std::string& componentId)> onRemoveComponent;
+    std::function<void(Entity, const std::string& componentId)> onResetComponent;
+    // Drag-and-drop / context parenting. onReparentEntity makes `child` (and the
+    // rest of the current selection) a child of `newParent` (kNullEntity = scene
+    // root), preserving world transforms. onCreateParent groups the selected
+    // actor(s) under a new empty parent.
+    std::function<void(Entity child, Entity newParent)> onReparentEntity;
+    std::function<void(Entity)> onCreateParent;
     std::function<void(Entity)> onHideEntities;
     std::function<void()> onShowAllActors;
     std::function<bool(Entity)> isEntityHidden;
@@ -121,11 +160,26 @@ struct PanelContext {
     std::function<bool(Entity)> entityIsRoot;
     // Actors highlighted together. Null keeps the single `selected` entity.
     std::vector<Entity>* selection = nullptr;
+    // Inspector property-edit activity this frame (host-owned; InspectorRows
+    // accumulates, EditorScreen records the undo step). Null disables tracking.
+    PropertyEditSignal* propertyEdit = nullptr;
     // Viewport camera: back to the default orbit around the origin.
     std::function<void()> onResetCamera;
     // Viewport click-select: a world-space ray through the clicked pixel.
     // EditorScreen selects the nearest actor it hits (or clears selection).
     std::function<void(const Math::Vec3& origin, const Math::Vec3& dir)> onPickRay;
+    // Gizmo transform-drag lifecycle, for one undo step per drag. onTransformBegin
+    // is called when a drag starts (EditorScreen snapshots the selection's
+    // transforms); onTransformEnd(true) on release commits a single undo entry,
+    // onTransformEnd(false) on Escape/abort discards it (the viewport has already
+    // restored the originals).
+    std::function<void()> onTransformBegin;
+    std::function<void(bool committed)> onTransformEnd;
+    // True while a viewport gizmo drag is manipulating the selection. The
+    // Inspector uses this to pause its multi-edit propagation during the drag,
+    // so it does not fight the viewport's group transform (which would make the
+    // moved actors and the Inspector rows flicker).
+    bool gizmoDragging = false;
 
     // ---- Materials ----------------------------------------------------------
     // The editor's material assets (edits are live in every viewport).

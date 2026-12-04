@@ -395,7 +395,8 @@ bool AnimationBlueprintEditor::Compile(Slate::Context& ui) {
                 const AnimationClipSourceData& src, LumaAnimationClipData& out,
                 std::string* error) {
                 return Editor::RetargetClipThroughRigSidecars(
-                    targetPkg, *targetSkel, src.sourceSkeletonPath, src.clip, out, error);
+                    targetPkg, *targetSkel, src.sourceSkeletonPath, src.sourceSkeleton, src.clip, out,
+                    error);
             };
 
         CompiledAnimationGraph compiled;

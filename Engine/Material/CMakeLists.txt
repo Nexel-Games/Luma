@@ -11,6 +11,7 @@ add_library(LumaMaterial ${LUMA_LIBRARY_TYPE}
     src/MaterialInstanceSerializer.cpp
     src/MaterialLibrary.cpp
     src/MaterialFromTextures.cpp
+    src/LandscapeMaterial.cpp
     src/GraphAssets.cpp
     src/MaterialMigrationV4.cpp)
 

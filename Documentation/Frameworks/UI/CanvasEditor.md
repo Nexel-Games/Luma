@@ -28,6 +28,12 @@ scene. The renderer composites the camera snapshot beneath the UI and omits edit
 gizmos, and the grid from the image. Canvas Only hides and releases the camera snapshot.
 Interactive Preview tests button hover, press, and activation without mutating the asset.
 
+Set a scene Canvas actor's Render Mode to World Space to display that asset in the main level
+viewport. The actor transform places and rotates the canvas plane, and Pixels Per Unit converts
+the asset's reference-resolution pixels to world units. The viewport projection preserves canvas
+textures, text, element rotation, and batching, clips the result to the scene view, draws it below
+viewport chrome and gizmos, and reloads the asset after it is saved.
+
 Use the Anchors preset grid to choose a point or stretch mode and set a pivot while preserving the
 element's current bounds. Advanced reveals numeric controls. Color swatches open the Slate picker
 for text, tint, progress track, canvas fill, and the editor-only preview background.

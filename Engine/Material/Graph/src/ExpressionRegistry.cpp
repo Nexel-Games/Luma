@@ -17,6 +17,7 @@ ExpressionRegistry::ExpressionRegistry() {
     RegisterFunctions(*this);
     RegisterPostProcess(*this);
     RegisterOutput(*this);
+    RegisterLandscape(*this);
     std::sort(m_descs.begin(), m_descs.end(), [](const ExpressionDesc& a, const ExpressionDesc& b) {
         return a.category != b.category ? a.category < b.category : a.displayName < b.displayName;
     });

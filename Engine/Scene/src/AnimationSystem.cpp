@@ -227,4 +227,93 @@ bool BuildSkeletalSkinMatrices(const LumaSkeletonData& skeleton, const LumaSkinB
     return true;
 }
 
+namespace {
+const LumaAnimationTrack* TrackFor(const LumaAnimationClipData& clip, int joint) {
+    for (const LumaAnimationTrack& t : clip.tracks)
+        if (static_cast<int>(t.jointIndex) == joint) return &t;
+    return nullptr;
+}
+}  // namespace
+
+Math::Vec3 SampleRootMotionDelta(const LumaSkeletonData& skeleton,
+                                 const LumaAnimationClipData& animation, int rootJoint,
+                                 f64 fromTime, f64 toTime, bool looping) {
+    if (rootJoint < 0 || rootJoint >= static_cast<int>(skeleton.joints.size())) return {};
+    const LumaAnimationTrack* track = TrackFor(animation, rootJoint);
+    if (track == nullptr || track->translations.empty()) return {};
+    const Math::Mat4& bind = skeleton.joints[static_cast<usize>(rootJoint)].localBindTransform;
+    const Math::Vec3 bindT{bind.m[12], bind.m[13], bind.m[14]};
+    auto at = [&](f64 t) { return Sample(track->translations, t, bindT); };
+    const f64 duration = animation.durationSeconds;
+    Math::Vec3 delta;
+    if (looping && duration > 0.0 && toTime < fromTime) {
+        // Wrapped past the loop point: travel to the end, then from the start.
+        delta = (at(duration) - at(fromTime)) + (at(toTime) - at(0.0));
+    } else {
+        delta = at(toTime) - at(fromTime);
+    }
+    delta.y = 0.0f;  // horizontal travel only; vertical stays in the pose
+    return delta;
+}
+
+namespace {
+// Model-space position of `joint` composed up its parent chain from `locals`.
+Math::Vec3 ModelPosition(const LumaSkeletonData& skeleton, std::span<const Math::Mat4> locals,
+                         int joint) {
+    std::vector<int> chain;  // joint, parent, ... , root
+    for (int j = joint; j >= 0 && j < static_cast<int>(locals.size());
+         j = skeleton.joints[static_cast<usize>(j)].parentIndex) {
+        chain.push_back(j);
+    }
+    Math::Mat4 model = Math::Mat4::Identity();
+    for (auto it = chain.rbegin(); it != chain.rend(); ++it) model = model * locals[static_cast<usize>(*it)];
+    return {model.m[12], model.m[13], model.m[14]};
+}
+}  // namespace
+
+Math::Vec3 SampleRootMotionModelDelta(const LumaSkeletonData& skeleton,
+                                      const LumaAnimationClipData& animation, int motionJoint,
+                                      f64 fromTime, f64 toTime, bool looping) {
+    if (motionJoint < 0 || motionJoint >= static_cast<int>(skeleton.joints.size())) return {};
+    auto modelAt = [&](f64 t) -> Math::Vec3 {
+        std::vector<Math::Mat4> pose;
+        if (!EvaluateSkeletalLocalPose(skeleton, &animation, t, false, pose, nullptr)) return {};
+        return ModelPosition(skeleton, pose, motionJoint);
+    };
+    const f64 duration = animation.durationSeconds;
+    Math::Vec3 delta;
+    if (looping && duration > 0.0 && toTime < fromTime) {
+        // Wrapped past the loop point: travel to the end, then from the start.
+        delta = (modelAt(duration) - modelAt(fromTime)) + (modelAt(toTime) - modelAt(0.0));
+    } else {
+        delta = modelAt(toTime) - modelAt(fromTime);
+    }
+    delta.y = 0.0f;  // horizontal travel only
+    return delta;
+}
+
+void PinRootMotionInPlace(const LumaSkeletonData& skeleton, std::span<Math::Mat4> localTransforms,
+                          int motionJoint) {
+    if (motionJoint < 0 || motionJoint >= static_cast<int>(localTransforms.size()) ||
+        motionJoint >= static_cast<int>(skeleton.joints.size())) {
+        return;
+    }
+    // Bind local transforms of the ancestor chain (for the rest position).
+    std::vector<Math::Mat4> bindLocals(skeleton.joints.size());
+    for (usize i = 0; i < skeleton.joints.size(); ++i) bindLocals[i] = skeleton.joints[i].localBindTransform;
+
+    const Math::Vec3 current = ModelPosition(skeleton, localTransforms, motionJoint);
+    const Math::Vec3 rest = ModelPosition(skeleton, bindLocals, motionJoint);
+
+    // Counter the horizontal drift at the chain's root: shifting the root's
+    // model-space translation moves the whole skeleton with it.
+    int root = motionJoint;
+    while (skeleton.joints[static_cast<usize>(root)].parentIndex >= 0)
+        root = skeleton.joints[static_cast<usize>(root)].parentIndex;
+    Math::Mat4& rootPose = localTransforms[static_cast<usize>(root)];
+    rootPose.m[12] -= current.x - rest.x;  // x drift
+    rootPose.m[14] -= current.z - rest.z;  // z drift
+    // Vertical position, rotation and every other bone are kept.
+}
+
 }  // namespace Luma

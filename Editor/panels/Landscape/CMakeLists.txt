@@ -1,0 +1,5 @@
+add_library(LumaPanelLandscape ${LUMA_LIBRARY_TYPE} src/Landscape.cpp)
+add_library(Luma::PanelLandscape ALIAS LumaPanelLandscape)
+target_include_directories(LumaPanelLandscape PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/..)
+target_link_libraries(LumaPanelLandscape PUBLIC Luma::Core Luma::Scene Luma::Slate Luma::EditorFramework Luma::Material)
+set_target_properties(LumaPanelLandscape PROPERTIES FOLDER "Editor/Panels")

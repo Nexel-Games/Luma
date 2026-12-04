@@ -29,6 +29,29 @@ void BoneMappingConfig::InitializeTemplate(RigTemplateType type)
         m_slots.push_back(SemanticSlot{key, display, cat, req, parent, skeleton::kInvalidBoneId});
     };
 
+    // The five fingers of one hand: three segments each (proximal, middle,
+    // distal), parented down the chain, the proximal segment parented to the
+    // hand. All optional: characters without finger bones stay valid, and when
+    // both the clip's and the character's hands have them, fingers retarget
+    // like any other bone. `side` is "left"/"right", `cat` the display group.
+    auto addFingers = [&](const std::string& side, const char* cat) {
+        const std::string hand = side + "_hand";
+        struct Digit { const char* key; const char* display; };
+        const Digit digits[] = {{"thumb", "Thumb"}, {"index", "Index"}, {"middle", "Middle"},
+                                {"ring", "Ring"}, {"pinky", "Pinky"}};
+        for (const Digit& d : digits)
+        {
+            std::string prev = hand;
+            for (int seg = 1; seg <= 3; ++seg)
+            {
+                const std::string key = side + "_" + d.key + "_" + std::to_string(seg);
+                const std::string display = std::string(d.display) + " " + std::to_string(seg);
+                m_slots.push_back(SemanticSlot{key, display, cat, false, prev, skeleton::kInvalidBoneId});
+                prev = key;
+            }
+        }
+    };
+
     switch (type)
     {
     case RigTemplateType::Humanoid:
@@ -40,18 +63,28 @@ void BoneMappingConfig::InitializeTemplate(RigTemplateType type)
         add("head",            "Head",              "Head",      true,  "neck");
         add("left_clavicle",   "Left Clavicle",     "Left Arm",  false, "chest");
         add("left_upper_arm",  "Left Upper Arm",    "Left Arm",  true,  "left_clavicle");
+        add("left_upper_arm_twist", "Left Upper Arm Twist", "Left Arm", false, "left_upper_arm");
         add("left_lower_arm",  "Left Lower Arm",    "Left Arm",  true,  "left_upper_arm");
+        add("left_lower_arm_twist", "Left Forearm Twist", "Left Arm", false, "left_lower_arm");
         add("left_hand",       "Left Hand",         "Left Arm",  true,  "left_lower_arm");
         add("right_clavicle",  "Right Clavicle",    "Right Arm", false, "chest");
         add("right_upper_arm", "Right Upper Arm",   "Right Arm", true,  "right_clavicle");
+        add("right_upper_arm_twist", "Right Upper Arm Twist", "Right Arm", false, "right_upper_arm");
         add("right_lower_arm", "Right Lower Arm",   "Right Arm", true,  "right_upper_arm");
+        add("right_lower_arm_twist", "Right Forearm Twist", "Right Arm", false, "right_lower_arm");
         add("right_hand",      "Right Hand",        "Right Arm", true,  "right_lower_arm");
+        addFingers("left",  "Left Hand");
+        addFingers("right", "Right Hand");
         add("left_upper_leg",  "Left Upper Leg",    "Left Leg",  true,  "pelvis");
+        add("left_upper_leg_twist", "Left Thigh Twist", "Left Leg", false, "left_upper_leg");
         add("left_lower_leg",  "Left Lower Leg",    "Left Leg",  true,  "left_upper_leg");
+        add("left_lower_leg_twist", "Left Calf Twist", "Left Leg", false, "left_lower_leg");
         add("left_foot",       "Left Foot",         "Left Leg",  true,  "left_lower_leg");
         add("left_toe",        "Left Toe",          "Left Leg",  false, "left_foot");
         add("right_upper_leg", "Right Upper Leg",   "Right Leg", true,  "pelvis");
+        add("right_upper_leg_twist", "Right Thigh Twist", "Right Leg", false, "right_upper_leg");
         add("right_lower_leg", "Right Lower Leg",   "Right Leg", true,  "right_upper_leg");
+        add("right_lower_leg_twist", "Right Calf Twist", "Right Leg", false, "right_lower_leg");
         add("right_foot",      "Right Foot",        "Right Leg", true,  "right_lower_leg");
         add("right_toe",       "Right Toe",         "Right Leg", false, "right_foot");
         break;

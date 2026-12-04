@@ -6,6 +6,9 @@
 #include <filesystem>
 #include <fstream>
 #include <chrono>
+#include <cstdio>
+#include <functional>
+#include <string>
 
 #if defined(_MSC_VER)
 #pragma warning(push)
@@ -245,8 +248,14 @@ bool ThumbnailManager::GeneratesOnMainThread(const std::filesystem::path& native
     if (desc->thumbnail) return true;
     AssetType type = desc->builtin;
     if (desc->thumbnailSource != AssetType::Unknown) type = desc->thumbnailSource;
+    // Types the Content Browser renders live, in-frame, on the renderer thread
+    // (budgeted). Skeletal meshes are deliberately excluded: a skeletal GPU
+    // capture is heavy, so the browser loads a cached preview on a worker when
+    // one exists and otherwise shows the type icon — it never blocks a frame
+    // or drives the renderer off-thread. (Static Mesh / Material still render
+    // live; see RenderViaCallback's render-thread guard.)
     return type == AssetType::Material || type == AssetType::MaterialInstance ||
-           type == AssetType::Mesh || type == AssetType::SkeletalMesh || type == AssetType::Skeleton;
+           type == AssetType::Mesh || type == AssetType::Skeleton;
 }
 
 const AssetMetadata* ThumbnailManager::ResolveMetadata(const AssetId& id) const {
@@ -411,12 +420,28 @@ std::optional<ThumbnailData> ThumbnailManager::LoadThumbnail(const std::filesyst
 
 void ThumbnailManager::SetRenderCallback(ThumbnailRenderCallback callback) {
     m_renderCallback = std::move(callback);
+    // Remember which thread owns the GPU preview renderer. The editor installs
+    // the callback from the renderer/main thread; RenderViaCallback below will
+    // only run the GPU capture on this same thread. A cleared callback resets
+    // ownership so a stale id can never authorize an off-thread render.
+    m_renderThreadId = m_renderCallback ? std::this_thread::get_id() : std::thread::id{};
 }
 
 bool ThumbnailManager::RenderViaCallback(AssetType type, const std::filesystem::path& nativePath,
                                          const std::filesystem::path& outputPath, u32 width,
                                          u32 height) {
     if (!m_renderCallback) return false;
+    // GPU preview capture (material/mesh/skeletal/skeleton) must run on the
+    // thread that owns the renderer. If a background worker reaches here —
+    // e.g. while loading a thumbnail for a type that is not generated in-frame
+    // — refuse rather than touch Vulkan resources off-thread. The worker then
+    // falls back to the asset's type icon and retries later.
+    if (std::this_thread::get_id() != m_renderThreadId) {
+        LUMA_LOG_WARN("ThumbnailManager",
+                      "RenderViaCallback skipped for '{}': called off the render thread",
+                      nativePath.filename().string());
+        return false;
+    }
     ThumbnailData data;
     data.width = width;
     data.height = height;
@@ -497,6 +522,17 @@ void ThumbnailManager::ClearCache() {
 
 std::filesystem::path ThumbnailManager::GetCacheDirectory() const {
     return m_cacheDirectory;
+}
+
+std::filesystem::path ThumbnailManager::SceneThumbnailSource(
+    const std::filesystem::path& sceneNativePath) {
+    std::error_code ec;
+    std::filesystem::path abs = std::filesystem::absolute(sceneNativePath, ec);
+    const std::string key = abs.lexically_normal().generic_string();
+    char hex[17];
+    std::snprintf(hex, sizeof(hex), "%016llx",
+                  static_cast<unsigned long long>(std::hash<std::string>{}(key)));
+    return Get().GetCacheDirectory() / ("scenepreview_" + std::string(hex) + ".png");
 }
 
 std::filesystem::path ThumbnailManager::ThumbnailPathFor(

@@ -3,6 +3,7 @@
 # instances and calls panel->Draw(ui, rect, ctx) from each DockSpace drawer.
 
 add_subdirectory(WorldOutliner)
+add_subdirectory(Landscape)
 add_subdirectory(Viewport)
 add_subdirectory(Preferences)
 add_subdirectory(Inspector)

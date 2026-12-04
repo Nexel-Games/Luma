@@ -35,6 +35,26 @@ TEST_CASE("Composited surface preserves clip, index and texture mapping", "[slat
     CHECK(data.vertices[4].y == 20);
 }
 
+TEST_CASE("Transformed surface projects vertices and uses viewport clip", "[slate][draw]") {
+    DrawList source;
+    source.Begin(100, 100);
+    source.AddImage(7, {10, 20, 30, 40}, {0, 0, 1, 1}, Color::RGB(255, 255, 255));
+    DrawList frame;
+    frame.Begin(400, 300);
+    frame.AppendSurfaceTransformed(source.Build(),
+        [](Vec2 point) { return Vec2{100.0f + point.x * 2.0f, 80.0f - point.y}; },
+        {50, 25, 200, 150});
+    const auto& data = frame.Build();
+    REQUIRE(data.commandCount == 1);
+    CHECK(data.commands[0].texture == 7);
+    CHECK(data.commands[0].clipX == 50);
+    CHECK(data.commands[0].clipY == 25);
+    CHECK(data.commands[0].clipW == 200);
+    CHECK(data.commands[0].clipH == 150);
+    CHECK(data.vertices[0].x == 120);
+    CHECK(data.vertices[0].y == 60);
+}
+
 TEST_CASE("DrawList emits a rect-filled with a single command",
           "[slate][draw]") {
     DrawList dl;

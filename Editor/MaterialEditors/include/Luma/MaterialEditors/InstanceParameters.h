@@ -54,6 +54,10 @@ public:
     // then name.
     std::vector<ParameterGroup> Groups() const;
 
+    // Number of editable parameters (cached). Cheap: lets callers size/skip the
+    // section without building the full Groups() list every frame.
+    usize ParameterCount() const { return Parameters().size(); }
+
     // On: copies the inherited value; off: removes the override.
     void SetOverride(std::string_view name, bool overridden);
     void SetValue(const Material::ParameterOverride& value);  // also overrides

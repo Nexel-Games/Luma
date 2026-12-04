@@ -9,7 +9,7 @@ target_include_directories(LumaRHI PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(LumaRHI PUBLIC Luma::Core Luma::Math)
 
 # Add source files for RHI implementation utilities
-target_sources(LumaRHI PRIVATE 
+target_sources(LumaRHI PRIVATE
     src/RHI.cpp
     src/DebugDraw.cpp
 )

@@ -32,6 +32,7 @@ inline std::vector<Rig::BoneMappingSlot> LoadRigSlots(const std::filesystem::pat
 inline bool RetargetClipThroughRigSidecars(const std::filesystem::path& targetSkeletonPackage,
                                            const LumaSkeletonData& targetSkeleton,
                                            const std::filesystem::path& sourceSkeletonPackage,
+                                           const LumaSkeletonData& sourceSkeleton,
                                            const LumaAnimationClipData& clip,
                                            LumaAnimationClipData& out, std::string* error) {
     const std::vector<Rig::BoneMappingSlot> targetSlots = LoadRigSlots(targetSkeletonPackage);
@@ -41,7 +42,8 @@ inline bool RetargetClipThroughRigSidecars(const std::filesystem::path& targetSk
             *error = "Rig retargeting needs a Luma rig on both the clip's skeleton and the character.";
         return false;
     }
-    return Rig::RetargetClipThroughRig(targetSkeleton, sourceSlots, targetSlots, clip, out, error);
+    return Rig::RetargetClipThroughRig(sourceSkeleton, targetSkeleton, sourceSlots, targetSlots, clip,
+                                       out, error);
 }
 
 }  // namespace Luma::Editor

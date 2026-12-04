@@ -114,6 +114,19 @@ struct SceneLight {
     // zero at `range` (2 = physical inverse-square, Unreal-style).
     f32 falloffExponent = 2.0f;
 
+    // --- Area shape (LTC). type: 0 dir, 1 point, 2 spot, 3 tube, 4 rect.
+    //     All-zero size => behaves as a punctual light. ---
+    f32 sourceRadius = 0.0f;   // point/spot sphere radius; tube radius
+    f32 sourceLength = 0.0f;   // tube/rect emitter length (world units)
+    f32 rectWidth = 1.0f;      // rect area light width
+    f32 rectHeight = 1.0f;     // rect area light height
+
+    // Tube emitter length axis (entity local X); the tube is a line along this,
+    // independent of `direction` (its focus/aim). Only used for tube lights.
+    Math::Vec3 tubeAxis{1.0f, 0.0f, 0.0f};
+    // One-sided: emit only into the hemisphere facing `direction` (point/tube).
+    bool oneSided = false;
+
     // --- Sun disk (directional only; drives the sky sun disk) ---
     f32 sunDiskSizeDeg = 1.5f;
     f32 sunDiskIntensity = 1.0f;
@@ -249,6 +262,25 @@ struct PostProcessParams {
     f32 autoExposureSpeed = 3.0f;          // adaptation rate (EV-space, per s)
     f32 autoExposureMinLuminance = 0.03f;  // clamp on the adapted-to average
     f32 autoExposureMaxLuminance = 16.0f;  //   scene luminance (UE Min/Max Brightness)
+
+    // SSAO (screen-space ambient occlusion). Modulates the ambient/IBL term in
+    // the lighting pass; disabled = no change to lighting.
+    bool ssaoEnabled = false;
+    f32 ssaoRadius = 0.5f;       // world-space sample radius
+    f32 ssaoIntensity = 1.0f;   // occlusion strength
+    f32 ssaoPower = 2.0f;       // falloff exponent
+    f32 ssaoBias = 0.025f;      // self-occlusion guard
+    i32 ssaoSamples = 16;       // hemisphere samples
+
+    // Color grading (applied to the exposed linear scene before tone mapping).
+    // Neutral values are a no-op; gradingEnabled=false bypasses entirely.
+    bool gradingEnabled = false;
+    f32 gradingSaturation = 1.0f;
+    f32 gradingContrast = 1.0f;
+    f32 gradingGamma = 1.0f;            // 1.0 = neutral
+    Math::Vec3 gradingTint{1.0f, 1.0f, 1.0f};
+    f32 gradingTemperature = 0.0f;      // -1..1 (cool..warm)
+    f32 gradingTintStrength = 0.0f;     // 0..1
 };
 
 // Editor viewport visualization (Unreal "View Mode"). Lit is the final

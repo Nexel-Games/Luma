@@ -79,6 +79,48 @@ const TypeInfo<MeshRendererComponent>& GetTypeInfo<MeshRendererComponent>() {
 }
 
 template <>
+const TypeInfo<LandscapeAssetBlendComponent>& GetTypeInfo<LandscapeAssetBlendComponent>() {
+    static const TypeInfo<LandscapeAssetBlendComponent> info = [] {
+        TypeBuilder<LandscapeAssetBlendComponent> b("LandscapeAssetBlend");
+        b.Property("distance", &LandscapeAssetBlendComponent::distance)
+            .Category("Blend").DisplayName("Blend Distance")
+            .Tooltip("Vertical gap (metres) over which the blend fades out above the terrain.");
+        b.Property("strength", &LandscapeAssetBlendComponent::strength)
+            .Category("Blend").DisplayName("Blend Strength");
+        b.Property("falloff", &LandscapeAssetBlendComponent::falloff)
+            .Category("Blend").DisplayName("Blend Falloff");
+        b.Property("baseColor", &LandscapeAssetBlendComponent::baseColor)
+            .Category("Channels").DisplayName("Blend Base Color");
+        b.Property("roughness", &LandscapeAssetBlendComponent::roughness)
+            .Category("Channels").DisplayName("Blend Roughness");
+        b.Property("terrainColor", &LandscapeAssetBlendComponent::terrainColor)
+            .Category("Blend").DisplayName("Terrain Color").Color();
+        return b.Build();
+    }();
+    return info;
+}
+
+template <>
+const TypeInfo<LandscapeComponent>& GetTypeInfo<LandscapeComponent>() {
+    static const TypeInfo<LandscapeComponent> info = [] {
+        TypeBuilder<LandscapeComponent> b("Landscape");
+        b.Property("sectionSize", &LandscapeComponent::sectionSize).Category("Landscape").DisplayName("Section Size").Range(7, 255);
+        b.Property("componentsX", &LandscapeComponent::componentsX).Category("Landscape").DisplayName("Components X").Range(1, 64);
+        b.Property("componentsY", &LandscapeComponent::componentsY).Category("Landscape").DisplayName("Components Y").Range(1, 64);
+        b.Property("quadSize", &LandscapeComponent::quadSize).Category("Landscape").DisplayName("Quad Size").Range(0.05, 64.0);
+        b.Property("heightScale", &LandscapeComponent::heightScale).Category("Landscape").DisplayName("Height Scale").Range(1.0, 8192.0);
+        b.Property("gridSize", &LandscapeComponent::gridSize).Category("World Partition").DisplayName("Grid Size").Range(1, 64);
+        b.Property("regionSize", &LandscapeComponent::regionSize).Category("World Partition").DisplayName("Region Size").Range(1, 256);
+        b.Property("streamingDistance", &LandscapeComponent::streamingDistance).Category("World Partition").DisplayName("Streaming Distance").Range(16.0, 100000.0);
+        b.Property("material", &LandscapeComponent::material).Category("Landscape").DisplayName("Landscape Material");
+        b.Property("heightData", &LandscapeComponent::heightData).Category("Height Data");
+        b.Property("layers", &LandscapeComponent::layers).Category("Paint Layers");
+        return b.Build();
+    }();
+    return info;
+}
+
+template <>
 const TypeInfo<AnimationPlayerComponent>& GetTypeInfo<AnimationPlayerComponent>() {
     static const TypeInfo<AnimationPlayerComponent> info = [] {
         TypeBuilder<AnimationPlayerComponent> b("AnimationPlayer");
@@ -91,6 +133,13 @@ const TypeInfo<AnimationPlayerComponent>& GetTypeInfo<AnimationPlayerComponent>(
         b.Property("timeSeconds", &AnimationPlayerComponent::timeSeconds)
             .Category("Playback")
             .DisplayName("Time (seconds)");
+        b.Property("rootMotion", &AnimationPlayerComponent::rootMotion)
+            .Category("Root Motion")
+            .DisplayName("Root Motion")
+            .Enum({"None", "In Place", "Drive Actor"})
+            .Tooltip("How the clip's hips locomotion is handled. None plays it as "
+                     "authored (a walk clip slides forward in place). In Place strips the "
+                     "travel so it animates on the spot. Drive Actor moves the character by it.");
         return b.Build();
     }();
     return info;
@@ -306,7 +355,7 @@ const TypeInfo<LightComponent>& GetTypeInfo<LightComponent>() {
         TypeBuilder<LightComponent> b("Light");
         b.Property("type", &LightComponent::type)
             .Category("Light")
-            .Enum({"Directional", "Point", "Spot", "Tube"});
+            .Enum({"Directional", "Point", "Spot", "Tube", "Rect"});
         b.Property("color", &LightComponent::color).Category("Light").Color();
         b.Property("intensity", &LightComponent::intensity)
             .Category("Light")
@@ -334,6 +383,17 @@ const TypeInfo<LightComponent>& GetTypeInfo<LightComponent>() {
         b.Property("length", &LightComponent::length)
             .Category("Attenuation")
             .Range(0.1, 20.0);
+        // Area / Shape (LTC area lights)
+        b.Property("sourceRadius", &LightComponent::sourceRadius)
+            .Category("Area / Shape")
+            .Range(0.0, 10.0);
+        b.Property("rectWidth", &LightComponent::rectWidth)
+            .Category("Area / Shape")
+            .Range(0.0, 50.0);
+        b.Property("rectHeight", &LightComponent::rectHeight)
+            .Category("Area / Shape")
+            .Range(0.0, 50.0);
+        b.Property("oneSided", &LightComponent::oneSided).Category("Area / Shape");
         // Shadows
         b.Property("castShadows", &LightComponent::castShadows).Category("Shadows");
         b.Property("shadowMapSize", &LightComponent::shadowMapSize)

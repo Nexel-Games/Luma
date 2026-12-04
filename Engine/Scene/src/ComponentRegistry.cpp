@@ -242,6 +242,19 @@ RegistrationSet RegisterBuiltinComponents(ComponentRegistry& registry) {
     };
     set.Add(registry.Register<MeshRendererComponent>(std::move(mesh)));
 
+    ComponentDesc assetBlend = EngineComponent(
+        "LandscapeAssetBlend", "Landscape Asset Blend", "Rendering", "ActorPlane",
+        "Blends this mesh into the landscape where it meets the ground (add to a mesh on terrain).");
+    set.Add(registry.Register<LandscapeAssetBlendComponent>(std::move(assetBlend)));
+
+    ComponentDesc landscape = EngineComponent(
+        "Landscape", "Landscape", "Rendering", "ActorPlane",
+        "Editable height-field terrain with sculpting and material layers.");
+    landscape.outlinerPriority = 35;
+    landscape.outlinerIcon = [](const Scene&, Entity) { return "ActorPlane"; };
+    landscape.onePerScene = true;
+    set.Add(registry.Register<LandscapeComponent>(std::move(landscape)));
+
     ComponentDesc animation;
     animation.id = "AnimationPlayer";
     animation.displayName = "Animation Player";

@@ -10,6 +10,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -212,6 +213,16 @@ public:
     std::filesystem::path GetCacheDirectory() const;
 
     /**
+     * Deterministic path (under the cache directory) where the editor stores a
+     * captured viewport preview for a scene (.lscene) file. The scene asset
+     * type's thumbnail provider reads this; the editor writes it on save. Keyed
+     * by a hash of the scene's absolute path, so both sides agree without extra
+     * state.
+     */
+    static std::filesystem::path SceneThumbnailSource(
+        const std::filesystem::path& sceneNativePath);
+
+    /**
      * Set the project root. When set, the manager routes its persistent
      * thumbnail cache to
      *   <project>/Intermediate/Thumbnails
@@ -329,6 +340,10 @@ private:
 
     // Checkerboard texture for transparent thumbnails
     ThumbnailRenderCallback m_renderCallback;
+    // Thread that installed the GPU render callback (the renderer/main thread).
+    // RenderViaCallback refuses to run on any other thread so a background
+    // worker can never drive the GPU preview renderer off-thread.
+    std::thread::id m_renderThreadId;
     std::vector<u8> m_checkerboardTexture;
     u32 m_checkerboardSize = 32;
 };

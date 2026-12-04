@@ -62,12 +62,77 @@ struct MeshRendererComponent {
     bool UsesMeshAsset() const { return !mesh.empty(); }
 };
 
+// Landscape asset blending (opt-in): add this to a mesh so that where it meets
+// the ground, its surface inherits the landscape's and it looks embedded rather
+// than placed on top. The editor compiles a blended variant of the mesh's
+// material; the contact mask uses world height from the landscape surface cache.
+// A game without terrain simply never adds this component.
+struct LandscapeAssetBlendComponent {
+    f32 distance = 0.75f;      // metres of vertical gap the blend fades over
+    f32 strength = 0.76f;      // maximum blend toward the landscape (0..1)
+    f32 falloff = 2.0f;        // higher hugs the ground more tightly
+    bool baseColor = true;     // blend channels
+    bool roughness = true;
+    // Fallback surface the base blends toward where the terrain texture is not
+    // available (off the landscape footprint).
+    Math::Vec3 terrainColor{0.45f, 0.38f, 0.30f};
+};
+
+// Editable height-field terrain. Heights are stored in row-major vertex order;
+// the editor rebuilds the render mesh after a sculpt stroke. Keeping the source
+// samples in the scene makes landscapes portable and deterministically editable.
+// A paint/target layer of the landscape (Unreal: Landscape Layer Info). The
+// names follow the landscape material's layers (Grass, Rock, Snow, ...).
+struct LandscapeLayer {
+    std::string name = "Base";
+    std::string material;  // optional layer material / layer info asset (virtual path)
+    bool visible = true;
+};
+
+// A landscape (Unreal's ALandscape + its streaming proxies), modelled on the
+// Unreal component/section layout: `componentsX * componentsY` components of
+// `sectionSize x sectionSize` quads, one shared heightmap of
+// (componentsX * sectionSize + 1) x (componentsY * sectionSize + 1) u16 samples.
+// Components are grouped into World Partition streaming proxies of
+// `gridSize x gridSize` components; proxies further than streamingDistance
+// from the viewer are not resident. Heights live in the level (encoded text),
+// as Unreal keeps landscape data in the level's packages.
+struct LandscapeComponent {
+    u32 sectionSize = 63;            // quads per component side (7, 15, 31, 63, 127, 255)
+    u32 componentsX = 8;             // components along X
+    u32 componentsY = 8;             // components along Z
+    f32 quadSize = 1.0f;             // metres per quad (Unreal Scale X/Y = 100)
+    f32 heightScale = 256.0f;        // metres for the full positive height range (Scale Z = 100)
+    u32 gridSize = 2;                // World Partition Grid Size: components per proxy side
+    u32 regionSize = 16;             // World Partition Region Size (components)
+    f32 streamingDistance = 1024.0f; // proxies beyond this (metres) unload
+    std::string material;            // landscape material (virtual path, "" = default)
+    std::string heightData;          // TerrainIO::EncodeHeights of the u16 heightmap
+    std::vector<LandscapeLayer> layers;  // hand-painted weight layers (none until added)
+    u64 revision = 1;                // transient mesh invalidation counter
+
+    u32 VertsX() const { return componentsX * sectionSize + 1; }
+    u32 VertsY() const { return componentsY * sectionSize + 1; }
+    f32 ExtentX() const { return static_cast<f32>(componentsX * sectionSize) * quadSize; }
+    f32 ExtentY() const { return static_cast<f32>(componentsY * sectionSize) * quadSize; }
+};
+
+// How a clip's root (hips) locomotion is handled:
+//   None     - play as authored; a "with motion" clip slides the character
+//              forward in place (the old behaviour).
+//   InPlace  - strip the hips' horizontal travel so the clip animates on the
+//              spot (for clips driven by a controller or motion matching).
+//   Drive    - strip it from the pose and move the actor by it, so the
+//              animation itself walks the character (root motion).
+enum class RootMotionMode : u8 { None, InPlace, Drive };
+
 struct AnimationPlayerComponent {
     std::string clip;
     bool playing = false;
     bool looping = true;
     f32 speed = 1.0f;
     f64 timeSeconds = 0.0;
+    RootMotionMode rootMotion = RootMotionMode::None;
 };
 
 // Assigns a compiled Animation Blueprint asset to a skeletal mesh actor.  The
@@ -245,7 +310,7 @@ struct CameraComponent {
 // scene's sun: the scene builder uses its direction/color/intensity + disk
 // settings to drive the sky atmosphere, the sun disk, and the directional
 // light in every renderer (forward + deferred).
-enum class LightType { Directional, Point, Spot, Tube };
+enum class LightType { Directional, Point, Spot, Tube, Rect };
 
 struct LightComponent {
     LightType type = LightType::Directional;
@@ -262,7 +327,18 @@ struct LightComponent {
     // --- Attenuation (point/spot/tube; physical inverse-square falloff) ---
     f32 attenuationRadius = 14.0f;  // radius where the light reaches zero
     f32 attenuationPower = 2.0f;    // falloff exponent (2 = inverse square)
-    f32 length = 2.0f;              // tube: emitter length (world units)
+    f32 length = 2.52f;             // tube/rect: emitter length (world units)
+
+    // --- Area shape (LTC). Small defaults so a tube/area light reads correctly;
+    //     set sourceRadius to 0 for a hard point light. ---
+    f32 sourceRadius = 0.1f;        // point/spot: sphere radius; tube: tube radius
+    f32 rectWidth = 1.0f;           // rect area light: width (world units)
+    f32 rectHeight = 1.0f;          // rect area light: height (world units)
+
+    // One-sided emission: point/tube lights emit only into the hemisphere the
+    // entity faces (local +Z, the Inspector Direction), instead of all around.
+    // Lets a tube/point light focus its light in a direction (ceiling fixture).
+    bool oneSided = false;
 
     // --- Shadows ---
     bool castShadows = true;
@@ -386,7 +462,7 @@ struct PostProcessComponent {
     bool colorGradingEnabled = false;
     f32 colorGradingSaturation = 1.0f;
     f32 colorGradingContrast = 1.0f;
-    f32 colorGradingGamma = 2.2f;
+    f32 colorGradingGamma = 1.0f;  // 1.0 = neutral (enabling grading is a no-op until adjusted)
     Math::Vec3 colorGradingTint{1.0f, 1.0f, 1.0f};  // color multiply
     f32 colorGradingTemperature = 0.0f;   // -1..1 (blue..yellow shift)
     f32 colorGradingTintStrength = 0.0f;  // 0..1 strength of the tint

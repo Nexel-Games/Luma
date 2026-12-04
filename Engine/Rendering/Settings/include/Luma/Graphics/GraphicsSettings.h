@@ -59,7 +59,7 @@ f32 EffectiveFrameRateLimit(const DisplaySettings& display, bool windowFocused);
 // --- Rendering quality -----------------------------------------------------------
 
 enum class QualityTier : u8 { Low, Medium, High, Epic, Custom };
-enum class AntiAliasing : u8 { None, FXAA };
+enum class AntiAliasing : u8 { None, FXAA, TAA };
 
 struct RenderingSettings {
     QualityTier tier = QualityTier::High;
@@ -82,6 +82,13 @@ struct RenderingSettings {
     // Texture filtering (applied when the renderer starts: restart required).
     u32 maxAnisotropy = 16;      // 1, 2, 4, 8, 16
     f32 textureMipBias = 0.0f;   // [-2, 4]; positive = blurrier, cheaper
+    // Clustered lighting (froxel grid + LTC area lights). Defaults = High tier.
+    u32 clusterX = 16;             // froxel grid width  [1, 64]
+    u32 clusterY = 9;              // froxel grid height [1, 64]
+    u32 clusterZ = 24;             // froxel depth slices [1, 64]
+    u32 maxLights = 4096;          // global dynamic light cap [1, 65536]
+    u32 maxLightsPerCluster = 256; // [1, 1024]
+    bool ltcAreaLights = true;     // LTC area shading (off => representative-point)
 
     bool operator==(const RenderingSettings&) const = default;
 };

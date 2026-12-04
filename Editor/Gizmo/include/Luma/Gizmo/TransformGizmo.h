@@ -67,6 +67,11 @@ public:
     bool Dragging() const { return m_active != GizmoHandle::None; }
     GizmoHandle Hovered() const { return m_hovered; }
 
+    // Abandons an in-progress drag without applying anything further (Escape /
+    // the selection becoming invalid). The caller is responsible for restoring
+    // the original transform(s); the gizmo just releases its handle.
+    void Cancel() { m_active = GizmoHandle::None; }
+
     // Overlay line geometry for the gizmo at `t`. `scale` is the world-space
     // axis length; `view` orients the rotate rings (back halves dimmed).
     const std::vector<LineVertex>& BuildLines(const GizmoTransform& t, f32 scale,
@@ -102,5 +107,18 @@ private:
     bool m_useScreenRotate = false;
     std::vector<LineVertex> m_lines;
 };
+
+// Multi-object manipulation. Applies the manipulation the gizmo produced for the
+// active (primary) object to another selected object, about the active object's
+// pivot (`primaryStart.position`):
+//   * Translate shifts `objStart` by the same world-space delta.
+//   * Rotate turns `objStart` about the pivot and composes its orientation.
+//   * Scale multiplies `objStart`'s scale, and scales its offset from the pivot.
+// Each selected object is transformed exactly once: Luma's Outliner hierarchy is
+// organizational and world-space (a parent's transform does not move its
+// children), so there is no propagation to double-count.
+GizmoTransform ApplyGizmoGroupDelta(GizmoMode mode, const GizmoTransform& primaryStart,
+                                    const GizmoTransform& primaryNext,
+                                    const GizmoTransform& objStart);
 
 }  // namespace Luma

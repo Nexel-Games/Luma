@@ -45,6 +45,45 @@ struct SerialTraits<std::vector<std::string>> {
     }
 };
 
+template <>
+struct SerialTraits<std::vector<f32>> {
+    static SerialValue Write(const std::vector<f32>& values) {
+        SerialValue a = SerialValue::MakeArray();
+        for (f32 value : values) a.PushBack(static_cast<f64>(value));
+        return a;
+    }
+    static void Read(const SerialValue& s, std::vector<f32>& values) {
+        if (!s.IsArray()) return;
+        values.clear();
+        values.reserve(s.Size());
+        for (const SerialValue& e : s.Elements()) values.push_back(static_cast<f32>(e.AsFloat()));
+    }
+};
+
+template <>
+struct SerialTraits<std::vector<LandscapeLayer>> {
+    static SerialValue Write(const std::vector<LandscapeLayer>& layers) {
+        SerialValue a = SerialValue::MakeArray();
+        for (const auto& layer : layers) {
+            SerialValue o = SerialValue::MakeObject();
+            o["name"] = layer.name; o["material"] = layer.material; o["visible"] = layer.visible;
+            a.PushBack(std::move(o));
+        }
+        return a;
+    }
+    static void Read(const SerialValue& s, std::vector<LandscapeLayer>& layers) {
+        if (!s.IsArray()) return;
+        layers.clear();
+        for (const auto& e : s.Elements()) {
+            LandscapeLayer layer;
+            if (const auto* v = e.Find("name")) layer.name = v->AsString("Layer");
+            if (const auto* v = e.Find("material")) layer.material = v->AsString();
+            if (const auto* v = e.Find("visible")) layer.visible = v->AsBool(true);
+            layers.push_back(std::move(layer));
+        }
+    }
+};
+
 // Post-process material stack <-> JSON array of {material, weight, enabled}.
 template <>
 struct SerialTraits<std::vector<PostProcessMaterial>> {
@@ -79,6 +118,10 @@ template <>
 const TypeInfo<TransformComponent>& GetTypeInfo<TransformComponent>();
 template <>
 const TypeInfo<MeshRendererComponent>& GetTypeInfo<MeshRendererComponent>();
+template <>
+const TypeInfo<LandscapeAssetBlendComponent>& GetTypeInfo<LandscapeAssetBlendComponent>();
+template <>
+const TypeInfo<LandscapeComponent>& GetTypeInfo<LandscapeComponent>();
 template <>
 const TypeInfo<AnimationPlayerComponent>& GetTypeInfo<AnimationPlayerComponent>();
 template <>

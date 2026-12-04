@@ -10,6 +10,7 @@
 #include <thread>
 
 #include "Luma/Asset/AssetPath.h"
+#include "Luma/AssetImport/ImportMetadata.h"
 #include "Luma/AssetImport/ImportSession.h"
 #include "Luma/AssetImport/TranslatorRegistry.h"
 #include "Luma/Material/MaterialLibrary.h"
@@ -126,6 +127,69 @@ TEST_CASE("Import session translates, imports, reimports, and detects source edi
         append << '\n';
     }
     REQUIRE(SourceChanged(project.assets / "SM_Body.lmesh"));
+}
+
+TEST_CASE("Reimport relocates a moved source and preserves the GUID",
+          "[import][session][reimport]") {
+    Project project("luma-relocate-import");
+    const std::filesystem::path src = project.root / "tex.png";
+    std::filesystem::copy_file(Fixture("img_rgba.png"), src);
+
+    // Import the image to produce a texture asset + .meta.
+    ImportSession session;
+    std::string error;
+    REQUIRE(session.Translate({src}, &error));
+    const ImportPlan plan = session.Plan(project.assets);
+    FactoryContext context{session.Scene(), session.Settings(), &project.materials, project.paths,
+                           [] { return false; }};
+    session.Start(plan, context);
+    REQUIRE(WaitUntilStopped(session));
+    const std::optional<ImportSummary> summary = session.TakeResult();
+    REQUIRE(summary);
+    REQUIRE(summary->failed == 0);
+    REQUIRE_FALSE(summary->files.empty());
+    const std::filesystem::path assetFile = summary->files.front();
+
+    const std::optional<ImportMetadata> before = ReadMetadata(assetFile);
+    REQUIRE(before);
+    const AssetId guid = before->guid;
+    REQUIRE(guid.IsValid());
+
+    // Relocate the source (move it to a new path).
+    const std::filesystem::path moved = project.root / "moved" / "tex.png";
+    std::filesystem::create_directories(moved.parent_path());
+    std::filesystem::rename(src, moved);
+
+    // A plain reimport now fails — the recorded source is gone.
+    REQUIRE_FALSE(ImportSession::ForReimport(assetFile, &error));
+    REQUIRE_FALSE(error.empty());
+
+    // A wrong-format replacement is rejected (can't re-point a texture at audio).
+    const std::filesystem::path wav = project.root / "snd.wav";
+    std::filesystem::copy_file(Fixture("tone_mono.wav"), wav);
+    REQUIRE_FALSE(ImportSession::ForReimport(assetFile, &error, wav));
+    REQUIRE_FALSE(error.empty());
+
+    // Relocated reimport with the moved source succeeds.
+    const std::unique_ptr<ImportSession> relocated =
+        ImportSession::ForReimport(assetFile, &error, moved);
+    REQUIRE(relocated);
+    relocated->Settings().Common().Set("conflict", std::string("Overwrite"));
+    const ImportPlan rplan = relocated->Plan(project.assets);
+    FactoryContext rcontext{relocated->Scene(), relocated->Settings(), &project.materials,
+                            project.paths, [] { return false; }};
+    relocated->Start(rplan, rcontext);
+    REQUIRE(WaitUntilStopped(*relocated));
+    const std::optional<ImportSummary> rsummary = relocated->TakeResult();
+    REQUIRE(rsummary);
+    REQUIRE(rsummary->failed == 0);
+
+    // The asset keeps its GUID, and its .meta now records the relocated source.
+    const std::optional<ImportMetadata> after = ReadMetadata(assetFile);
+    REQUIRE(after);
+    CHECK(after->guid == guid);
+    CHECK(std::filesystem::absolute(after->sourceFile).lexically_normal() ==
+          std::filesystem::absolute(moved).lexically_normal());
 }
 
 TEST_CASE("Cancelling a multi-file import stops early", "[import][session]") {

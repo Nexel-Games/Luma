@@ -59,6 +59,10 @@ public:
     const std::string& Name() const { return m_name; }
     GameTemplate Template() const { return m_template; }
     const std::string& EngineVersion() const { return m_engineVersion; }
+    // Stable unique project identifier (UUID string). Generated once at Create,
+    // persisted in the descriptor, and never regenerated on save/rename/relocate.
+    // A legacy project without one is assigned an id on first load.
+    const std::string& Id() const { return m_id; }
 
     const std::filesystem::path& ProjectFile() const { return m_projectFile; }
     std::filesystem::path RootDir() const { return m_projectFile.parent_path(); }
@@ -108,6 +112,10 @@ public:
     // set this way; returns false with *error then.
     bool Set(std::string_view key, SerialValue value, std::string* error = nullptr);
     void SetStartupScene(std::string path);
+    // Changes the display name (the reserved "name" field) in memory; the project
+    // identifier, directory and file are unchanged. Rejects an invalid name.
+    // Call Save() to persist. Returns false with *error on an invalid name.
+    bool SetDisplayName(std::string name, std::string* error = nullptr);
     // The whole descriptor as it will be saved.
     SerialValue Document() const;
 
@@ -122,6 +130,7 @@ private:
     std::string m_name;
     GameTemplate m_template = GameTemplate::Empty;
     std::string m_engineVersion;
+    std::string m_id;            // stable UUID; generated at Create, preserved
     std::string m_startupScene;  // e.g. Assets/Scenes/Main.lscene or Main.lscene
     std::filesystem::path m_projectFile;
     // The loaded document (every key, in order); the reserved keys are
@@ -134,8 +143,24 @@ private:
 std::vector<std::filesystem::path> DiscoverProjects(
     const std::filesystem::path& searchRoot);
 
-// True if `name` is usable as a project/folder name (non-empty, no path
-// separators or characters illegal on Windows).
+// True if `name` is usable as a project/folder name (non-empty, within length,
+// no path separators or characters illegal on Windows, no leading/trailing space
+// or trailing dot, and not a reserved Windows device name like CON/NUL/COM1).
 bool IsValidProjectName(std::string_view name);
+
+// A fresh random UUID string ("xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx").
+std::string GenerateProjectId();
+
+// Copies the project at `sourceLumaFile` into a new independent project named
+// `newName` under `destParent`. Regenerable caches (Intermediate/) are skipped,
+// a new project identifier is generated, the descriptor's display name is set to
+// `newName`, and asset references inside the copy are preserved. Fails (nullopt +
+// *outError) on an invalid name, a missing source, or an existing destination;
+// a partial destination from a failed copy is cleaned up. The original is never
+// modified.
+std::optional<Project> DuplicateProject(const std::filesystem::path& sourceLumaFile,
+                                        const std::string& newName,
+                                        const std::filesystem::path& destParent,
+                                        std::string* outError = nullptr);
 
 }  // namespace Luma

@@ -43,7 +43,10 @@ public:
         return m_registry.view<const NameComponent>().size();
     }
 
-    // `base` when that name is free; otherwise "base 1", "base 2", ...
+    // `base` when that name is free; otherwise the next in its numbered family:
+    // "base 1", "base 2", ... A base that already ends in " N" continues the
+    // same family instead of chaining, so duplicating "Cube 1" yields "Cube 2"
+    // (not "Cube 1 1"). Allocation is one past the highest existing suffix.
     std::string UniqueEntityName(const std::string& base) const;
 
 private:

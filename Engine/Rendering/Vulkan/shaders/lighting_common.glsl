@@ -24,10 +24,12 @@ const int MAX_CASCADES = 4;
 const float PI = 3.14159265359;
 
 struct Light {
-    vec4 posType;   // xyz = position, w = type (0 dir, 1 point, 2 spot)
+    vec4 posType;   // xyz = position, w = type (0 dir,1 point,2 spot,3 tube,4 rect)
     vec4 dirRange;  // xyz = direction, w = range
     vec4 color;     // rgb = color, w = intensity
-    vec4 spot;      // x = cosInner, y = cosOuter
+    vec4 spot;      // x = cosInner, y = cosOuter, z = falloffExp, w = sourceRadius
+    vec4 area;      // x = sourceLength, y = rectWidth, z = rectHeight, w = flags (1=one-sided)
+    vec4 extra;     // xyz = tube length axis (local X), w = unused
 };
 
 layout(set = LUMA_LIGHTING_SET, binding = LUMA_LIGHTING_BINDING) uniform LightingUBO {
@@ -59,6 +61,25 @@ layout(set = LUMA_LIGHTING_SET, binding = LUMA_LIGHTING_BINDING) uniform Lightin
     vec4 fogLayer;
     vec4 volumeSampling;
 } lighting;
+
+// Light source. The deferred pass defines LUMA_USE_LIGHT_SSBO and reads every
+// scene light from a storage buffer (clustered culling in Task 6 narrows the
+// loop); the forward/translucent pass leaves it undefined and uses the UBO
+// array above (capped at MAX_LIGHTS).
+#ifdef LUMA_USE_LIGHT_SSBO
+#ifndef LUMA_LIGHT_BUFFER_BINDING
+#define LUMA_LIGHT_BUFFER_BINDING (LUMA_LIGHTING_BINDING + 8)
+#endif
+layout(std430, set = LUMA_LIGHTING_SET, binding = LUMA_LIGHT_BUFFER_BINDING) readonly buffer LightBuffer {
+    Light lights[];
+} lightBuffer;
+#define LUMA_LIGHT(i) lightBuffer.lights[i]
+#include "cluster_lookup.glsl"
+#else
+#define LUMA_LIGHT(i) lighting.lights[i]
+#endif
+
+#include "light_shapes.glsl"
 
 layout(set = LUMA_LIGHTING_SET, binding = LUMA_LIGHTING_BINDING + 1) uniform sampler2DArray shadowMap;
 layout(set = LUMA_LIGHTING_SET, binding = LUMA_LIGHTING_BINDING + 2) uniform sampler2D environmentMap;
@@ -342,8 +363,20 @@ vec3 LumaSurfaceLighting(vec3 worldPos, vec3 N, vec3 V, vec3 albedo, float metal
     // ---- Punctual lights ----
     vec3 punctualContrib = vec3(0.0);
     int lightCount = int(lighting.params.x);
-    for (int i = 0; i < lightCount && i < MAX_LIGHTS; ++i) {
-        Light light = lighting.lights[i];
+#ifdef LUMA_USE_LIGHT_SSBO
+    // Clustered: only the lights whose froxel this fragment falls in.
+    uint luma_cluster = LumaClusterIndexFor(worldPos, lighting.camPos.xyz, lighting.camForward.xyz);
+    int lightIterMax = int(LumaClusterLightCount(luma_cluster));
+#else
+    int lightIterMax = min(lightCount, MAX_LIGHTS);  // forward UBO array cap
+#endif
+    for (int li = 0; li < lightIterMax; ++li) {
+#ifdef LUMA_USE_LIGHT_SSBO
+        int i = int(LumaClusterLightIndex(luma_cluster, uint(li)));
+#else
+        int i = li;
+#endif
+        Light light = LUMA_LIGHT(i);
         vec3 lDir;
         float attenuation = 1.0;
 
@@ -351,17 +384,41 @@ vec3 LumaSurfaceLighting(vec3 worldPos, vec3 N, vec3 V, vec3 albedo, float metal
             // Directional
             lDir = normalize(light.dirRange.xyz);
         } else {
-            // Point / spot
+            // Point / spot / tube
             vec3 toLight = light.posType.xyz - worldPos;
+            // Tube (type 3): light the surface from the nearest point on the
+            // emitter line, so illumination runs along the whole length.
+            bool isTube = light.posType.w > 2.5 && light.posType.w < 3.5 && light.area.x > 0.0;
+            if (isTube) {
+                vec3 axis = normalize(light.extra.xyz);
+                float halfLen = light.area.x * 0.5;
+                vec3 p0 = light.posType.xyz - axis * halfLen;
+                float proj = clamp(dot(worldPos - p0, axis), 0.0, light.area.x);
+                toLight = (p0 + axis * proj) - worldPos;
+            }
             float dist = max(length(toLight), 1e-4);
             lDir = toLight / dist;
-            // Physical distance falloff 1/(d^p + 1) (p = 2: inverse square; +1
-            // keeps it finite at the source), windowed smoothly to exactly
-            // zero at the attenuation radius (Unreal / Karis 2013).
-            float range = max(light.dirRange.w, 1e-3);
-            float ratio = dist / range;
-            float window = clamp(1.0 - ratio * ratio * ratio * ratio, 0.0, 1.0);
-            attenuation = (window * window) / (pow(dist, light.spot.z) + 1.0);
+            if (isTube) {
+                // Box light: the emitter's Length (X) / Width (Y) / Height (Z)
+                // ARE the lit region. Falloff goes to zero at the box faces, so
+                // the light fills the box and never bleeds past it (no sphere).
+                vec3 ax = normalize(light.extra.xyz);        // local X (length)
+                vec3 az = normalize(light.dirRange.xyz);     // focus axis
+                vec3 ay = normalize(cross(az, ax));          // local Y
+                vec3 d = worldPos - light.posType.xyz;
+                vec3 halfBox = max(light.area.xyz * 0.5, vec3(1e-3));
+                vec3 q = vec3(abs(dot(d, ax)), abs(dot(d, ay)), abs(dot(d, az))) / halfBox;
+                float boxWin = clamp(1.0 - max(max(q.x, q.y), q.z), 0.0, 1.0);
+                attenuation = boxWin * boxWin;
+            } else {
+                // Physical distance falloff 1/(d^p + 1) (p = 2: inverse square;
+                // +1 keeps it finite at the source), windowed smoothly to zero
+                // at the attenuation radius (Unreal / Karis 2013).
+                float range = max(light.dirRange.w, 1e-3);
+                float ratio = dist / range;
+                float window = clamp(1.0 - ratio * ratio * ratio * ratio, 0.0, 1.0);
+                attenuation = (window * window) / (pow(dist, light.spot.z) + 1.0);
+            }
 
             if (light.posType.w > 1.5 && light.posType.w < 2.5) {
                 // Spot cone: squared ramp between the outer and inner angles.
@@ -370,11 +427,34 @@ vec3 LumaSurfaceLighting(vec3 worldPos, vec3 N, vec3 V, vec3 albedo, float metal
                                    max(light.spot.x - light.spot.y, 1e-4), 0.0, 1.0);
                 attenuation *= cone * cone;
             }
-            // Tube (type 3) behaves as a point light for now.
+
+            // One-sided emission (area.w flag): emit only into the hemisphere the
+            // light faces (its +Z). lDir points surface->light, which equals the
+            // facing direction (dirRange) for a surface on the emitting side, so
+            // dot > 0 there. Soft terminator avoids a hard edge.
+            if (light.area.w > 0.5) {
+                float emitDot = dot(lDir, normalize(light.dirRange.xyz));
+                attenuation *= smoothstep(0.0, 0.1, emitDot);
+            }
+        }
+
+        // Area shaping (sphere/tube/rect): steer the light direction toward the
+        // point most representative of the specular highlight and soften the lobe.
+        // Zero source size leaves lDir unchanged => identical to a point light.
+        float shapedRoughness = roughness;
+        if (light.posType.w > 0.5) {
+            float roughnessBias;
+            vec3 repVec = LumaAreaRepresentative(worldPos, N, V, light, roughnessBias);
+            // Sphere/rect steer the direction to the specular representative
+            // point; the tube already points at the nearest line point above, so
+            // keep that and only soften the lobe by its source radius.
+            if (light.posType.w < 2.5 || light.posType.w > 3.5)
+                lDir = normalize(repVec);
+            shapedRoughness = min(roughness + roughnessBias, 1.0);
         }
 
         vec3 lFront, lBack;
-        LumaLightLobes(shading, N, V, lDir, albedo, metallic, roughness, F0, lFront, lBack);
+        LumaLightLobes(shading, N, V, lDir, albedo, metallic, shapedRoughness, F0, lFront, lBack);
         punctualContrib += (lFront + lBack) * light.color.rgb * light.color.w * attenuation;
     }
 

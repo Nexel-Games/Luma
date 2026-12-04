@@ -1,14 +1,24 @@
 #include "Luma/Editor/ProjectBrowser.h"
 
+#include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdlib>
 
 #include "Luma/Core/Log.h"
+#include "Luma/Slate/Icons.h"
+
+#ifdef _WIN32
+#include <windows.h>
+#include <shellapi.h>
+#undef LoadImage  // winuser.h macro collides with Slate::LoadImage
+#endif
 
 namespace Luma {
 namespace fs = std::filesystem;
 using Slate::Align;
 using Slate::Color;
+using Slate::Icon;
 using Slate::Rect;
 
 namespace {
@@ -17,6 +27,24 @@ fs::path DefaultProjectsRoot() {
     const char* profile = std::getenv("USERPROFILE");
     fs::path base = profile ? fs::path(profile) : fs::current_path();
     return base / "LumaProjects";
+}
+
+i64 NowEpochSeconds() {
+    using namespace std::chrono;
+    return duration_cast<seconds>(system_clock::now().time_since_epoch()).count();
+}
+
+const char* const kSortNames[] = {"Recently Opened", "Oldest First", "Name A-Z",
+                                  "Name Z-A", "Engine Version"};
+
+void RevealPath(const fs::path& path) {
+#ifdef _WIN32
+    const std::wstring w = path.wstring();
+    ShellExecuteW(nullptr, L"open", L"explorer.exe",
+                  (L"/select,\"" + w + L"\"").c_str(), nullptr, SW_SHOWNORMAL);
+#else
+    (void)path;
+#endif
 }
 
 struct TemplateInfo {
@@ -37,26 +65,51 @@ const std::array<TemplateInfo, 4>& Templates() {
 
 }  // namespace
 
+fs::path ProjectBrowser::RecentStorePath() {
+    const char* local = std::getenv("LOCALAPPDATA");
+    fs::path base = local ? fs::path(local) : DefaultProjectsRoot().parent_path();
+    return base / "LumaEngine" / "RecentProjects.json";
+}
+
 ProjectBrowser::ProjectBrowser() {
     m_directory = DefaultProjectsRoot().string();
+    m_recent.Load();
+}
+
+void ProjectBrowser::RegisterOpened(const fs::path& lumaFile) {
+    std::string err;
+    RecentProject rp;
+    rp.file = fs::absolute(lumaFile);
+    rp.lastOpened = NowEpochSeconds();
+    if (auto project = Project::Load(lumaFile, &err)) {
+        rp.name = project->Name();
+        rp.id = project->Id();
+        rp.engineVersion = project->EngineVersion();
+    } else {
+        rp.name = lumaFile.stem().string();
+    }
+    m_recent.Register(rp);
+    m_recent.Save();
 }
 
 void ProjectBrowser::Rescan() {
-    m_projects.clear();
-    for (const fs::path& file : DiscoverProjects(DefaultProjectsRoot())) {
-        std::string err;
-        if (auto project = Project::Load(file, &err)) {
-            Slate::Image preview;
-            if (m_renderer) {
-                const fs::path previewPath =
-                    project->IntermediateDir() / "Thumbnails" / "ScenePreview.png";
-                if (fs::exists(previewPath)) {
-                    preview = Slate::LoadImage(*m_renderer, previewPath.string());
-                }
+    // Seed the recent list from the default projects folder the first time, so a
+    // fresh install still shows existing projects. Thereafter the persisted
+    // recent list is the source of truth.
+    if (m_recent.Count() == 0) {
+        for (const fs::path& file : DiscoverProjects(DefaultProjectsRoot())) {
+            std::string err;
+            if (auto project = Project::Load(file, &err)) {
+                RecentProject rp;
+                rp.file = fs::absolute(file);
+                rp.name = project->Name();
+                rp.id = project->Id();
+                rp.engineVersion = project->EngineVersion();
+                rp.lastOpened = 0;
+                m_recent.Register(rp);
             }
-            m_projects.push_back({project->Name(),
-                                  ToString(project->Template()), file, preview});
         }
+        if (m_recent.Count() > 0) m_recent.Save();
     }
     m_scanned = true;
 }
@@ -68,6 +121,7 @@ void ProjectBrowser::CreateFromInputs(BrowserResult& result) {
     desc.gameTemplate = m_template;
     std::string err;
     if (auto project = Project::Create(desc, &err)) {
+        RegisterOpened(project->ProjectFile());
         result.launch = true;
         result.projectFile = project->ProjectFile();
         m_status = "Created '" + project->Name() + "'";
@@ -76,10 +130,71 @@ void ProjectBrowser::CreateFromInputs(BrowserResult& result) {
     }
 }
 
+const Slate::Image* ProjectBrowser::ProjectPreview(const fs::path& projectFile) {
+    if (!m_renderer) return nullptr;
+    // <projectDir>/Intermediate/Thumbnails/ProjectPreview.png (written by the
+    // editor when it saves a scene).
+    const fs::path preview =
+        projectFile.parent_path() / "Intermediate" / "Thumbnails" / "ProjectPreview.png";
+    const std::string key = preview.string();
+    auto it = m_previewCache.find(key);
+    if (it == m_previewCache.end()) {
+        Slate::Image img;
+        std::error_code ec;
+        if (fs::exists(preview, ec)) img = Slate::LoadImage(*m_renderer, preview.string());
+        it = m_previewCache.emplace(key, img).first;  // cache even an invalid result
+    }
+    return it->second.Valid() ? &it->second : nullptr;
+}
+
+std::vector<Slate::MenuEntry> ProjectBrowser::BuildProjectMenu(const RecentProject& entry,
+                                                              BrowserResult& result) {
+    Slate::MenuBuilder b;
+    const fs::path file = entry.file;
+    const bool exists = entry.Exists();
+    b.BeginSection(entry.name);
+    {
+        Slate::MenuEntryOptions o;
+        o.enabled = exists;
+        b.AddEntry("Open Project", Icon::None,
+                   [this, file, &result] {
+                       RegisterOpened(file);
+                       result.launch = true;
+                       result.projectFile = file;
+                   },
+                   o);
+    }
+    {
+        Slate::MenuEntryOptions o;
+        o.enabled = exists;
+        b.AddEntry("Show in File Explorer", Icon::None, [file] { RevealPath(file); }, o);
+    }
+    b.AddEntry("Copy Project Path", Icon::None,
+               [this, file] { m_pendingClipboard = file.string(); });
+    b.BeginSection();
+    b.AddEntry(entry.pinned ? "Unpin" : "Pin", Icon::None, [this, file, entry] {
+        m_recent.SetPinned(file, !entry.pinned);
+        m_recent.Save();
+    });
+    b.AddEntry("Remove from Recent", Icon::None, [this, file] {
+        m_recent.Remove(file);
+        m_recent.Save();
+    });
+    return b.Build();
+}
+
 BrowserResult ProjectBrowser::Draw(Slate::Context& ui, f32 width, f32 height) {
     if (!m_scanned) Rescan();
     BrowserResult result;
     Slate::Theme& t = ui.theme();
+
+    // A context-menu "Copy Project Path" runs its lambda without the ui context;
+    // apply the deferred copy here.
+    if (!m_pendingClipboard.empty()) {
+        ui.SetClipboardText(m_pendingClipboard);
+        m_status = "Copied path to clipboard";
+        m_pendingClipboard.clear();
+    }
 
     ui.Panel({0, 0, width, height}, t.windowBg);
 
@@ -216,70 +331,97 @@ void ProjectBrowser::DrawNewProject(Slate::Context& ui, const Rect& content,
 void ProjectBrowser::DrawYourProjects(Slate::Context& ui, const Rect& content,
                                       BrowserResult& result) {
     Slate::Theme& t = ui.theme();
-    if (m_projects.empty()) {
-        ui.LabelIn({content.x, content.y, content.w, content.h},
-                   "No projects yet - create one in the New Project tab.",
+
+    // Toolbar: search field (left) + sort combo (right).
+    const f32 barH = 32.0f;
+    const f32 sortW = 180.0f;
+    Rect searchRect{content.x, content.y, content.w - sortW - 12.0f, barH};
+    ui.TextField(Slate::Context::ID("proj-search"), searchRect, m_search, "Search projects");
+    Rect sortRect{content.Right() - sortW, content.y, sortW, barH};
+    const std::vector<std::string> sortItems(std::begin(kSortNames), std::end(kSortNames));
+    m_sort = ui.Combo(Slate::Context::ID("proj-sort"), sortRect, sortItems, m_sort);
+
+    const Rect grid{content.x, content.y + barH + 12.0f, content.w,
+                    content.h - barH - 12.0f};
+
+    const std::vector<RecentProject> view =
+        m_recent.View(static_cast<RecentSort>(std::clamp(m_sort, 0, 4)), m_search);
+    if (view.empty()) {
+        ui.LabelIn(grid, m_search.empty()
+                             ? "No projects yet - create one in the New Project tab."
+                             : "No projects match your search.",
                    t.textDim, Align::Center);
         return;
     }
 
     const f32 gap = 16.0f;
     const f32 minCardW = 205.0f;
-    const int columns = std::max(1, static_cast<int>(
-        (content.w - 12.0f + gap) / (minCardW + gap)));
-    const Rect gridRect{content.x, content.y, content.w - 12.0f, content.h};
-    const f32 cardW = (gridRect.w - gap * static_cast<f32>(columns - 1)) /
+    const int columns = std::max(1, static_cast<int>((grid.w - 12.0f + gap) / (minCardW + gap)));
+    const f32 cardW = (grid.w - 12.0f - gap * static_cast<f32>(columns - 1)) /
                       static_cast<f32>(columns);
     const f32 cardH = 188.0f;
     const f32 imageH = 116.0f;
-    const usize rowCount = (m_projects.size() + static_cast<usize>(columns) - 1) /
+    const usize rowCount = (view.size() + static_cast<usize>(columns) - 1) /
                            static_cast<usize>(columns);
     const f32 contentHeight = static_cast<f32>(rowCount) * (cardH + gap) - gap;
-    ui.PushClip(content);
+    ui.PushClip(grid);
 
-    for (usize i = 0; i < m_projects.size(); ++i) {
-        const ProjectEntry& entry = m_projects[i];
+    for (usize i = 0; i < view.size(); ++i) {
+        const RecentProject& entry = view[i];
+        const bool missing = !entry.Exists();
         const int column = static_cast<int>(i % static_cast<usize>(columns));
         const int row = static_cast<int>(i / static_cast<usize>(columns));
-        Rect card{content.x + column * (cardW + gap),
-                  content.y + row * (cardH + gap) - m_projectScroll, cardW,
-                  cardH};
+        Rect card{grid.x + column * (cardW + gap),
+                  grid.y + row * (cardH + gap) - m_projectScroll, cardW, cardH};
         const bool hovered = card.Contains(ui.mouse());
         ui.PanelRoundedBordered(card, hovered ? t.cardHover : t.cardBg,
-                                hovered ? t.accentMuted : t.panelBorder,
-                                t.rounding);
+                                hovered ? t.accentMuted : t.panelBorder, t.rounding);
 
-        Rect imageRect{card.x + 1.0f, card.y + 1.0f, card.w - 2.0f,
-                       imageH};
-        if (entry.preview.Valid()) {
-            ui.ImageUV(entry.preview.texture, imageRect,
-                       entry.preview.contentUV);
+        Rect imageRect{card.x + 1.0f, card.y + 1.0f, card.w - 2.0f, imageH};
+        ui.Panel(imageRect, t.surface2);
+        if (const Slate::Image* preview = ProjectPreview(entry.file)) {
+            ui.ImageUV(preview->texture, imageRect, preview->contentUV);
         } else {
-            ui.Panel(imageRect, t.surface2);
-            ui.LogoMark({imageRect.x + imageRect.w * 0.5f,
-                         imageRect.y + imageRect.h * 0.5f}, 24.0f);
-            ui.LabelIn({imageRect.x, imageRect.Bottom() - 28.0f, imageRect.w,
-                        24.0f}, "No scene preview", t.textDim, Align::Center);
+            ui.LogoMark({imageRect.x + imageRect.w * 0.5f, imageRect.y + imageRect.h * 0.5f}, 24.0f);
+        }
+        if (entry.pinned) {
+            ui.LabelIn({imageRect.x + 8.0f, imageRect.y + 6.0f, 60.0f, 18.0f}, "PINNED",
+                       t.accentText, Align::Left);
+        }
+        if (missing) {
+            ui.Panel(imageRect, Color::RGBA(120, 30, 30, 90));
+            ui.LabelIn({imageRect.x, imageRect.Bottom() - 28.0f, imageRect.w, 24.0f},
+                       "Project not found", t.error, Align::Center);
         }
 
-        ui.LabelIn({card.x + 14.0f, card.y + imageH + 10.0f,
-                    card.w - 28.0f, 24.0f}, entry.name, t.text, Align::Left,
-                   true);
-        ui.LabelIn({card.x + 14.0f, card.y + imageH + 34.0f,
-                    card.w - 28.0f, 20.0f}, entry.templateName, t.textDim);
+        ui.LabelIn({card.x + 14.0f, card.y + imageH + 10.0f, card.w - 28.0f, 24.0f}, entry.name,
+                   missing ? t.textDim : t.text, Align::Left, true);
+        ui.LabelIn({card.x + 14.0f, card.y + imageH + 34.0f, card.w - 28.0f, 20.0f},
+                   entry.file.parent_path().filename().string(), t.textDim);
+
+        // Right-click (anywhere on the card) opens the context menu.
+        const u64 menuId = Slate::Context::ID("proj-menu-" + entry.file.string());
+        if (hovered && ui.mousePressed(1)) {
+            ui.OpenMenuBelow(menuId, {ui.mouse().x, ui.mouse().y, 1.0f, 1.0f},
+                             BuildProjectMenu(entry, result));
+        }
+
         Rect openBtn{card.Right() - 86.0f, card.Bottom() - 38.0f, 72.0f, 28.0f};
-        if (ui.Button(Slate::Context::ID(entry.file.string()), openBtn,
-                      "Open")) {
-            result.launch = true;
-            result.projectFile = entry.file;
+        if (ui.Button(Slate::Context::ID("open-" + entry.file.string()), openBtn,
+                      missing ? "Remove" : "Open")) {
+            if (missing) {
+                m_recent.Remove(entry.file);
+                m_recent.Save();
+            } else {
+                RegisterOpened(entry.file);
+                result.launch = true;
+                result.projectFile = entry.file;
+            }
         }
     }
     ui.PopClip();
-    // Paint the scrollbar after the cards so it remains visible above the
-    // clipped card grid.
-    m_projectScroll = ui.VerticalScroll(Slate::Context::ID("project-grid"),
-                                         content, contentHeight,
-                                         m_projectScroll);
+    m_projectScroll = ui.VerticalScroll(Slate::Context::ID("project-grid"), grid, contentHeight,
+                                        m_projectScroll);
 }
 
 void ProjectBrowser::DrawAbout(Slate::Context& ui, const Rect& content) {

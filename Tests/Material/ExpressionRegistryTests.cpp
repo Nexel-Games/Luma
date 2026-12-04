@@ -41,6 +41,10 @@ const std::vector<std::string> kCatalogue = {
     "MaterialFunctionCall", "FunctionInput", "FunctionOutput",
     // Post process
     "SceneTexture", "SceneColor",
+    // Landscape
+    "LandscapeLayerCoords", "LandscapeAutoLayerWeights", "LandscapeLayerBlend", "LandscapeHeightBlend",
+    "LandscapeBiomeMask", "LandscapeContactMask", "LandscapeAssetBlend", "LandscapeNormalBlend",
+    "LandscapeHeightSample", "LandscapeTerrainNormal", "LandscapeTriplanarSample",
     // Output
     "MaterialOutput",
 };

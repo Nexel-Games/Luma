@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdio>
 #include <map>
 #include <string>
@@ -860,6 +861,11 @@ void DrawAnimationPlayer(InspectorRows& rows) {
     rows.Check("Playing", "insp.anim.playing", player.playing);
     rows.Check("Looping", "insp.anim.looping", player.looping);
     rows.Float("Speed", "insp.anim.speed", player.speed, Opts(0.01, -4.0, 4.0, "x", 2));
+    int rootMotion = static_cast<int>(player.rootMotion);
+    if (rows.Combo("Root Motion", "insp.anim.rootmotion",
+                   {"None", "In Place", "Drive Actor"}, rootMotion)) {
+        player.rootMotion = static_cast<RootMotionMode>(rootMotion);
+    }
 }
 
 void DrawAnimationBlueprint(InspectorRows& rows) {
@@ -1002,12 +1008,45 @@ void DrawEnvironment(InspectorRows& rows) {
     rows.Float("IBL Intensity", "insp.ibl", env.iblIntensity, Opts(0.01, 0.0, std::nullopt));
 }
 
+// A light's emission axis is the entity's local +Z — the direction the cone,
+// arrow and rect-normal gizmos point and the tube's length runs along. We let
+// the user set it as a vector by converting to/from the Transform's Euler
+// rotation (degrees), preserving roll (Z) so the gizmo/undo/serialization all
+// stay consistent. Matches TransformComponent::Matrix() (Y * X * Z order).
+Math::Vec3 LightAimFromEuler(const Math::Vec3& eulerDeg) {
+    using namespace Math;
+    const f32 x = Radians(eulerDeg.x);
+    const f32 y = Radians(eulerDeg.y);
+    const f32 cx = std::cos(x);
+    return Normalize(Vec3{std::sin(y) * cx, -std::sin(x), std::cos(y) * cx});
+}
+
+void SetEulerFromAim(Math::Vec3& eulerDeg, const Math::Vec3& dir) {
+    using namespace Math;
+    constexpr f32 kToDeg = 180.0f / kPi;
+    const Vec3 a = Normalize(dir);
+    const f32 pitch = std::asin(std::clamp(-a.y, -1.0f, 1.0f));
+    // Near-vertical aim is a yaw singularity; keep the existing yaw there.
+    if (std::cos(pitch) > 1e-4f) eulerDeg.y = std::atan2(a.x, a.z) * kToDeg;
+    eulerDeg.x = pitch * kToDeg;
+    // eulerDeg.z (roll) is left untouched.
+}
+
 void DrawLight(InspectorRows& rows) {
     auto& lc = rows.scene.Registry().get<LightComponent>(rows.entity);
-    EnumCombo(rows, "Type", "insp.ltype", {"Directional", "Point", "Spot", "Tube"}, lc.type);
+    EnumCombo(rows, "Type", "insp.ltype", {"Directional", "Point", "Spot", "Tube", "Rect"}, lc.type);
     rows.Color("Color", "insp.lcolor", lc.color,
                SetVec3(rows.scene, rows.entity, &LightComponent::color));
     rows.Float("Intensity", "insp.lint", lc.intensity, Opts(0.05, 0.0, std::nullopt));
+    // Emission direction (local +Z). Omnidirectional point lights have no aim,
+    // so the field only shows when the light is directional (spot/tube/rect) or
+    // a point light set to one-sided. Editing it rotates the entity to aim.
+    if (lc.type != LightType::Point || lc.oneSided) {
+        auto& tf = rows.scene.Registry().get<TransformComponent>(rows.entity);
+        Math::Vec3 aim = LightAimFromEuler(tf.rotationEuler);
+        if (rows.Vec3("Direction", "insp.ldir", aim) && Math::Dot(aim, aim) > 1e-8f)
+            SetEulerFromAim(tf.rotationEuler, aim);
+    }
     if (lc.type == LightType::Directional) {
         rows.SubHeading("Sun Disk");
         rows.Float("Disk Size", "insp.ldisks", lc.sunDiskSizeDeg,
@@ -1015,13 +1054,38 @@ void DrawLight(InspectorRows& rows) {
         rows.Float("Disk Intensity", "insp.ldiski", lc.sunDiskIntensity,
                    Opts(0.01, 0.0, std::nullopt));
     } else {
-        rows.SubHeading("Attenuation");
-        rows.Float("Radius", "insp.lrad", lc.attenuationRadius,
-                   Opts(0.05, 0.0, std::nullopt, " m"));
-        rows.Float("Falloff Power", "insp.lpow", lc.attenuationPower, Opts(0.01, 0.0, 16.0));
-        if (lc.type == LightType::Tube) {
-            rows.Float("Length", "insp.llen", lc.length, Opts(0.02, 0.0, std::nullopt, " m"));
+        // The tube is a box light: its X/Y/Z size defines the lit region, so it
+        // has no spherical radius/falloff (those let light bleed through walls).
+        if (lc.type != LightType::Tube) {
+            rows.SubHeading("Attenuation");
+            rows.Float("Radius", "insp.lrad", lc.attenuationRadius,
+                       Opts(0.05, 0.0, std::nullopt, " m"));
+            rows.Float("Falloff Power", "insp.lpow", lc.attenuationPower, Opts(0.01, 0.0, 16.0));
         }
+
+        // Area / shape: physical emitter size (soft speculars, tube streak,
+        // rect softbox). Source Radius is the emitter thickness, not the reach.
+        rows.SubHeading("Shape");
+        if (lc.type == LightType::Point || lc.type == LightType::Spot) {
+            rows.Float("Source Radius", "insp.lsrc", lc.sourceRadius,
+                       Opts(0.005, 0.0, std::nullopt, " m", 3));
+        }
+        if (lc.type == LightType::Tube) {
+            // Box emitter: independent dimensions on the light's local X/Y/Z.
+            rows.Float("Length (X)", "insp.llen", lc.length, Opts(0.02, 0.0, std::nullopt, " m"));
+            rows.Float("Width (Y)", "insp.ltw", lc.rectWidth, Opts(0.02, 0.0, std::nullopt, " m"));
+            rows.Float("Height (Z)", "insp.lth", lc.rectHeight, Opts(0.02, 0.0, std::nullopt, " m"));
+        }
+        if (lc.type == LightType::Rect) {
+            rows.Float("Width", "insp.lrw", lc.rectWidth, Opts(0.02, 0.0, std::nullopt, " m"));
+            rows.Float("Height", "insp.lrh", lc.rectHeight, Opts(0.02, 0.0, std::nullopt, " m"));
+        }
+        // One-sided focuses a radial light into the hemisphere it faces (the
+        // Direction above), so a tube/point light can throw light one way.
+        if (lc.type == LightType::Point || lc.type == LightType::Tube) {
+            rows.Check("One-Sided", "insp.l1sided", lc.oneSided);
+        }
+
         if (lc.type == LightType::Spot) {
             rows.Float("Inner Angle", "insp.lin", lc.innerAngleDeg,
                        Opts(0.2, 0.0, 89.0, "°", 1));
@@ -1118,7 +1182,85 @@ void EnsureBuiltinInspectorDrawers() {
     static RegistrationSet builtins = RegisterBuiltinInspectorDrawers(InspectorDrawers());
 }
 
+// --- Multi-object editing helpers -----------------------------------------------
+// Two component payloads are "equal" if their deterministic JSON matches. Cheap
+// and exact for the fixed-shape structs the registry serializes.
+bool PayloadEqual(const SerialValue& a, const SerialValue& b) {
+    return WriteJson(a, false) == WriteJson(b, false);
+}
+
+const SerialValue* FindMember(const SerialValue& object, const std::string& key) {
+    if (!object.IsObject()) return nullptr;
+    for (const auto& [name, value] : object.Members())
+        if (name == key) return &value;
+    return nullptr;
+}
+
+// Copies into `target` only the members of `after` that changed from `before`,
+// leaving every other field of `target` untouched. This is what keeps a
+// multi-edit to one property from overwriting unrelated data on the other
+// selected entities.
+void ApplyChangedMembers(const SerialValue& before, const SerialValue& after, SerialValue& target) {
+    if (!after.IsObject() || !target.IsObject()) return;
+    for (const auto& [name, value] : after.Members()) {
+        const SerialValue* old = FindMember(before, name);
+        if (old && PayloadEqual(*old, value)) continue;  // unchanged this edit
+        target[name] = value;
+    }
+}
+
 }  // namespace
+
+void InspectorPanel::PropagateMultiEdit(Scene& scene, Entity primary,
+                                        const std::vector<Entity>& targets,
+                                        bool suppressPropagation) {
+    // Rebuild the baseline (and skip propagation) whenever the primary or the
+    // set of co-selected entities changes, so a selection change never mirrors
+    // stale edits. While a viewport gizmo drag is manipulating the selection,
+    // propagation is also suppressed: the viewport already moves every selected
+    // actor (and its subtree), so copying the primary's changed members here too
+    // would fight it and flicker the actors and these rows. The baseline still
+    // tracks the moving primary, so no delta is pending when the drag ends.
+    const bool resync = primary != m_multiSnapshotEntity || targets != m_multiSnapshotTargets;
+    m_mixedSections.clear();
+
+    std::unordered_map<std::string, SerialValue> current;
+    for (const ComponentDesc* desc : Components().All()) {
+        if (!desc->has || !desc->write || !desc->has(scene, primary)) continue;
+        SerialValue cur;
+        desc->write(scene, primary, cur);
+
+        if (!resync && !suppressPropagation) {
+            auto prev = m_multiSnapshot.find(desc->id);
+            if (prev != m_multiSnapshot.end() && !PayloadEqual(prev->second, cur)) {
+                for (Entity target : targets) {
+                    if (!scene.IsValid(target) || !desc->has(scene, target) || !desc->read) continue;
+                    SerialValue tp;
+                    desc->write(scene, target, tp);
+                    ApplyChangedMembers(prev->second, cur, tp);
+                    desc->read(scene, target, tp);
+                }
+            }
+        }
+
+        // Mixed-value note: does any co-selected entity hold a different value?
+        for (Entity target : targets) {
+            if (!scene.IsValid(target) || !desc->has(scene, target)) continue;
+            SerialValue tp;
+            desc->write(scene, target, tp);
+            if (!PayloadEqual(cur, tp)) {
+                m_mixedSections[desc->id] = true;
+                break;
+            }
+        }
+
+        current[desc->id] = std::move(cur);
+    }
+
+    m_multiSnapshot = std::move(current);
+    m_multiSnapshotEntity = primary;
+    m_multiSnapshotTargets = targets;
+}
 
 RegistrationSet RegisterBuiltinInspectorDrawers(InspectorDrawerRegistry& registry) {
     RegistrationSet set;
@@ -1149,7 +1291,8 @@ RegistrationSet RegisterBuiltinInspectorDrawers(InspectorDrawerRegistry& registr
 
 InspectorPanel::InspectorPanel() { EnsureBuiltinInspectorDrawers(); }
 
-std::vector<Slate::MenuEntry> InspectorPanel::BuildAddComponentMenu(Scene* scene, Entity e) {
+std::vector<Slate::MenuEntry> InspectorPanel::BuildAddComponentMenu(
+    Scene* scene, Entity e, std::function<void(Entity, const std::string&, int)> onAdd) {
     const UnresolvedComponents* kept =
         scene->IsValid(e) ? scene->Registry().try_get<UnresolvedComponents>(e) : nullptr;
 
@@ -1190,10 +1333,12 @@ std::vector<Slate::MenuEntry> InspectorPanel::BuildAddComponentMenu(Scene* scene
                 o.enabled = blocked.empty();
                 o.tooltip = blocked.empty() ? tooltip : blocked;
                 b.AddEntry(label, IconByName(icon),
-                           [scene, e, id, variant] {
+                           [scene, e, id, variant, onAdd] {
                                const ComponentDesc* desc = Components().Find(id);
                                if (!desc || !scene->IsValid(e) || desc->has(*scene, e)) return;
-                               if (variant == SIZE_MAX) {
+                               if (onAdd) {
+                                   onAdd(e, id, variant == SIZE_MAX ? -1 : static_cast<int>(variant));
+                               } else if (variant == SIZE_MAX) {
                                    desc->add(*scene, e);
                                } else if (variant < desc->variants.size()) {
                                    desc->variants[variant].apply(*scene, e);
@@ -1216,17 +1361,19 @@ std::vector<Slate::MenuEntry> InspectorPanel::BuildAddComponentMenu(Scene* scene
     return b.Build();
 }
 
-std::vector<Slate::MenuEntry> InspectorPanel::BuildComponentMenu(Scene* scene, Entity e,
-                                                                 const ComponentDesc& desc) {
+std::vector<Slate::MenuEntry> InspectorPanel::BuildComponentMenu(
+    Scene* scene, Entity e, const ComponentDesc& desc,
+    std::function<void(Entity, const std::string&)> onRemove,
+    std::function<void(Entity, const std::string&)> onReset) {
     using Slate::Icon;
     const std::string id = desc.id;
-    auto apply = [scene, e, id](bool remove) {
+    auto apply = [scene, e, id, onRemove, onReset](bool remove) {
         const ComponentDesc* d = Components().Find(id);
         if (!d || !scene->IsValid(e) || !d->has(*scene, e)) return;
         if (remove) {
-            d->remove(*scene, e);
+            if (onRemove) onRemove(e, id); else d->remove(*scene, e);
         } else {
-            d->reset(*scene, e);
+            if (onReset) onReset(e, id); else d->reset(*scene, e);
         }
     };
 
@@ -1318,6 +1465,18 @@ void InspectorPanel::Draw(Slate::Context& ui, const Slate::Rect& body, PanelCont
     }
     Scene& scene = *ctx.scene;
     auto& reg = scene.Registry();
+
+    // Multi-object editing: the entities selected alongside the primary one.
+    // Edits to a shared component on the primary mirror to these (per changed
+    // property). Empty for a single selection, so the single-select path below
+    // is unchanged.
+    std::vector<Entity> multiTargets;
+    if (ctx.selection) {
+        for (Entity e : *ctx.selection)
+            if (e != selected && scene.IsValid(e)) multiTargets.push_back(e);
+    }
+    PropagateMultiEdit(scene, selected, multiTargets, ctx.gizmoDragging);
+
     const f32 x = body.x + 12.0f;
     f32 y = body.y + 12.0f;
     const f32 w = body.w - 24.0f;
@@ -1326,15 +1485,18 @@ void InspectorPanel::Draw(Slate::Context& ui, const Slate::Rect& body, PanelCont
     const u64 addId = RowId("insp.addcomp", selected);
     const Rect addBtn{body.Right() - 84.0f, y, 72.0f, 24.0f};
     const NameComponent* name = reg.try_get<NameComponent>(selected);
-    ui.Heading({x, y, addBtn.x - x - 8.0f, 24}, name ? name->name : std::string("(unnamed)"),
-               t.text);
+    std::string headTitle = name ? name->name : std::string("(unnamed)");
+    if (!multiTargets.empty())
+        headTitle += "   (+" + std::to_string(multiTargets.size()) + " more)";
+    ui.Heading({x, y, addBtn.x - x - 8.0f, 24}, headTitle, t.text);
     if (ui.IconTextButton(addId, addBtn, Slate::Icon::Plus, "Add", t.success,
                           ui.IsMenuOpen(addId), 19.0f)) {
         Slate::MenuOptions opts;
         opts.searchable = true;
         opts.searchHint = "Search components";
         opts.minWidth = 240.0f;
-        ui.OpenMenuBelow(addId, addBtn, BuildAddComponentMenu(ctx.scene, selected), opts);
+        ui.OpenMenuBelow(addId, addBtn,
+                         BuildAddComponentMenu(ctx.scene, selected, ctx.onAddComponent), opts);
     }
     ui.Tooltip(addId ^ 0x71Full, addBtn,
                "Add Component\nAttach a new component to the selected actor. "
@@ -1411,13 +1573,17 @@ void InspectorPanel::Draw(Slate::Context& ui, const Slate::Rect& body, PanelCont
         DrawSectionHeader(ui, ctx, body, y, x, w,
                           overridden ? desc->displayName + "   (overrides prefab)" : desc->displayName,
                           Slate::Context::ID("insp.section." + desc->id) ^ 0x5EC7ull,
-                          BuildComponentMenu(ctx.scene, selected, *desc),
+                          BuildComponentMenu(ctx.scene, selected, *desc, ctx.onRemoveComponent,
+                                             ctx.onResetComponent),
                           overridden ? Slate::Color::RGB(98, 168, 255) : t.accent);
         InspectorRows rows(ui, ctx, scene, selected, x, y, w, m_pickers);
         rows.panelLeft = body.x;
         rows.panelRight = body.Right();
         rows.materialSlotRects = &m_slotRects;
         rows.staticMeshRowRect = &m_meshRowRect;
+        // Multi-select: flag components whose values differ across the selection.
+        if (!multiTargets.empty() && m_mixedSections.count(desc->id))
+            rows.Note("Multiple values — editing updates all selected", t.textDim);
         if (drawer) {
             drawer->draw(rows);
         } else {

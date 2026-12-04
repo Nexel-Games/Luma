@@ -185,11 +185,12 @@ bool DrawRenderingPage(Slate::Context& ui, const Rect& area, Graphics::Rendering
             s.renderScale, o);
     }
     {
-        const std::vector<std::string> items = {"None", "FXAA"};
+        const std::vector<std::string> items = {"None", "FXAA", "TAA"};
         int index = static_cast<int>(s.antiAliasing);
         if (rows.Choice("aa", "Anti-Aliasing",
-                        "Edge smoothing. FXAA is a cheap full-screen post filter; None skips the pass.", items,
-                        index)) {
+                        "Edge smoothing. FXAA is a cheap full-screen post filter; TAA is temporal "
+                        "anti-aliasing (main viewport, stabilizes edges under motion); None skips the pass.",
+                        items, index)) {
             s.antiAliasing = static_cast<AntiAliasing>(index);
             tierFieldChanged = true;
         }
@@ -246,6 +247,55 @@ bool DrawRenderingPage(Slate::Context& ui, const Rect& area, Graphics::Rendering
                                         "Upper limit on each light's shadow distance. Shorter distances "
                                         "concentrate texels near the camera (sharper) and cull more casters.",
                                         s.maxShadowDistance, o);
+    }
+
+    rows.Heading("Clustered Lighting");
+    tierFieldChanged |= rows.Check("ltcarea", "Area Lights",
+                                   "Soft area shading for point/spot (source radius), tube and rect lights. "
+                                   "Off makes every light an infinitely small point (cheaper).",
+                                   s.ltcAreaLights);
+    {
+        Slate::SpinBoxOptions grid;
+        grid.min = 1;
+        grid.max = 64;
+        grid.speed = 0.1;
+        int cx = static_cast<int>(s.clusterX), cy = static_cast<int>(s.clusterY), cz = static_cast<int>(s.clusterZ);
+        bool gridChanged = false;
+        gridChanged |= rows.Integer("clusterx", "Froxel Grid X",
+                                    "Horizontal froxel count. The light-culling grid; more cells cull tighter "
+                                    "at a small compute cost.", cx, grid);
+        gridChanged |= rows.Integer("clustery", "Froxel Grid Y", "Vertical froxel count.", cy, grid);
+        gridChanged |= rows.Integer("clusterz", "Froxel Depth Slices",
+                                    "Depth slices along the view (exponential). More slices separate lights "
+                                    "better front-to-back.", cz, grid);
+        if (gridChanged) {
+            s.clusterX = static_cast<u32>(cx);
+            s.clusterY = static_cast<u32>(cy);
+            s.clusterZ = static_cast<u32>(cz);
+            tierFieldChanged = true;
+        }
+    }
+    {
+        Slate::SpinBoxOptions o;
+        o.min = 1;
+        o.max = 65536;
+        o.speed = 4.0;
+        int ml = static_cast<int>(s.maxLights);
+        if (rows.Integer("maxlights", "Max Scene Lights",
+                         "Upper bound on simultaneously active punctual lights.", ml, o)) {
+            s.maxLights = static_cast<u32>(ml);
+            tierFieldChanged = true;
+        }
+        Slate::SpinBoxOptions p;
+        p.min = 1;
+        p.max = 1024;
+        p.speed = 1.0;
+        int mpc = static_cast<int>(s.maxLightsPerCluster);
+        if (rows.Integer("maxpercluster", "Max Lights / Froxel",
+                         "Most lights evaluated in any one froxel; extras in a crowded cell are skipped.", mpc, p)) {
+            s.maxLightsPerCluster = static_cast<u32>(mpc);
+            tierFieldChanged = true;
+        }
     }
 
     rows.Heading("Culling");
