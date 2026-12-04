@@ -1,0 +1,59 @@
+#version 460
+#extension GL_EXT_ray_tracing : require
+#extension GL_EXT_scalar_block_layout : require
+
+layout(set = 0, binding = 0) uniform accelerationStructureEXT scene;
+layout(set = 0, binding = 1, rgba32f) uniform image2DArray probeRayData;
+layout(set = 0, binding = 2, scalar) uniform LumeniteConstants {
+    vec4 originAndMaxDistance;
+    uvec4 probeCountsAndFrame;
+    vec4 spacingAndSky;
+    vec4 sunDirectionAndIntensity;
+    vec4 sunColor;
+    vec4 rotation;
+} constants;
+layout(set=0, binding=4) uniform sampler2DArray ddgiIrradiance;
+layout(set=0, binding=5) uniform sampler2DArray ddgiDistance;
+layout(set=0, binding=6) uniform sampler2DArray ddgiData;
+#include "lumenite_gather.glsl"
+struct Hit { vec3 albedo; float distance; vec3 normal; };
+layout(location=0) rayPayloadEXT Hit payload;
+
+void main() {
+    const uint rayIndex = gl_LaunchIDEXT.x;
+    const uvec3 probe = uvec3(gl_LaunchIDEXT.y % constants.probeCountsAndFrame.x,
+                              gl_LaunchIDEXT.z,
+                              gl_LaunchIDEXT.y / constants.probeCountsAndFrame.x);
+    vec3 spacing = constants.spacingAndSky.xyz;
+    vec3 origin = constants.originAndMaxDistance.xyz;
+    vec3 position = origin + (vec3(probe) + texelFetch(ddgiData, ivec3(probe.xzy), 0).xyz) * spacing;
+    bool fixedRay = rayIndex < 32u;
+    float index = float(fixedRay ? rayIndex : rayIndex-32u);
+    float count = float(fixedRay ? 32u : gl_LaunchSizeEXT.x-32u);
+    float phi = 6.28318530718 * fract(index * 0.61803398875);
+    float z = 1.0 - (2.0*index + 1.0)/count;
+    vec3 direction = vec3(vec2(cos(phi), sin(phi))*sqrt(max(0.0,1.0-z*z)),z);
+    vec4 q = constants.rotation;
+    if (!fixedRay) direction += 2.0*cross(-q.xyz,cross(-q.xyz,direction)+q.w*direction);
+    traceRayEXT(scene, gl_RayFlagsOpaqueEXT, 0xff, 0, 0, 0, position, 0.005,
+                direction, constants.originAndMaxDistance.w, 0);
+    float distance = payload.distance;
+    vec3 radiance = vec3(0);
+    if (distance > 1e25) radiance = vec3(constants.spacingAndSky.w);
+    else if (!fixedRay && distance > 0.0) {
+        Hit hit = payload;
+        vec3 point = position + direction * distance;
+        vec3 sun = normalize(constants.sunDirectionAndIntensity.xyz);
+        float cosine = max(0.0,dot(hit.normal,sun));
+        vec3 light = gatherDDGI(point,hit.normal,origin,spacing.x,ivec3(constants.probeCountsAndFrame.xyz),true);
+        if (cosine > 0.0 && constants.sunDirectionAndIntensity.w > 0.0) {
+            payload.distance = 0.0;
+            traceRayEXT(scene, gl_RayFlagsOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsSkipClosestHitShaderEXT,
+                0xff,0,0,0,point+hit.normal*0.005,0.001,sun,constants.originAndMaxDistance.w,0);
+            if (payload.distance > 1e25)
+                light += constants.sunColor.rgb * (constants.sunDirectionAndIntensity.w*cosine/3.14159265);
+        }
+        radiance = hit.albedo * light;
+    }
+    imageStore(probeRayData, ivec3(gl_LaunchIDEXT),vec4(radiance,distance));
+}
