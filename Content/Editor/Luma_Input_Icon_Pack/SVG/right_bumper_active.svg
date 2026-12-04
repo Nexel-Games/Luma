@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128"><defs>
+      <linearGradient id="steel" x1="0" y1="0" x2="0.85" y2="1"><stop offset="0" stop-color="#FFF2D6"/><stop offset="0.42" stop-color="#FFBE77"/><stop offset="1" stop-color="#B46A28"/></linearGradient>
+      <linearGradient id="orange" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#FFD68C"/><stop offset="0.53" stop-color="#FF8A19"/><stop offset="1" stop-color="#AD551A"/></linearGradient>
+      <linearGradient id="panel" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#3A454F"/><stop offset="1" stop-color="#131B25"/></linearGradient>
+      <filter id="shadow" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="1.6"/></filter>
+    </defs><g><path d="M13 45 Q64 18 115 45L108 69 Q64 50 20 69Z" fill="url(#steel)" stroke="#27323E" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" /><path d="M25 43 Q64 27 103 43" fill="none" stroke="#FFF2D6" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" /><text x="64" y="65" font-family="DejaVu Sans, Arial, sans-serif" font-weight="800" font-size="24" fill="#111820" text-anchor="middle">RB</text><path d="M22 80H106" fill="none" stroke="#FF8A19" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" /></g></svg>

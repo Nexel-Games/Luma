@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128"><defs>
+      <linearGradient id="steel" x1="0" y1="0" x2="0.85" y2="1"><stop offset="0" stop-color="#FFF2D6"/><stop offset="0.42" stop-color="#FFBE77"/><stop offset="1" stop-color="#B46A28"/></linearGradient>
+      <linearGradient id="orange" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#FFD68C"/><stop offset="0.53" stop-color="#FF8A19"/><stop offset="1" stop-color="#AD551A"/></linearGradient>
+      <linearGradient id="panel" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#3A454F"/><stop offset="1" stop-color="#131B25"/></linearGradient>
+      <filter id="shadow" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="1.6"/></filter>
+    </defs><g><path d="M17 64L111 64" stroke="#B46A28" stroke-width="4" stroke-linecap="round"/><path d="M64 111L64 17" stroke="#B46A28" stroke-width="4" stroke-linecap="round"/><path d="M103 56L112 64L103 72 M56 26L64 16L72 26" fill="none" stroke="#FFF2D6" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" /><circle cx="64" cy="64" r="20" fill="url(#orange)" stroke="#27323E" stroke-width="4" /><circle cx="59" cy="59" r="7" fill="#FFF2D6" stroke="none" stroke-width="0" /></g></svg>
