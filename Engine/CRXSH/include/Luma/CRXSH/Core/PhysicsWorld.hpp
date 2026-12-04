@@ -73,6 +73,8 @@ public:
 
     // Forces, Torques and Impulses
     ResultStatus applyCentralForce(BodyHandle handle, const Math::Vec3& force) noexcept;
+    ResultStatus applyForceAtWorldPoint(BodyHandle handle, const Math::Vec3& force,
+                                        const Math::Vec3& worldPoint) noexcept;
     ResultStatus applyCentralImpulse(BodyHandle handle, const Math::Vec3& impulse) noexcept;
     ResultStatus applyTorque(BodyHandle handle, const Math::Vec3& torque) noexcept;
     ResultStatus applyAngularImpulse(BodyHandle handle, const Math::Vec3& impulse) noexcept;

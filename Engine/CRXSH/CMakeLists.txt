@@ -54,6 +54,7 @@ add_library(LumaCRXSHEngine ${LUMA_LIBRARY_TYPE}
     integration/src/PhysicsReflection.cpp
     integration/src/PhysicsSceneSystem.cpp
     integration/src/PhysicsRegistration.cpp
+    integration/src/NavigationBridge.cpp
     integration/src/PhysicsApi.cpp
     integration/src/DeformableRenderBridge.cpp
     integration/src/PhysicsDebugDraw.cpp)

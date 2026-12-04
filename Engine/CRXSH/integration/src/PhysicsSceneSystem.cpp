@@ -620,6 +620,26 @@ bool PhysicsSceneSystem::ApplyForce(Scene& scene, Entity entity, const Math::Vec
            CRXSH::ResultStatus::Success;
 }
 
+bool PhysicsSceneSystem::ApplyForceAtPoint(Scene& scene, Entity entity, const Math::Vec3& force,
+                                           const Math::Vec3& worldPoint) {
+    Session* session = FindSession(scene);
+    if (!session || !session->world) return false;
+    auto it = session->bodies.find(static_cast<std::uint32_t>(entity));
+    if (it == session->bodies.end()) return false;
+    return session->world->applyForceAtWorldPoint(
+               it->second.handle, CRXSH::EngineBridge::ToKernel(force),
+               CRXSH::EngineBridge::ToKernel(worldPoint)) == CRXSH::ResultStatus::Success;
+}
+
+bool PhysicsSceneSystem::ApplyTorque(Scene& scene, Entity entity, const Math::Vec3& torque) {
+    Session* session = FindSession(scene);
+    if (!session || !session->world) return false;
+    auto it = session->bodies.find(static_cast<std::uint32_t>(entity));
+    if (it == session->bodies.end()) return false;
+    return session->world->applyTorque(it->second.handle, CRXSH::EngineBridge::ToKernel(torque)) ==
+           CRXSH::ResultStatus::Success;
+}
+
 bool PhysicsSceneSystem::SetLinearVelocity(Scene& scene, Entity entity, const Math::Vec3& velocity) {
     Session* session = FindSession(scene);
     if (!session || !session->world) return false;
@@ -636,6 +656,17 @@ bool PhysicsSceneSystem::GetLinearVelocity(Scene& scene, Entity entity, Math::Ve
     auto it = session->bodies.find(static_cast<std::uint32_t>(entity));
     if (it == session->bodies.end()) return false;
     auto v = session->world->getBodyLinearVelocity(it->second.handle);
+    if (!v.isSuccess()) return false;
+    out = CRXSH::EngineBridge::ToEngine(v.value());
+    return true;
+}
+
+bool PhysicsSceneSystem::GetAngularVelocity(Scene& scene, Entity entity, Math::Vec3& out) const {
+    const Session* session = FindSession(scene);
+    if (!session || !session->world) return false;
+    auto it = session->bodies.find(static_cast<std::uint32_t>(entity));
+    if (it == session->bodies.end()) return false;
+    auto v = session->world->getBodyAngularVelocity(it->second.handle);
     if (!v.isSuccess()) return false;
     out = CRXSH::EngineBridge::ToEngine(v.value());
     return true;

@@ -83,8 +83,11 @@ public:
     // false) if the entity has no active body.
     bool ApplyImpulse(Scene& scene, Entity entity, const Math::Vec3& impulse);
     bool ApplyForce(Scene& scene, Entity entity, const Math::Vec3& force);
+    bool ApplyForceAtPoint(Scene& scene, Entity entity, const Math::Vec3& force, const Math::Vec3& worldPoint);
+    bool ApplyTorque(Scene& scene, Entity entity, const Math::Vec3& torque);
     bool SetLinearVelocity(Scene& scene, Entity entity, const Math::Vec3& velocity);
     bool GetLinearVelocity(Scene& scene, Entity entity, Math::Vec3& out) const;
+    bool GetAngularVelocity(Scene& scene, Entity entity, Math::Vec3& out) const;
 
 private:
     struct Session;

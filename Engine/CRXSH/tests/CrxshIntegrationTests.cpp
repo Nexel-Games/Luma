@@ -14,6 +14,7 @@
 #include "Luma/Scene/ComponentRegistry.h"
 #include "Luma/Scene/Components.h"
 #include "Luma/Scene/Scene.h"
+#include "Luma/Scene/NavigationSceneSystem.h"
 
 #include <limits>
 #include "Luma/Scene/SceneSystems.h"
@@ -409,4 +410,25 @@ TEST_CASE("CRXSH integration: components register and round-trip", "[crxsh][inte
     CHECK(restored.motionType == BodyMotionType::Kinematic);
     CHECK_THAT(restored.mass, WithinAbs(7.5f, 1e-5f));
     CHECK_THAT(restored.linearDamping, WithinAbs(0.25f, 1e-5f));
+}
+
+TEST_CASE("CRXSH integration: static collider geometry blocks play-world navigation", "[crxsh][integration][navigation]") {
+    Scene scene;
+    const Entity bounds = scene.CreateEntity("Navigation Bounds");
+    scene.Registry().emplace<NavMeshBoundsVolumeComponent>(bounds).boundsExtent = {5.0f, 2.0f, 5.0f};
+    const Entity wall = scene.CreateEntity("Wall");
+    BoxColliderComponent wallCollider;
+    wallCollider.halfExtents = {0.25f, 1.5f, 5.0f};
+    scene.Registry().emplace<BoxColliderComponent>(wall, wallCollider);
+
+    // Scene cloning uses the engine's process-wide registry, as runtime does.
+    // Keep this registration set alive for the play session.
+    RegistrationSet registrations = RegisterCrxshPhysics();
+    REQUIRE(SceneSystems().Contains("CRXSH.NavigationGeometry"));
+    SceneRunner runner;
+    REQUIRE(runner.Begin(scene));
+    Scene* runtime = runner.PlayScene();
+    REQUIRE(runtime != nullptr);
+    REQUIRE(runtime->Navigation().Service().IsBuilt());
+    REQUIRE_FALSE(runtime->Navigation().Service().IsReachable({-4, 0, 0}, {4, 0, 0}));
 }

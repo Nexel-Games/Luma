@@ -278,6 +278,18 @@ ResultStatus PhysicsWorld::applyCentralForce(BodyHandle handle, const Math::Vec3
     return ResultStatus::Success;
 }
 
+ResultStatus PhysicsWorld::applyForceAtWorldPoint(BodyHandle handle, const Math::Vec3& force,
+                                                   const Math::Vec3& worldPoint) noexcept {
+    if (!isBodyValid(handle)) return ResultStatus::InvalidHandle;
+    if (!force.isFinite() || !worldPoint.isFinite()) return ResultStatus::InvalidArgument;
+    BodyRecord& body = m_bodies[handle.index];
+    if (body.desc.motionType != MotionType::Dynamic) return ResultStatus::Success;
+    body.accumulatedForce += force;
+    body.accumulatedTorque += (worldPoint - body.desc.transform.position).cross(force);
+    wakeBody(handle);
+    return ResultStatus::Success;
+}
+
 ResultStatus PhysicsWorld::applyCentralImpulse(BodyHandle handle, const Math::Vec3& impulse) noexcept {
     if (!isBodyValid(handle)) {
         return ResultStatus::InvalidHandle;

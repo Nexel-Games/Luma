@@ -10,6 +10,8 @@
 
 namespace Luma {
 
+std::unique_ptr<ISceneSystem> CreateColliderNavigationSystem();
+
 namespace {
 
 ComponentDesc PhysicsComponent(std::string id, std::string displayName, std::string tooltip,
@@ -65,6 +67,9 @@ RegistrationSet RegisterCrxshPhysics(ComponentRegistry& components, SceneSystemR
     RegistrationToken systemToken =
         systems.Register(std::make_unique<PhysicsSceneSystem>(gravity), /*order=*/0, &error);
     set.Add(std::move(systemToken));
+    RegistrationToken navigationToken =
+        systems.Register(CreateColliderNavigationSystem(), /*order=*/-5, &error);
+    set.Add(std::move(navigationToken));
 
     return set;
 }
