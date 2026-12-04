@@ -21,6 +21,7 @@ namespace Luma {
 class VulkanUIPass;
 class VulkanGridPass;
 class VulkanOverlayLinePass;
+class VulkanOverlaySurfacePass;
 class VulkanSkyLight;
 class VulkanEyeAdaptation;
 class VulkanTextureCache;
@@ -32,6 +33,7 @@ class VulkanSelectionOutlinePass;
 class VulkanGpuTimer;
 struct GpuMesh;
 namespace Rendering {
+class VulkanLumeniteHardware;
 
 /**
  * Vulkan deferred renderer for the editor viewport (and asset thumbnails).
@@ -91,7 +93,8 @@ public:
                            VkQueue graphicsQueue, uint32_t graphicsQueueFamilyIndex,
                            VulkanUIPass& uiPass, const std::string& shaderDir,
                            bool useEnvironment = false,
-                           std::string environmentPath = {}, u32 anisotropy = 16, f32 mipBias = 0);  // "" = the default HDRI
+                           std::string environmentPath = {}, u32 anisotropy = 16, f32 mipBias = 0,
+                           bool hardwareRayTracing = false);  // "" = the default HDRI
     ~VulkanDeferredRenderer();
 
     VulkanDeferredRenderer(const VulkanDeferredRenderer&) = delete;
@@ -156,6 +159,9 @@ public:
     // True once Initialize() succeeded (resources exist: command pool, GBuffer
     // descriptor set, samplers).
     bool IsInitialized() const { return m_initialized; }
+    bool HardwareRayTracingAvailable() const;
+    bool HardwareRayTracingActive() const;
+    std::string HardwareRayTracingStatus() const;
 
     // Name GPU timings and CPU scopes are reported under ("Viewport",
     // "Preview"). Set before the first frame.
@@ -212,6 +218,19 @@ private:
         Math::Mat4 cascadeViewProj[kCascadesUBO];
         Rendering::AtmosphereParams atmo;  // physical sky params (sky_atmosphere.glsl)
         GpuLight lights[kMaxLights];
+        // Lumenite GI parameters:
+        // lumenite0: x = enabled, y = indirectIntensity, z = maxTraceDistance, w = emissiveContribution
+        // lumenite1: xyz = probeOrigin, w = probeSpacing
+        // lumenite2: x = dimX, y = dimY, z = dimZ, w = quality
+        f32 lumenite0[4];
+        f32 lumenite1[4];
+        f32 lumenite2[4];
+        // x = reflections enabled, y = GI resolution scale, z = temporal accumulation,
+        // w = spatial filtering. Kept separate from the probe-grid layout.
+        f32 lumenite3[4];
+        f32 fogColorDensity[4];
+        f32 fogLayer[4];
+        f32 volumeSampling[4];
     };
 
     // Resource creation
@@ -287,6 +306,7 @@ private:
     // Scene content residency (lives as long as the renderer).
     std::unique_ptr<VulkanTextureCache> m_textures;
     std::unique_ptr<VulkanMeshCache> m_meshes;
+    std::unique_ptr<VulkanLumeniteHardware> m_lumeniteHardware;
     std::unique_ptr<VulkanMaterialLayout> m_materialLayout;
     std::unique_ptr<VulkanMaterialPipelines> m_materialPipelines;
     std::unique_ptr<VulkanMaterialSystem> m_materials;  // references the two above
@@ -309,6 +329,7 @@ private:
     VkPhysicalDevice m_physicalDevice = VK_NULL_HANDLE;
     VkDevice m_device = VK_NULL_HANDLE;
     VkQueue m_graphicsQueue = VK_NULL_HANDLE;
+    bool m_hardwareRayTracing = false;
     uint32_t m_graphicsQueueFamilyIndex = 0;
     VulkanUIPass& m_uiPass;
     std::string m_shaderDir;
@@ -339,6 +360,26 @@ private:
     // Deferred lighting: all scene lights in a storage buffer (clustered culling
     // consumes this in Task 6). Forward pass still uses LightingUBO.lights[16].
     std::array<GpuBuffer, kFrameSlots> m_lightBuffers{};
+    static constexpr u32 kMaxLumeniteProbes = 24u * 16u * 24u;
+    std::array<GpuBuffer, kFrameSlots> m_lumeniteProbeBuffers{};
+
+    // LumeX billboard particle rendering
+    bool CreateLumeXResources();
+    void DestroyLumeXResources();
+    void RecordLumeXParticles(const SceneView& source, const Math::Mat4& viewMatrix,
+                              const Math::Mat4& viewProjMatrix);
+    static constexpr u32 kMaxLumeXParticles = 16384u;
+    VkDescriptorSetLayout m_lumexSetLayout = VK_NULL_HANDLE;
+    VkPipelineLayout m_lumexLayout = VK_NULL_HANDLE;
+    VkPipeline m_lumexPipeline = VK_NULL_HANDLE;
+    VkDescriptorPool m_lumexPool = VK_NULL_HANDLE;
+    std::array<VkDescriptorSet, kFrameSlots> m_lumexSets{};
+    std::array<GpuBuffer, kFrameSlots> m_lumexParticleBuffers{};
+    std::array<GpuBuffer, kFrameSlots> m_lumexAliveBuffers{};
+    VkImage m_lumexSpriteImage = VK_NULL_HANDLE;
+    VkDeviceMemory m_lumexSpriteMemory = VK_NULL_HANDLE;
+    VkImageView m_lumexSpriteView = VK_NULL_HANDLE;
+    VkSampler m_lumexSpriteSampler = VK_NULL_HANDLE;
 
     // Command resources
     VkCommandPool m_commandPool = VK_NULL_HANDLE;
@@ -375,6 +416,7 @@ private:
     std::unique_ptr<VulkanGridPass> m_gridPass;
     std::unique_ptr<VulkanOverlayLinePass> m_overlayPass;  // editor gizmo lines
     std::unique_ptr<VulkanOverlayLinePass> m_depthLinePass;  // depth-tested world lines (DebugDraw)
+    std::unique_ptr<VulkanOverlaySurfacePass> m_overlaySurfacePass;
     // Selected-actor outline (its own module, Vulkan/Selection).
     std::unique_ptr<VulkanSelectionOutlinePass> m_selectionPass;
 

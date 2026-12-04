@@ -74,6 +74,9 @@ struct CompiledMaterialGpu {
     GpuPostProcessLocation ppLocation = GpuPostProcessLocation::BeforeTonemapping;
     i32 ppPriority = 0;
     std::vector<GpuTextureBinding> textures;
+    // Constant BaseColor parameter for hardware GI hit shading. Graphs whose
+    // color is computed per pixel still need their dedicated ray evaluation.
+    Math::Vec3 rayAlbedo{0.82f, 0.82f, 0.85f};
 
     bool HasPass(GpuPass pass) const { return passes[static_cast<usize>(pass)].has_value(); }
 };

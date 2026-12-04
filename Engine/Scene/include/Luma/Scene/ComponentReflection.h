@@ -129,6 +129,18 @@ const TypeInfo<AnimationBlueprintComponent>& GetTypeInfo<AnimationBlueprintCompo
 template <>
 const TypeInfo<CharacterControllerComponent>& GetTypeInfo<CharacterControllerComponent>();
 template <>
+const TypeInfo<NavMeshBoundsVolumeComponent>& GetTypeInfo<NavMeshBoundsVolumeComponent>();
+template <>
+const TypeInfo<NavigationModifierComponent>& GetTypeInfo<NavigationModifierComponent>();
+template <>
+const TypeInfo<NavigationObstacleComponent>& GetTypeInfo<NavigationObstacleComponent>();
+template <>
+const TypeInfo<NavigationLinkComponent>& GetTypeInfo<NavigationLinkComponent>();
+template <>
+const TypeInfo<NavigationAgentComponent>& GetTypeInfo<NavigationAgentComponent>();
+template <>
+const TypeInfo<PathFollowingComponent>& GetTypeInfo<PathFollowingComponent>();
+template <>
 const TypeInfo<SkeletonJointComponent>& GetTypeInfo<SkeletonJointComponent>();
 template <>
 const TypeInfo<CanvasComponent>& GetTypeInfo<CanvasComponent>();

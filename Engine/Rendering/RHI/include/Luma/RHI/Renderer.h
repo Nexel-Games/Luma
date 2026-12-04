@@ -171,6 +171,14 @@ struct LineVertex {
     Math::Vec3 color;
 };
 
+// A translucent, depth-tested world-space triangle for editor previews. Feature
+// systems supply this geometry; the renderer remains feature-agnostic.
+struct OverlaySurfaceVertex {
+    Math::Vec3 position;
+    Math::Vec3 color;
+    f32 alpha = 1.0f;
+};
+
 // Procedural sky parameters. Fed by the Environment feature (an Environment
 // entity's EnvironmentComponent); the backend renders a physically based
 // single-scattering atmosphere (Rayleigh + Mie + ozone) as a fullscreen
@@ -286,16 +294,65 @@ enum class ViewMode : u8 {
     WorldNormal,
     Roughness,
     Metallic,
+    // Lumenite GI debug visualizations
+    IndirectLightingOnly,
+    ProbeCoverage,
+    RadianceRepresentation,
+    GIUpdateRegions,
+    TemporalHistory,
+    PerformanceMetrics,
 };
 inline bool BypassesPostProcess(ViewMode m) {
     return m == ViewMode::Unlit || m >= ViewMode::BaseColor;
 }
 
+struct LumeniteParams {
+    bool enabled = false;
+    u32 quality = 2;
+    u32 debugMode = 0;
+    f32 indirectIntensity = 1.0f;
+    f32 indirectDistance = 40.0f;
+    f32 maxTraceDistance = 30.0f;
+    f32 emissiveContribution = 1.0f;
+    f32 resolutionScale = 0.5f;
+    bool temporalAccumulation = true;
+    f32 historyRejection = 0.25f;
+    bool spatialFiltering = true;
+    Math::Vec3 probeOrigin{0.0f, 0.0f, 0.0f};
+    f32 probeSpacing = 2.5f;
+    u32 probeDimX = 0;
+    u32 probeDimY = 0;
+    u32 probeDimZ = 0;
+    const Math::Vec4* probeIrradiance = nullptr;
+    u32 probeCount = 0;
+};
+
+struct LumeXSpriteParticle {
+    Math::Vec3 position{0.0f, 0.0f, 0.0f};
+    f32 normalizedAge = 0.0f;
+    Math::Vec4 color{1.0f, 1.0f, 1.0f, 1.0f};
+    Math::Vec2 size{0.25f, 0.25f};
+    f32 rotation = 0.0f;
+    f32 seed = 0.0f;
+};
+
+struct FogParams {
+    Math::Vec3 scatteringColor{};
+    f32 density = 0;
+    f32 height = 0;
+    f32 falloff = 0;
+    f32 anisotropy = 0;
+    f32 maxDistance = 0;
+    u32 steps = 0;
+};
+
 struct SceneView {
+    FogParams fog;
     SkyParams sky;
     GridParams grid;
     LightingParams lighting;
     PostProcessParams postProcess;
+    LumeniteParams lumenite;
     ViewMode viewMode = ViewMode::Lit;
 
     Math::Mat4 view = Math::Mat4::Identity();
@@ -318,6 +375,13 @@ struct SceneView {
     // Lines drawn on top without depth testing (e.g. transform gizmos).
     const LineVertex* overlayLines = nullptr;
     u32 overlayLineVertexCount = 0;
+
+    const OverlaySurfaceVertex* overlaySurfaces = nullptr;
+    u32 overlaySurfaceVertexCount = 0;
+
+    // LumeX active sprite particles for billboard rendering.
+    const LumeXSpriteParticle* particles = nullptr;
+    u32 particleCount = 0;
 };
 
 class Renderer {

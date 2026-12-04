@@ -377,6 +377,10 @@ const UIDrawData& Context::EndFrame() {
         m_draw.MoveCommandsToBack(m_modalCmdBegin, m_modalCmdEnd);
         m_modalLift = false;
     }
+    if (m_popupLift) {
+        m_draw.MoveCommandsToBack(m_popupCmdBegin, m_popupCmdEnd);
+        m_popupLift = false;
+    }
     // Overlay pass: the open menu draws last (on top of every panel, with
     // the clip stack unwound) using the real input hidden from widgets.
     RestoreInput();
@@ -1814,10 +1818,26 @@ int Context::MenuPopup(u64 id, const Rect& anchor,
 
     int clicked = -1;
     if (open) {
+        // Draw above enclosing panel clips / later list rows: absolute clip
+        // while recording, then lift the command range at EndFrame.
+        m_draw.BreakBatch();
+        m_popupCmdBegin = m_draw.CommandCount();
+        m_draw.PushClipAbsolute({0.0f, 0.0f, m_displayW, m_displayH});
         // Compute menu rect: stack items below the anchor.
-        f32 itemH = anchor.h;
+        f32 itemH = std::max(22.0f, anchor.h);
         f32 totalH = itemH * static_cast<f32>(items.size());
-        Rect menu{anchor.x, anchor.Bottom() + 2.0f, anchor.w, totalH};
+        f32 menuW = 120.0f;
+        for (const MenuItem& mi : items) {
+            const f32 labelW = m_uiFont.Measure(mi.label).x +
+                m_theme.space.lg + m_theme.size.iconMd + m_theme.space.lg;
+            menuW = std::max(menuW, labelW);
+        }
+        // Match narrow anchors (buttons / fields); ignore full-row anchors so
+        // right-click menus stay compact instead of spanning the list.
+        if (anchor.w > menuW && anchor.w < 220.0f) menuW = anchor.w;
+        Rect menu{anchor.x, anchor.Bottom() + 2.0f, menuW, totalH};
+        if (menu.Right() > m_displayW) menu.x = std::max(0.0f, m_displayW - menu.w);
+        if (menu.Bottom() > m_displayH) menu.y = std::max(0.0f, anchor.y - totalH - 2.0f);
         m_draw.AddRectShadow(menu, m_theme.radius.md, 0.4f, 10.0f);
         m_draw.AddRectFilledRounded(menu, m_theme.surface4, m_theme.radius.md);
         m_draw.AddRectOutline(menu, m_theme.outline, m_theme.border.hairline);
@@ -1861,6 +1881,10 @@ int Context::MenuPopup(u64 id, const Rect& anchor,
         } else if (clicked >= 0) {
             m_openPopup = 0;
         }
+        m_draw.PopClip();
+        m_popupCmdEnd = m_draw.CommandCount();
+        m_draw.BreakBatch();
+        m_popupLift = true;
     }
     return clicked;
 }

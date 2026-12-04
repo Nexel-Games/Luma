@@ -1,4 +1,6 @@
 #include "Luma/Asset/AssetTypeRegistry.h"
+
+#include "Luma/Asset/LumeXThumbnailRenderer.h"
 #include "Luma/Asset/ThumbnailRenderer.h"
 #include "Luma/Core/Log.h"
 #include "Luma/Asset/MaterialThumbnailRenderer.h"
@@ -114,6 +116,21 @@ RegistrationSet RegisterBuiltinAssetTypes(AssetTypeRegistry& registry) {
         if (ctx.openCanvas) ctx.openCanvas(path);
     };
     add(std::move(canvas));
+    AssetTypeDesc lumex{"lumex", "LumeX Effect", "Shader", "Engine", {"lumex", "lmuex"},
+                        AssetType::LumeX, ".lumex", "VFX", "VFX"};
+    lumex.dragType = "asset/lumex";
+    lumex.createThumbnailRenderer = [] { return std::make_unique<LumeXThumbnailRenderer>(); };
+    lumex.open = [](const std::filesystem::path& path, const AssetOpenContext& ctx) {
+        if (ctx.openLumeX) ctx.openLumeX(path);
+    };
+    add(std::move(lumex));
+    AssetTypeDesc xgraph{"xgraph", "XGraph Blueprint", "Script", "Engine", {"lxgraph"},
+                         AssetType::XGraph, ".lxgraph", "Programming", "XGraph"};
+    xgraph.dragType = "asset/xgraph";
+    xgraph.open = [](const std::filesystem::path& path, const AssetOpenContext& ctx) {
+        if (ctx.openXGraph) ctx.openXGraph(path);
+    };
+    add(std::move(xgraph));
     AssetTypeDesc skeletalMesh{"skeletal-mesh", "Skeletal Mesh", "SkeletalMesh", "Engine",
                                {"lskmesh"}, AssetType::SkeletalMesh, ".lskmesh", "Meshes",
                                "SkeletalMeshes"};

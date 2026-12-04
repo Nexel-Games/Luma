@@ -6,6 +6,7 @@
 #include <tuple>
 #include "Luma/Core/Log.h"
 #include "Luma/Scene/Components.h"
+#include "Luma/Scene/NavigationSceneSystem.h"
 #include "Luma/Scene/SceneSerializer.h"
 
 namespace Luma {
@@ -70,6 +71,55 @@ public:
     }
 };
 
+class NavigationSceneSystem final : public ISceneSystem {
+public:
+    std::string_view Id() const override { return "Engine.Navigation"; }
+    void OnPlayBegin(Scene& scene) override { BuildNavigation(scene); }
+    void OnPlayEnd(Scene& scene) override { ClearNavigation(scene); }
+};
+
+class PathFollowingSystem final : public ISceneSystem {
+public:
+    std::string_view Id() const override { return "Engine.PathFollowing"; }
+    void FixedUpdate(Scene& scene, f64 seconds) override {
+        if (!std::isfinite(seconds) || seconds < 0.0) return;
+        auto& registry = scene.Registry();
+        for (auto [entity, agent, follower, transform] : registry.view<NavigationAgentComponent, PathFollowingComponent, TransformComponent>().each()) {
+            if (!agent.moveRequested || follower.paused || !agent.hasValidPath) continue;
+            if (follower.currentWaypoint >= agent.pathPoints.size()) {
+                agent.moveRequested = false; agent.hasValidPath = false;
+                agent.remainingDistance = 0.0f; agent.movementStatus = NavigationMovementStatus::Completed;
+                continue;
+            }
+            const Math::Vec3 target = agent.pathPoints[follower.currentWaypoint];
+            Math::Vec3 delta = target - transform.position;
+            delta.y = 0.0f;
+            const f32 distance = std::sqrt(Math::Dot(delta, delta));
+            if (distance <= agent.acceptanceRadius) { ++follower.currentWaypoint; continue; }
+            if (registry.all_of<CharacterControllerComponent>(entity)) {
+                auto& movement = registry.get<CharacterControllerComponent>(entity);
+                movement.inputRight = delta.x / distance;
+                movement.inputForward = delta.z / distance;
+                movement.moveSpeed = agent.maxMovementSpeed;
+                movement.playerControlled = true; // accepts system-provided input
+                agent.movementStatus = NavigationMovementStatus::Moving;
+            } else {
+                agent.movementStatus = NavigationMovementStatus::Failed;
+                agent.moveRequested = false; agent.hasValidPath = false;
+                continue;
+            }
+            agent.remainingDistance = distance;
+            if (distance >= follower.lastRemainingDistance - 0.001f) follower.secondsWithoutProgress += static_cast<f32>(seconds);
+            else follower.secondsWithoutProgress = 0.0f;
+            follower.lastRemainingDistance = distance;
+            if (follower.secondsWithoutProgress >= follower.stuckTimeout) {
+                agent.movementStatus = NavigationMovementStatus::Failed;
+                agent.moveRequested = false; agent.hasValidPath = false;
+            }
+        }
+    }
+};
+
 }  // namespace
 
 void SceneSystemRegistry::Entry::End(Scene& scene) {
@@ -122,6 +172,10 @@ SceneSystemRegistry& SceneSystems() {
         registry.Register(std::make_unique<AnimationPlayerSystem>(), 0);
     static RegistrationToken characterController =
         registry.Register(std::make_unique<CharacterControllerSystem>(), 10);
+    static RegistrationToken navigation =
+        registry.Register(std::make_unique<NavigationSceneSystem>(), -10);
+    static RegistrationToken pathFollowing =
+        registry.Register(std::make_unique<PathFollowingSystem>(), 5);
     return registry;
 }
 

@@ -198,6 +198,8 @@ struct PanelContext {
     std::function<bool(const std::string&)> isSkeletalMesh;
     std::function<std::vector<std::string>()> listAnimations;
     std::function<std::vector<std::string>()> listAnimationBlueprints;
+    // Virtual paths of every XGraph Blueprint asset.
+    std::function<std::vector<std::string>()> listXGraphs;
     // Resolves a skeleton virtual path to its associated preview skeletal mesh.
     std::function<std::string(const std::string& skeletonPath)> previewMeshForSkeleton;
     // Resolves a virtual asset path to its on-disk package file.
@@ -230,6 +232,8 @@ struct PanelContext {
     // Opens an asset's editor (e.g. a Material Editor tab).
     std::function<void(const std::string& assetPath)> onOpenAsset;
     std::function<void(const std::filesystem::path&)> onOpenCanvas;
+    std::function<void(const std::filesystem::path&)> onOpenLumeX;
+    std::function<void(const std::filesystem::path&)> onOpenXGraph;
     // Opens an asset in a named editor ("instance" = Material Instance
     // Editor, "material" = node-graph Material Editor): Open With.
     std::function<void(const std::string& assetPath, const std::string& editor)> onOpenAssetWith;
@@ -261,7 +265,10 @@ struct PanelContext {
     // Content Browser material workflows (each saves the asset and opens it).
     std::function<void(const std::filesystem::path& folder)> onCreateMaterial;
     std::function<void(const std::filesystem::path& folder)> onCreateCanvas;
+    std::function<void(const std::filesystem::path& folder)> onCreateLumeX;
     std::function<void(const std::filesystem::path& folder)> onCreateAnimationBlueprint;
+    std::function<void(const std::filesystem::path& folder)> onCreateXGraph;
+    std::function<void(const std::filesystem::path& folder)> onCreateInputAsset;
     std::function<void(const std::string& parent, const std::filesystem::path& folder)>
         onCreateMaterialInstance;
     // Builds a material from the texture set `texture` belongs to.

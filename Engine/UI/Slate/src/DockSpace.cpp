@@ -424,8 +424,14 @@ void DockSpace::DrawNode(Context& ctx, Node* n) {
     if (dragging) m_splitterDragging = true;  // ratio being changed this frame
     n->a->rect = aRect;
     n->b->rect = bRect;
+    // Splitter hit regions overlap the adjoining leaves so they are easy to
+    // grab. Once a splitter owns the press, keep that press (and the drag)
+    // from reaching a child canvas or list: graph canvases would otherwise
+    // start a marquee selection while their panel is being resized.
+    const bool suspendChildren = dragging && ctx.SuspendInput();
     DrawNode(ctx, n->a.get());
     DrawNode(ctx, n->b.get());
+    ctx.ResumeInput(suspendChildren);
 
     // Separator drawn on top of the panels (they fill their rects and would
     // otherwise cover the splitter's own line). Accent while hovered/dragging.

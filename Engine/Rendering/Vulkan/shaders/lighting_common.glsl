@@ -53,6 +53,13 @@ layout(set = LUMA_LIGHTING_SET, binding = LUMA_LIGHTING_BINDING) uniform Lightin
     mat4  cascadeViewProj[MAX_CASCADES];
     AtmosphereParams atmo;
     Light lights[MAX_LIGHTS];
+    vec4  lumenite0;    // x = enabled, y = indirectIntensity, z = maxTraceDistance, w = emissiveContribution
+    vec4  lumenite1;    // xyz = probeOrigin, w = probeSpacing
+    vec4  lumenite2;    // x = dimX, y = dimY, z = dimZ, w = quality
+    vec4  lumenite3;    // x = reflections, y = resolution scale, z = temporal, w = spatial filter
+    vec4 fogColorDensity;
+    vec4 fogLayer;
+    vec4 volumeSampling;
 } lighting;
 
 // Light source. The deferred pass defines LUMA_USE_LIGHT_SSBO and reads every
@@ -499,6 +506,9 @@ vec3 LumaSurfaceLighting(vec3 worldPos, vec3 N, vec3 V, vec3 albedo, float metal
             diffuseIBL = SkyIrradiance(N) * albedo * kdIBL;
             prefiltered = mix(SkyEnv(R), SkyIrradiance(N), roughness);
         }
+#ifdef LUMA_TRACE_REFLECTION
+        traceReflection(worldPos + N*0.005, R, roughness, prefiltered);
+#endif
         vec3 specularIBL = prefiltered * (F0 * envBRDF.x + envBRDF.y);
         ambient = (diffuseIBL + specularIBL) * iblScale * ao;
     }

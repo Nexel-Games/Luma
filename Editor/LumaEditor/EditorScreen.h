@@ -24,6 +24,7 @@
 #include "Luma/UI/RuntimeFontProvider.h"
 #include "Luma/UI/LayoutEngine.h"
 #include "Luma/Editor/MaterialSceneBridge.h"
+#include "Luma/LumeX/System/LumeXSceneSystem.h"
 #include "Luma/Editor/PanelRegistry.h"
 #include "Luma/Editor/SettingsPageRegistry.h"
 #include "Luma/Editor/Panels/BackgroundTasks.h"
@@ -42,10 +43,13 @@
 #include "Luma/Editor/Panels/MeshPlacement.h"
 #include "Luma/Editor/Panels/WorldOutliner.h"
 #include "Luma/Editor/Panels/Landscape.h"
+#include "Luma/Core/Registration.h"
+#include "Luma/InputEditor/InputMappingEditor.h"
 #include "EditorHistory.h"
 #include "LandscapeSystem.h"
 #include "MaterialPreview.h"
 #include "AnimationBlueprintEditor.h"
+#include "XGraphEditor.h"
 #include "Luma/MaterialEditors/MaterialGraphEditor.h"
 #include "Luma/MaterialEditors/MaterialInstanceEditor.h"
 #include "PanelContext.h"
@@ -57,6 +61,8 @@
 #include "RigBuilderWindow.h"
 #include "Luma/Plugins/PluginManager.h"
 #include "Luma/CRXSH/Engine/DeformableRenderBridge.h"
+#include "Luma/Waterscape/Render/WaterRenderBridge.h"
+#include "Luma/Lumenite/System/LumeniteSystem.h"
 #include "Luma/Project/Project.h"
 #include "Luma/RHI/DebugDraw.h"
 #include "Luma/RHI/Renderer.h"
@@ -177,6 +183,7 @@ public:
 
     // Handle dropped files from the OS (forwarded to Content Browser)
     void HandleDroppedFiles(const std::vector<std::filesystem::path>& files);
+    void HandleInputEvent(Luma::Event& event);
 
     // "Import to Current Folder": native multi-select picker, then the import
     // window. Dropped files and folders take the same path.
@@ -268,6 +275,8 @@ private:
     void ReportMissingComponentPlugins();
     bool LoadScene();
     void SaveScene();
+    void GenerateNavigation();
+    void TestSelectedNavigationAgent();
     // File > New Scene: the kind of starting scene to build.
     enum class SceneTemplate { Empty, Basic, Advanced };
     // Replaces the authoring scene with a fresh one of `type`, writes it to a new
@@ -332,6 +341,9 @@ private:
     bool OpenGraphMaterialEditor(const std::string& assetPath, const std::string& editor = {});
     bool OpenAnimationBlueprintEditor(const std::string& assetPath);
     bool OpenCanvasEditor(const std::filesystem::path& file);
+    bool OpenInputMappingEditor(const std::filesystem::path& file);
+    bool SaveInputMappingEditor(const std::filesystem::path& file, std::string* error);
+    void CreateInputAsset(const std::filesystem::path& folder);
     CanvasEditor::CanvasEditor* VisibleCanvasEditor();
     TextureHandle CanvasPreviewTexture(std::string_view path);
     void DrawWorldSpaceCanvases(Slate::Context& ui, const Slate::Rect& viewport);
@@ -339,6 +351,8 @@ private:
                                      u32 width, u32 height, std::string* name);
     bool CreateCanvasAsset(const std::filesystem::path& folder, Entity assignTo = kNullEntity,
                            std::string name = "NewCanvas");
+    bool CreateLumeXAsset(const std::filesystem::path& folder, std::string name = "FX_NewEffect");
+    bool OpenLumeXEditor(const std::filesystem::path& file);
     void OpenCanvasActor(Entity entity);
     void DrawCanvasCreationDialog(Slate::Context& ui);
     MaterialEditors::MaterialEditorServices MakeMaterialEditorServices();
@@ -349,6 +363,7 @@ private:
     TextureHandle AssetThumbnail(const std::string& assetPath);
     // Content Browser material workflows.
     void CreateMaterialAsset(const std::filesystem::path& folder);
+    void CreateXGraphAsset(const std::filesystem::path& folder);
     void BeginCreateAnimationBlueprintAsset(const std::filesystem::path& folder);
     bool CreateAnimationBlueprintAsset(const std::filesystem::path& folder,
                                        const std::string& skeletonAsset);
@@ -371,6 +386,7 @@ private:
     // Edit → Plugins: the plugin browser in its own window (docks into the window row).
     void OpenPluginsWindow();
     void OpenCodeEditor();
+    void OpenXGraphEditor(const std::filesystem::path& file = {});
     void OpenRigBuilder();
     // The Rubik Iso branding face ("LUMA PLUGINS", "LUMA CODE"), loaded once.
     const Slate::Font* BrandFont();
@@ -526,6 +542,20 @@ private:
     // cloth/soft-body surfaces to the renderer each Play frame.
     RegistrationSet m_physicsRegistrations;
     CrxshDeformableRenderer m_crxshDeformables;
+    RegistrationSet m_waterscapeRegistrations;
+    RegistrationSet m_waterscapeActorRegistrations;
+    Waterscape::WaterRenderBridge m_waterRender;
+    f64 m_waterTime = 0.0;
+    bool m_cameraUnderwater = false;
+    RegistrationSet m_lumeniteRegistrations;
+    RegistrationSet m_lumeniteActorRegistrations;
+    Lumenite::LumeniteSystem m_lumeniteSystem;
+    Lumenite::LumeniteRenderData m_lumeniteRenderData;
+    RegistrationSet m_lumeXRegistrations;
+    RegistrationSet m_lumeXActorRegistrations;
+    LumeX::LumeXSceneSystem m_lumeXPreviewSystem;
+    std::vector<LumeX::RenderParticleSprite> m_lumexScratchSprites;
+    std::vector<LumeXSpriteParticle> m_lumexRenderSprites;
 
     // Project Settings: the Maps & Modes page's values, the Config/ store and the
     // window (Edit -> Project Settings).
@@ -545,6 +575,9 @@ private:
     // Content/Engine) and the bridge that makes the scene's materials, meshes
     // and textures resident in the renderer.
     AssetPathResolver m_assetPaths;
+    // Declared after m_assetPaths so it unregisters (stopping any play session)
+    // while the resolver the XGraph scene system borrows is still alive.
+    RegistrationSet m_xgraphRegistrations;
     // Prefabs already reported missing (warned once until they are back).
     std::set<std::string> m_missingPrefabs;
     // "LUMA PLUGINS" branding face (Rubik Iso), loaded when the Plugins window first opens.
@@ -574,6 +607,7 @@ private:
     std::unordered_map<u32, AnimationBlueprintPreviewRuntime> m_animationBlueprintPreviews;
     std::vector<LineVertex> m_overlayLines;  // gizmo + DebugDraw overlay, this frame
     std::vector<LineVertex> m_debugLines;    // DebugDraw depth-tested lines, this frame
+    std::vector<OverlaySurfaceVertex> m_navigationSurface;  // baked navmesh, this frame
     VFS::FileWatcher m_assetWatcher;
     std::unordered_set<std::string> m_watchedFiles;
     usize m_watchedRegistrySize = 0;
@@ -587,7 +621,9 @@ private:
     std::vector<std::unique_ptr<Editor::Panels::MaterialEditorPanel>> m_materialEditors;
     std::vector<std::unique_ptr<MaterialEditors::MaterialGraphEditor>> m_graphEditors;
     std::vector<std::unique_ptr<AnimationBlueprintEditor>> m_animationBlueprintEditors;
+    std::unique_ptr<XGraphEditor> m_xgraphEditor;
     std::vector<std::unique_ptr<CanvasEditor::CanvasEditor>> m_canvasEditors;
+    std::vector<std::unique_ptr<InputEditor::InputMappingEditor>> m_inputEditors;
     std::unique_ptr<UI::RuntimeFontProvider> m_canvasFonts;
     std::unordered_map<std::string, TextureHandle> m_canvasTextures;
     struct ViewportCanvas {
@@ -623,6 +659,7 @@ private:
     std::string m_closingWindow;                // its asset window id ("" = a dock tab)
     // Asset editor windows (window row above the toolbar; Home = level editor).
     Editor::AssetWindowManager m_windows;
+    RegistrationToken m_inputAssetRegistration;
     Slate::Rect m_windowWorkArea{0, 60, 1280, 640};  // under the row, above the status bar
     std::vector<std::string> m_editorsToDelete;  // closed tabs, freed after the dock draws
     bool m_showAnimationBlueprintDialog = false;

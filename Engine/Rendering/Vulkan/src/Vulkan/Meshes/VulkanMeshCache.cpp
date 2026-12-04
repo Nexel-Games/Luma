@@ -6,8 +6,9 @@
 namespace Luma {
 
 VulkanMeshCache::VulkanMeshCache(VkPhysicalDevice physical, VkDevice device, VkQueue queue,
-                                 u32 queueFamily)
-    : m_physical(physical), m_device(device), m_queue(queue) {
+                                 u32 queueFamily, bool hardwareRayTracing)
+    : m_physical(physical), m_device(device), m_queue(queue),
+      m_hardwareRayTracing(hardwareRayTracing) {
     VkCommandPoolCreateInfo info{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
     info.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
     info.queueFamilyIndex = queueFamily;
@@ -21,6 +22,7 @@ VulkanMeshCache::~VulkanMeshCache() {
     if (m_device == VK_NULL_HANDLE) return;
     vkQueueWaitIdle(m_queue);
     for (Entry& e : m_entries) Destroy(e);
+    for (RetiredBuffer& retired : m_retired) DestroyBuffer(m_device, retired.buffer);
     if (m_pool) vkDestroyCommandPool(m_device, m_pool, nullptr);
 }
 
@@ -72,11 +74,15 @@ MeshHandle VulkanMeshCache::Upload(u64 key, const MeshData& mesh) {
     if (sections.empty()) sections.push_back({0, indexCount, {}});
 
     Entry entry;
+    const VkBufferUsageFlags rayTracingInputUsage = m_hardwareRayTracing
+        ? VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
+              VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR
+        : 0;
     entry.mesh.vertices = UploadBuffer(mesh.vertices.data(),
                                        sizeof(MeshVertex) * mesh.vertices.size(),
-                                       VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
+                                       VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | rayTracingInputUsage);
     entry.mesh.indices = UploadBuffer(mesh.indices.data(), sizeof(u32) * mesh.indices.size(),
-                                      VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
+                                      VK_BUFFER_USAGE_INDEX_BUFFER_BIT | rayTracingInputUsage);
     if (!entry.mesh.vertices.buffer || !entry.mesh.indices.buffer) {
         LUMA_LOG_ERROR("MeshCache", "Failed to allocate GPU buffers for a mesh");
         Destroy(entry);
@@ -157,7 +163,10 @@ bool VulkanMeshCache::SetLods(MeshHandle handle, const std::vector<MeshLodData>&
         gpu.screenSize = lod.screenSize;
         if (!lod.indices.empty()) {
             gpu.indices = UploadBuffer(lod.indices.data(), sizeof(u32) * lod.indices.size(),
-                                       VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
+                                       VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
+                                           (m_hardwareRayTracing ? VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
+                                                                      VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR
+                                                                 : 0));
             if (!gpu.indices.buffer) {
                 LUMA_LOG_ERROR("MeshCache", "Failed to allocate a LOD index buffer");
                 for (GpuMesh::Lod& done : uploaded) DestroyBuffer(m_device, done.indices);
@@ -198,9 +207,15 @@ bool VulkanMeshCache::Update(MeshHandle handle, const MeshData& mesh) {
     if (sections.empty()) sections.push_back({0, indexCount, {}});
 
     GpuBuffer newVertices = UploadBuffer(mesh.vertices.data(), sizeof(MeshVertex) * mesh.vertices.size(),
-                                         VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
+                                         VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |
+                                             (m_hardwareRayTracing ? VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
+                                                                        VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR
+                                                                   : 0));
     GpuBuffer newIndices = UploadBuffer(mesh.indices.data(), sizeof(u32) * mesh.indices.size(),
-                                        VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
+                                        VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
+                                            (m_hardwareRayTracing ? VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
+                                                                       VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR
+                                                                  : 0));
     if (!newVertices.buffer || !newIndices.buffer) {
         LUMA_LOG_ERROR("MeshCache", "Failed to allocate GPU buffers for a dynamic mesh update");
         DestroyBuffer(m_device, newVertices);

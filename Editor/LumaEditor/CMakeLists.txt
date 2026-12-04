@@ -14,6 +14,8 @@ add_executable(LumaEditor
     AnimationBlueprintPreview.cpp
     AnimationBlueprintDetails.cpp
     AnimationBlueprintGraphModel.cpp
+    XGraphGraphModel.cpp
+    XGraphEditor.cpp
     MaterialPreview.cpp)
 
 # EditorScreen.cpp is very large and reached the COFF per-object section limit
@@ -35,6 +37,9 @@ target_include_directories(LumaEditor
 target_link_libraries(LumaEditor
     PRIVATE Luma::Core Luma::Math Luma::Platform Luma::RenderVulkan Luma::Slate
             Luma::CRXSHEngine
+            Luma::Waterscape
+            Luma::Lumenite
+            Luma::LumeX
             Luma::Project Luma::Plugins Luma::EditorPlugins Luma::CodeEditor Luma::ProjectBrowser Luma::Grid Luma::Scene
             Luma::Gizmo Luma::VFS Luma::Asset Luma::Renderer Luma::Mesh
             Luma::PanelWorldOutliner Luma::PanelLandscape Luma::PanelViewport Luma::PanelInspector
@@ -44,7 +49,7 @@ target_link_libraries(LumaEditor
             Luma::PanelProjectSettings Luma::PanelPreferences
             Luma::Material Luma::AssetImport Luma::MaterialBridge Luma::PanelMaterialEditor
             Luma::MaterialEditors Luma::GraphEditor Luma::AssetWindows
-            Luma::CanvasEditor
+            Luma::CanvasEditor Luma::InputEditor Luma::XGraph
             Luma::Profiling Luma::GraphicsSettings Luma::Rig Luma::Terrain
             Vulkan::Vulkan)  # main.cpp drives VulkanDeferredRenderer directly
 

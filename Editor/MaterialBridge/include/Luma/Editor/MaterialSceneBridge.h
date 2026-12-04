@@ -168,6 +168,18 @@ public:
     MaterialHandle AssetBlendHandle(const std::string& basePath,
                                     const Material::AssetBlendSettings& settings) const;
 
+    // Compiles (once) and updates the default "Waterscape Lit" translucent +
+    // refractive water surface material, using Waterscape's optical parameters.
+    MaterialHandle EnsureWaterscapeLitMaterial(SceneRenderer& renderer,
+                                               const Material::MaterialLibrary& library,
+                                               const MaterialParameterBlock& params);
+
+    // Compiles (once) and updates the native "Waterscape Underwater" post-process
+    // material (BeforeTonemapping), using Waterscape's underwater parameters.
+    MaterialHandle EnsureWaterscapeUnderwaterMaterial(SceneRenderer& renderer,
+                                                      const Material::MaterialLibrary& library,
+                                                      const MaterialParameterBlock& params);
+
     // Shader compiles run on worker threads; Sync lands finished ones. This
     // blocks until every pending compile has landed (previews, thumbnails).
     void FinishCompiles(SceneRenderer& renderer, Material::MaterialLibrary& library);
@@ -257,6 +269,12 @@ private:
     std::unordered_map<std::string, MaterialEntry> m_materials;  // by slot key
     std::unordered_map<u32, MaterialHandle> m_flatMaterials;     // editor flat colours (0xRRGGBB)
     std::unordered_map<u64, MaterialHandle> m_assetBlendMaterials;  // landscape asset-blend variants
+    MaterialHandle m_waterscapeLitMaterial = kInvalidHandle;
+    MaterialParameterBlock m_waterscapeLitParams;
+    bool m_waterscapeLitFailed = false;
+    MaterialHandle m_waterscapeUnderwaterMaterial = kInvalidHandle;
+    MaterialParameterBlock m_waterscapeUnderwaterParams;
+    bool m_waterscapeUnderwaterFailed = false;
     Material::LandscapeHeightCacheParams m_landscapeCache;       // live height-cache mapping
     bool m_landscapeCacheResident = false;
     Material::LandscapeMaterialSpec m_landscapeTerrainSpec;      // evaluated surface the asset blends to

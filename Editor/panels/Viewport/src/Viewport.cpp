@@ -55,6 +55,12 @@ const char* ViewportPanel::ViewModeName(ViewMode mode) {
         case ViewMode::WorldNormal: return "World Normal";
         case ViewMode::Roughness: return "Roughness";
         case ViewMode::Metallic: return "Metallic";
+        case ViewMode::IndirectLightingOnly: return "GI: Indirect Only";
+        case ViewMode::ProbeCoverage: return "GI: Probe Coverage";
+        case ViewMode::RadianceRepresentation: return "GI: Radiance";
+        case ViewMode::GIUpdateRegions: return "GI: Update Regions";
+        case ViewMode::TemporalHistory: return "GI: Temporal History";
+        case ViewMode::PerformanceMetrics: return "GI: Performance";
     }
     return "Lit";
 }
@@ -131,6 +137,13 @@ std::vector<Slate::MenuEntry> ViewportPanel::BuildViewModeMenu() {
     mode(ViewMode::WorldNormal, Icon::Image, "World-space normals (XYZ as RGB).");
     mode(ViewMode::Roughness, Icon::Image, "G-buffer roughness (black = smooth).");
     mode(ViewMode::Metallic, Icon::Image, "G-buffer metallic (white = metal).");
+    b.BeginSection("Lumenite GI");
+    mode(ViewMode::IndirectLightingOnly, Icon::Light, "Lumenite indirect diffuse illumination only.");
+    mode(ViewMode::ProbeCoverage, Icon::Sphere, "Lumenite probe grid coverage (green = valid, red = excluded).");
+    mode(ViewMode::RadianceRepresentation, Icon::Light, "Lumenite probe radiance field.");
+    mode(ViewMode::GIUpdateRegions, Icon::Image, "Lumenite probe grid cells and update regions.");
+    mode(ViewMode::TemporalHistory, Icon::Image, "Lumenite temporal and screen-space bounce history.");
+    mode(ViewMode::PerformanceMetrics, Icon::Image, "Lumenite GI probe density / cost heatmap.");
     return b.Build();
 }
 
@@ -150,6 +163,9 @@ std::vector<Slate::MenuEntry> ViewportPanel::BuildShowMenu() {
          "Wireframes for CRXSH colliders, character capsules, vehicle wheels and suspension.");
     flag("Deformable Points & Edges", &m_settings.showPhysicsDeformables,
          "Cloth and soft-body simulation points and structural surface edges.");
+    b.BeginSection("Navigation Debug");
+    flag("Navigation", &m_settings.showNavigation,
+         "Generated navigation cells: green walkable and red blocked.");
     b.BeginSection("Post Processing");
     flag("Bloom", &m_settings.showBloom, "Scene bloom (from the active post-process volume).");
     flag("Eye Adaptation", &m_settings.showEyeAdaptation,

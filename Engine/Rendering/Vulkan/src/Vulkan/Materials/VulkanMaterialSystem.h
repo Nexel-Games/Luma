@@ -36,6 +36,7 @@ public:
     // The shader set `handle` draws with (unknown handles: the Default
     // Material). Null when it has none yet.
     const CompiledMaterialGpu* Drawable(MaterialHandle handle) const;
+    Math::Vec3 RayAlbedo(MaterialHandle handle) const;
     // First vec4 of `handle`'s block in the current frame (after Flush).
     u32 ParamOffset(MaterialHandle handle) const;
 

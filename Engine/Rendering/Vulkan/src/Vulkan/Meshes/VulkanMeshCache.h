@@ -34,7 +34,8 @@ struct GpuMesh {
 // once no in-flight frame can still draw them.
 class VulkanMeshCache {
 public:
-    VulkanMeshCache(VkPhysicalDevice physical, VkDevice device, VkQueue queue, u32 queueFamily);
+    VulkanMeshCache(VkPhysicalDevice physical, VkDevice device, VkQueue queue, u32 queueFamily,
+                    bool hardwareRayTracing);
     ~VulkanMeshCache();
 
     VulkanMeshCache(const VulkanMeshCache&) = delete;
@@ -71,6 +72,7 @@ private:
     VkDevice m_device = VK_NULL_HANDLE;
     VkQueue m_queue = VK_NULL_HANDLE;
     VkCommandPool m_pool = VK_NULL_HANDLE;
+    bool m_hardwareRayTracing = false;
 
     std::vector<Entry> m_entries;  // indexed by handle
     std::vector<MeshHandle> m_free;

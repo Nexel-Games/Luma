@@ -29,6 +29,8 @@ enum class AssetType : u8 {
     AnimationClip,
     AnimationBlueprint,
     Canvas,
+    LumeX,
+    XGraph,
     Count,
 };
 

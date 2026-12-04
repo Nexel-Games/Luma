@@ -1225,10 +1225,34 @@ std::vector<Slate::MenuEntry> ContentBrowserPanel::BuildFolderMenu(PanelContext&
     }
     {
         Slate::MenuEntryOptions o;
+        o.enabled = static_cast<bool>(ctx.onCreateLumeX) && !folder.empty();
+        o.tooltip = "Create a LumeX Particle System Asset (.lumex) in this folder.";
+        auto create = ctx.onCreateLumeX;
+        b.AddEntry("LumeX Effect", Icon::Shader,
+                   [create, folder] { if (create) create(folder); }, o);
+    }
+    {
+        Slate::MenuEntryOptions o;
+        o.enabled = static_cast<bool>(ctx.onCreateInputAsset) && !folder.empty();
+        o.tooltip = "Create a Basic Player Input Action Asset (.linput) and open the Input Mapping Editor.";
+        auto create = ctx.onCreateInputAsset;
+        b.AddEntry("Input Action Asset", Icon::File,
+                   [create, folder] { if (create) create(folder); }, o);
+    }
+    {
+        Slate::MenuEntryOptions o;
         o.enabled = static_cast<bool>(ctx.onCreateAnimationBlueprint) && !folder.empty();
         o.tooltip = "Create a Luma Animation Blueprint Graph (.labg) in this folder.";
         auto create = ctx.onCreateAnimationBlueprint;
         b.AddEntry("Animation Blueprint", Icon::File,
+                   [create, folder] { if (create) create(folder); }, o);
+    }
+    {
+        Slate::MenuEntryOptions o;
+        o.enabled = static_cast<bool>(ctx.onCreateXGraph) && !folder.empty();
+        o.tooltip = "Create an XGraph Blueprint (.lxgraph) in this folder and open the XGraph Editor.";
+        auto create = ctx.onCreateXGraph;
+        b.AddEntry("XGraph Blueprint", Icon::Script,
                    [create, folder] { if (create) create(folder); }, o);
     }
     {
@@ -1314,10 +1338,14 @@ std::vector<Slate::MenuEntry> ContentBrowserPanel::BuildAssetMenu(const AssetDat
     if (desc->open) {
         AssetOpenContext openContext;
         openContext.openCanvas = ctx.onOpenCanvas;
+        openContext.openLumeX = ctx.onOpenLumeX;
+        openContext.openXGraph = ctx.onOpenXGraph;
         if (ctx.onOpenAsset && !virtualPath.empty())
             openContext.openMaterial = [open = ctx.onOpenAsset, virtualPath](const auto&) { open(virtualPath); };
         Slate::MenuEntryOptions options;
         options.enabled = asset.type == AssetType::Canvas ? static_cast<bool>(openContext.openCanvas) :
+                          asset.type == AssetType::LumeX ? static_cast<bool>(openContext.openLumeX) :
+                          asset.type == AssetType::XGraph ? static_cast<bool>(openContext.openXGraph) :
                           !isMaterial || static_cast<bool>(openContext.openMaterial);
         b.AddEntry("Open", MenuIconByName(desc->icon), [id = desc->id, path, openContext] {
             if (auto current = AssetTypes().Find(id); current && current->open) current->open(path, openContext);

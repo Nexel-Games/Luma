@@ -1,13 +1,29 @@
 #include "Vulkan/VulkanDevice.h"
 
 #include <cstring>
+#include <cstdlib>
+#include <iterator>
 #include <set>
 #include <vector>
 
 namespace Luma {
 namespace {
 
-const char* kDeviceExtensions[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
+const char* kRequiredDeviceExtensions[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
+
+// All of these extensions and their matching feature bits are required before
+// the renderer can build acceleration structures or submit a ray tracing
+// pipeline.  They are intentionally treated as an all-or-nothing optional
+// capability: enabling only part of the set is not useful and would turn a
+// graceful Lumenite fallback into a device-creation failure.
+const char* kRayTracingDeviceExtensions[] = {
+    VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME,
+    VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME,
+    VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME,
+    VK_KHR_RAY_QUERY_EXTENSION_NAME,
+    VK_KHR_SPIRV_1_4_EXTENSION_NAME,
+    VK_KHR_SHADER_FLOAT_CONTROLS_EXTENSION_NAME,
+};
 
 QueueFamilyIndices FindQueueFamilies(VkPhysicalDevice device,
                                      VkSurfaceKHR surface) {
@@ -30,23 +46,56 @@ QueueFamilyIndices FindQueueFamilies(VkPhysicalDevice device,
     return indices;
 }
 
-bool SupportsExtensions(VkPhysicalDevice device) {
+bool HasExtension(const std::vector<VkExtensionProperties>& available, const char* name) {
+    for (const auto& ext : available) {
+        if (std::strcmp(ext.extensionName, name) == 0) return true;
+    }
+    return false;
+}
+
+std::vector<VkExtensionProperties> EnumerateExtensions(VkPhysicalDevice device) {
     u32 count = 0;
     vkEnumerateDeviceExtensionProperties(device, nullptr, &count, nullptr);
     std::vector<VkExtensionProperties> available(count);
     vkEnumerateDeviceExtensionProperties(device, nullptr, &count,
                                          available.data());
-    for (const char* required : kDeviceExtensions) {
-        bool found = false;
-        for (const auto& ext : available) {
-            if (std::strcmp(ext.extensionName, required) == 0) {
-                found = true;
-                break;
-            }
-        }
-        if (!found) return false;
+    return available;
+}
+
+bool SupportsRequiredExtensions(VkPhysicalDevice device) {
+    const auto available = EnumerateExtensions(device);
+    for (const char* required : kRequiredDeviceExtensions) {
+        if (!HasExtension(available, required)) return false;
     }
     return true;
+}
+
+bool SupportsRayTracing(VkPhysicalDevice device) {
+    const auto available = EnumerateExtensions(device);
+    for (const char* required : kRayTracingDeviceExtensions) {
+        if (!HasExtension(available, required)) return false;
+    }
+
+    VkPhysicalDeviceRayTracingPipelineFeaturesKHR rayTracing{};
+    rayTracing.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_FEATURES_KHR;
+    VkPhysicalDeviceAccelerationStructureFeaturesKHR acceleration{};
+    acceleration.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR;
+    VkPhysicalDeviceRayQueryFeaturesKHR query{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR};
+    rayTracing.pNext = &query;
+    acceleration.pNext = &rayTracing;
+    VkPhysicalDeviceVulkan12Features features12{};
+    features12.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
+    features12.pNext = &acceleration;
+    VkPhysicalDeviceFeatures2 features{};
+    features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+    features.pNext = &features12;
+    vkGetPhysicalDeviceFeatures2(device, &features);
+    return features.features.shaderStorageImageExtendedFormats == VK_TRUE &&
+           query.rayQuery == VK_TRUE && features.features.shaderInt64 == VK_TRUE &&
+           features12.bufferDeviceAddress == VK_TRUE &&
+           features12.scalarBlockLayout == VK_TRUE &&
+           acceleration.accelerationStructure == VK_TRUE &&
+           rayTracing.rayTracingPipeline == VK_TRUE;
 }
 
 bool SupportsDynamicRendering(VkPhysicalDevice device) {
@@ -83,7 +132,7 @@ const char* MissingMaterialFeature(VkPhysicalDevice device) {
 
 int ScoreDevice(VkPhysicalDevice device, VkSurfaceKHR surface) {
     if (!FindQueueFamilies(device, surface).Complete()) return -1;
-    if (!SupportsExtensions(device)) return -1;
+    if (!SupportsRequiredExtensions(device)) return -1;
     if (!SupportsDynamicRendering(device)) return -1;
     if (const char* missing = MissingMaterialFeature(device)) {
         VkPhysicalDeviceProperties props;
@@ -98,12 +147,19 @@ int ScoreDevice(VkPhysicalDevice device, VkSurfaceKHR surface) {
     int score = 0;
     if (props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) score += 1000;
     score += static_cast<int>(props.limits.maxImageDimension2D);
+    // Prefer a hardware RT-capable GPU when all other suitability checks tie,
+    // while retaining non-RT devices as valid fallback devices.
+    if (SupportsRayTracing(device)) score += 100;
     return score;
 }
 
 }  // namespace
 
 VulkanDevice::VulkanDevice(VkInstance instance, VkSurfaceKHR surface)
+    : VulkanDevice(instance, surface, true) {}
+
+VulkanDevice::VulkanDevice(VkInstance instance, VkSurfaceKHR surface,
+                           bool requestHardwareRayTracing)
     : m_surface(surface) {
     u32 count = 0;
     vkEnumeratePhysicalDevices(instance, &count, nullptr);
@@ -123,6 +179,10 @@ VulkanDevice::VulkanDevice(VkInstance instance, VkSurfaceKHR surface)
 
     VkPhysicalDeviceProperties props;
     vkGetPhysicalDeviceProperties(m_physical, &props);
+    std::memcpy(m_deviceName.data(), props.deviceName, m_deviceName.size());
+    const char* disableRt = std::getenv("LUMA_DISABLE_HW_RT");
+    m_hardwareRayTracingSupported = requestHardwareRayTracing &&
+        !(disableRt && std::strcmp(disableRt, "1") == 0) && SupportsRayTracing(m_physical);
     LUMA_LOG_INFO("Vulkan", "selected GPU: {} (driver {})", props.deviceName,
                   props.driverVersion);
 
@@ -162,14 +222,40 @@ VulkanDevice::VulkanDevice(VkInstance instance, VkSurfaceKHR surface)
     features2.pNext = &features12;
     features2.features.samplerAnisotropy = VK_TRUE;
 
+    VkPhysicalDeviceRayTracingPipelineFeaturesKHR rayTracing{};
+    VkPhysicalDeviceAccelerationStructureFeaturesKHR acceleration{};
+    VkPhysicalDeviceRayQueryFeaturesKHR query{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR};
+    std::vector<const char*> enabledExtensions(
+        std::begin(kRequiredDeviceExtensions), std::end(kRequiredDeviceExtensions));
+    if (m_hardwareRayTracingSupported) {
+        features2.features.shaderInt64 = VK_TRUE;
+        features2.features.shaderStorageImageExtendedFormats = VK_TRUE;
+        enabledExtensions.insert(enabledExtensions.end(), std::begin(kRayTracingDeviceExtensions),
+                                 std::end(kRayTracingDeviceExtensions));
+        rayTracing.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_FEATURES_KHR;
+        rayTracing.rayTracingPipeline = VK_TRUE;
+        query.rayQuery = VK_TRUE;
+        rayTracing.pNext = &query;
+        acceleration.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR;
+        acceleration.accelerationStructure = VK_TRUE;
+        acceleration.pNext = &rayTracing;
+        // Buffer device address is a Vulkan 1.2 core feature.  Request it on
+        // the existing Vulkan12 aggregate instead of adding the promoted
+        // VkPhysicalDeviceBufferDeviceAddressFeatures struct to the same
+        // pNext chain (the duplicate feature struct is invalid and some
+        // drivers corrupt state while processing it).
+        features12.bufferDeviceAddress = VK_TRUE;
+        features12.scalarBlockLayout = VK_TRUE;
+        features13.pNext = &acceleration;
+    }
+
     VkDeviceCreateInfo createInfo{};
     createInfo.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
     createInfo.pNext = &features2;
     createInfo.queueCreateInfoCount = static_cast<u32>(queueInfos.size());
     createInfo.pQueueCreateInfos = queueInfos.data();
-    createInfo.enabledExtensionCount =
-        static_cast<u32>(std::size(kDeviceExtensions));
-    createInfo.ppEnabledExtensionNames = kDeviceExtensions;
+    createInfo.enabledExtensionCount = static_cast<u32>(enabledExtensions.size());
+    createInfo.ppEnabledExtensionNames = enabledExtensions.data();
 
     VK_CHECK(vkCreateDevice(m_physical, &createInfo, nullptr, &m_device));
 
@@ -177,6 +263,7 @@ VulkanDevice::VulkanDevice(VkInstance instance, VkSurfaceKHR surface)
     vkGetDeviceQueue(m_device, *m_indices.present, 0, &m_presentQueue);
     LUMA_LOG_INFO("Vulkan", "logical device created (graphics={}, present={})",
                   *m_indices.graphics, *m_indices.present);
+    LUMA_LOG_INFO("Vulkan", "hardware ray tracing: {}", m_hardwareRayTracingSupported ? "available" : "unavailable; Lumenite will use its fallback backend");
 }
 
 VulkanDevice::~VulkanDevice() {

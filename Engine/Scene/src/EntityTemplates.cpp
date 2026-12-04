@@ -1,4 +1,5 @@
 #include "Luma/Scene/EntityTemplates.h"
+#include "Luma/Scene/VolumetricFog.h"
 
 #include <algorithm>
 
@@ -188,6 +189,16 @@ RegistrationSet RegisterBuiltinEntityTemplates(EntityTemplateRegistry& registry)
                                             "ActorSpotLight", "A cone of light.")));
     set.Add(registry.Register(LightTemplate("TubeLight", "Tube Light", LightType::Tube,
                                             "ActorPointLight", "A linear light emitter.")));
+
+    EntityTemplate fog = EngineTemplate("VolumetricFog", "Volumetric Fog", "Environment",
+        "CategoryEnvironment", "CategoryEnvironment", "Sunlit fog with density anchored at the actor height.");
+    fog.singletonComponent = "VolumetricFog";
+    fog.create = [](Scene& scene, const EntityTemplateContext&) {
+        Entity e = scene.CreateEntity(UniqueEntityName(scene, "Volumetric Fog"));
+        scene.Registry().emplace<VolumetricFogComponent>(e);
+        return e;
+    };
+    set.Add(registry.Register(std::move(fog)));
 
     EntityTemplate env = EngineTemplate(
         "Environment", "Sky & Environment", "Environment", "CategoryEnvironment",

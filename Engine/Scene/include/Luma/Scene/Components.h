@@ -54,6 +54,10 @@ struct MeshRendererComponent {
     // share this entity's transform and animation player.
     std::vector<std::string> additionalSkeletalMeshes;
 
+    // Lumenite GI participation
+    bool affectGI = true;
+    f32 emissiveGIBoost = 1.0f;
+
     // Check if using mesh asset or primitive
     bool UsesMeshAsset() const { return !mesh.empty(); }
 };
@@ -152,6 +156,84 @@ struct CharacterControllerComponent {
     f32 inputRight = 0.0f;
 };
 
+// Navigation authoring and runtime components. Their reflected fields are
+// serialized with the scene; generated navigation remains scene-derived.
+struct NavMeshBoundsVolumeComponent {
+    Math::Vec3 boundsExtent{10.0f, 5.0f, 10.0f};
+    bool enabled = true;
+    bool buildOnLoad = true;
+    bool autoRebuild = true;
+    f32 cellSize = 0.20f;
+    f32 agentRadius = 0.35f;
+    f32 agentHeight = 1.8f;
+    f32 maxStepHeight = 0.35f;
+    f32 maxWalkableSlopeDegrees = 45.0f;
+    bool showBounds = true;
+    bool showNavigationMesh = true;
+};
+
+struct NavigationModifierComponent {
+    Math::Vec3 boundsExtent{1.0f, 1.0f, 1.0f};
+    bool enabled = true;
+    bool excludeFromNavigation = false;
+    f32 traversalCostMultiplier = 1.0f;
+    f32 enteringCost = 0.0f;
+};
+
+struct NavigationObstacleComponent {
+    Math::Vec3 boundsExtent{0.5f, 0.5f, 0.5f};
+    bool enabled = true;
+    bool dynamicObstacle = false;
+    bool carveNavigation = true;
+    f32 updateInterval = 0.25f;
+};
+
+// Connects two otherwise disconnected regions for jumps, doors, ladders, or
+// scripted traversal. The link is included in the same generated data set as
+// obstacle geometry, so regular path queries naturally select it.
+struct NavigationLinkComponent {
+    Math::Vec3 startOffset{-1.0f, 0.0f, 0.0f};
+    Math::Vec3 endOffset{1.0f, 0.0f, 0.0f};
+    bool enabled = true;
+    bool bidirectional = true;
+    f32 traversalCost = 1.0f;
+};
+
+enum class NavigationMovementStatus : u8 { Idle, PathPending, Moving, Paused, Repathing, Completed, Failed, Aborted };
+
+struct NavigationAgentComponent {
+    f32 agentRadius = 0.35f;
+    f32 agentHeight = 1.8f;
+    f32 maxStepHeight = 0.35f;
+    f32 maxWalkableSlopeDegrees = 45.0f;
+    f32 maxMovementSpeed = 3.5f;
+    f32 acceleration = 8.0f;
+    f32 deceleration = 10.0f;
+    f32 turnSpeed = 540.0f;
+    f32 acceptanceRadius = 0.15f;
+    bool allowPartialPath = false;
+    bool autoRepath = true;
+    f32 repathInterval = 0.5f;
+    bool enableAvoidance = true;
+    f32 avoidanceRadius = 0.7f;
+    f32 avoidancePriority = 0.5f;
+    // Runtime state (intentionally omitted from serialized authoring behavior).
+    Math::Vec3 currentDestination{};
+    NavigationMovementStatus movementStatus = NavigationMovementStatus::Idle;
+    bool hasValidPath = false;
+    f32 remainingDistance = 0.0f;
+    std::vector<Math::Vec3> pathPoints;  // transient, generated per request
+    bool moveRequested = false;
+};
+
+struct PathFollowingComponent {
+    bool paused = false;
+    u32 currentWaypoint = 0;
+    f32 stuckTimeout = 2.0f;
+    f32 secondsWithoutProgress = 0.0f;
+    f32 lastRemainingDistance = 0.0f;
+};
+
 // A transient editor/runtime pose supplied by an AnimationInstance. It is
 // consumed by the skeletal scene bridge and is not serialized with scenes.
 struct AnimationPoseOverrideComponent {
@@ -185,6 +267,17 @@ struct CanvasComponent {
     bool visibleOnStart = true;
     bool updateWhilePaused = false;
     f32 pixelsPerUnit = 100.0f;
+};
+
+// Assigns an XGraph Blueprint (.lxgraph) to an actor. The XGraph scene system
+// loads and compiles the asset when play begins and drives its BeginPlay /
+// Tick / Fixed Tick / EndPlay entry points with this entity as the owner; the
+// component itself is pure authoring data.
+struct XGraphComponent {
+    std::string graph;             // XGraph Blueprint asset virtual path (no extension)
+    bool enabled = true;           // run the graph at all
+    bool runOnBeginPlay = true;    // fire BeginPlay entries when play starts
+    bool runOnTick = true;         // fire Tick entries every frame
 };
 
 // A camera. Its position/orientation come from the entity's Transform; this
@@ -258,6 +351,10 @@ struct LightComponent {
     i32 cascadeCount = 4;        // 1..4 frustum-split cascades
     f32 shadowDistance = 80.0f;  // max world distance the cascades cover
     f32 cascadeSplitLambda = 0.6f;  // 0 = uniform splits, 1 = logarithmic
+
+    // --- Lumenite GI ---
+    bool affectGI = true;
+    f32 indirectLightingIntensity = 1.0f;
 };
 
 // Drives the world's sky/atmosphere and ambient lighting. Attached by default
@@ -375,6 +472,10 @@ struct PostProcessComponent {
     f32 vignetteIntensity = 0.4f;  // strength (0 = off, 1 = full black edges)
     f32 vignetteRadius = 0.5f;     // inner radius where vignette starts
     f32 vignetteFalloff = 0.5f;    // smoothness of the falloff
+
+    // --- Lumenite Global Illumination ---
+    bool lumeniteGIEnabled = true;
+    f32 lumeniteIndirectIntensity = 1.0f;
     Math::Vec3 vignetteColor{0.0f, 0.0f, 0.0f};  // edge color
 
     // --- Chromatic Aberration ---

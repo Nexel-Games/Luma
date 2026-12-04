@@ -145,4 +145,12 @@ private:
 // process-wide registry on first construction.
 RegistrationSet RegisterBuiltinInspectorDrawers(InspectorDrawerRegistry& registry);
 
+// Draws a single Unreal-style material asset slot (thumbnail, searchable
+// material picker with Create Material Instance, Use Selected, Browse, Reset,
+// drag-drop, and inline material parameters). `onAssign` is invoked when the
+// user picks, drops, creates, or resets the material.
+void DrawMaterialAssetSlot(InspectorRows& rows, std::string_view label, std::string_view keyPrefix,
+                           const std::string& currentPath,
+                           std::function<void(const std::string&)> onAssign, u32 slotIndex = 0);
+
 }  // namespace Luma::Editor::Panels

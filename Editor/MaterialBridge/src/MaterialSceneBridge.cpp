@@ -485,7 +485,7 @@ void MaterialSceneBridge::SyncMaterial(const std::string& path, SceneRenderer& r
         entry.preshader = std::move(build.preshader);
         entry.layout = std::move(build.layout);
         const CompiledMaterialGpu& g = build.gpu;
-        if (texturesChanged || g.opacityMaskClip != entry.gpu.opacityMaskClip || g.twoSided != entry.gpu.twoSided) {
+        if (texturesChanged || g.rayAlbedo.x != entry.gpu.rayAlbedo.x || g.rayAlbedo.y != entry.gpu.rayAlbedo.y || g.rayAlbedo.z != entry.gpu.rayAlbedo.z || g.opacityMaskClip != entry.gpu.opacityMaskClip || g.twoSided != entry.gpu.twoSided) {
             build.gpu.passes = entry.gpu.passes;
             build.gpu.shaderKey = entry.gpu.shaderKey;
             entry.gpu = build.gpu;
@@ -1182,6 +1182,163 @@ MaterialHandle MaterialSceneBridge::AssetBlendHandle(const std::string& basePath
     return it == m_assetBlendMaterials.end() ? kInvalidHandle : it->second;
 }
 
+MaterialHandle MaterialSceneBridge::EnsureWaterscapeLitMaterial(SceneRenderer& renderer,
+                                                                  const Material::MaterialLibrary& library,
+                                                                  const MaterialParameterBlock& params) {
+    if (m_waterscapeLitFailed) return kDefaultMaterialHandle;
+    if (m_waterscapeLitMaterial != kInvalidHandle) {
+        if (params != m_waterscapeLitParams) {
+            m_waterscapeLitParams = params;
+            renderer.UpdateMaterialParameters(m_waterscapeLitMaterial, params);
+        }
+        return m_waterscapeLitMaterial;
+    }
+
+    ShaderCompiler::Compiler& shaders = Shaders(library);
+    auto buildSource = [](const char* passDefine, const char* stageDefine, const char* templateInclude) {
+        std::string src;
+        src += "#version 450\n";
+        src += "#extension GL_GOOGLE_include_directive : require\n";
+        src += "#extension GL_EXT_nonuniform_qualifier : require\n";
+        src += std::string("#define ") + passDefine + " 1\n";
+        src += std::string("#define ") + stageDefine + " 1\n";
+        src += "#define LUMA_SHADING_MODEL 0\n";
+        src += "#define LUMA_BLEND_TRANSLUCENT 1\n";
+        src += "#define LUMA_TWO_SIDED 1\n";
+        src += "#define LUMA_REFRACTION 1\n";
+        src += "#include \"waterscape/WaterscapeLit.glsl\"\n";
+        src += std::string("#include \"") + templateInclude + "\"\n";
+        return src;
+    };
+
+    auto compileStage = [&](const std::string& source, ShaderCompiler::ShaderStage stage,
+                            const char* name, std::vector<u32>& outSpirv, u64& outKey) -> bool {
+        ShaderCompiler::CompileRequest req;
+        req.source = source;
+        req.stage = stage;
+        req.name = name;
+        ShaderCompiler::CompileResult res = shaders.CompileSync(req);
+        if (!res.ok) {
+            LUMA_LOG_WARN("Waterscape", "Waterscape Lit shader compile failed ({}): {}",
+                          name, res.errors.empty() ? res.log : res.errors.front().second);
+            return false;
+        }
+        outSpirv = std::move(res.spirv);
+        outKey = res.key;
+        return true;
+    };
+
+    CompiledMaterialGpu gpu;
+    gpu.blend = GpuBlendMode::Translucent;
+    gpu.shading = GpuShadingModel::DefaultLit;
+    gpu.twoSided = true;
+    gpu.usesRefraction = true;
+
+    GpuShaderPair forwardPass;
+    u64 k0 = 0, k1 = 0;
+    if (!compileStage(buildSource("LUMA_PASS_FORWARD", "LUMA_STAGE_VERTEX", "material_template.vert"),
+                      ShaderCompiler::ShaderStage::Vertex, "WaterscapeLit_Forward.vert",
+                      forwardPass.vertex, k0) ||
+        !compileStage(buildSource("LUMA_PASS_FORWARD", "LUMA_STAGE_PIXEL", "material_forward.frag"),
+                      ShaderCompiler::ShaderStage::Fragment, "WaterscapeLit_Forward.frag",
+                      forwardPass.fragment, k1)) {
+        m_waterscapeLitFailed = true;
+        return kDefaultMaterialHandle;
+    }
+    forwardPass.key = k0 ^ (k1 * 1099511628211ull);
+    gpu.passes[static_cast<usize>(GpuPass::Forward)] = std::move(forwardPass);
+
+    GpuShaderPair selPass;
+    u64 sk0 = 0, sk1 = 0;
+    if (compileStage(buildSource("LUMA_PASS_SELECTION", "LUMA_STAGE_VERTEX", "material_template.vert"),
+                     ShaderCompiler::ShaderStage::Vertex, "WaterscapeLit_Selection.vert",
+                     selPass.vertex, sk0) &&
+        compileStage(buildSource("LUMA_PASS_SELECTION", "LUMA_STAGE_PIXEL", "material_selection.frag"),
+                     ShaderCompiler::ShaderStage::Fragment, "WaterscapeLit_Selection.frag",
+                     selPass.fragment, sk1)) {
+        selPass.key = sk0 ^ (sk1 * 1099511628211ull);
+        gpu.passes[static_cast<usize>(GpuPass::SelectionMask)] = std::move(selPass);
+    }
+
+    gpu.shaderKey = gpu.passes[static_cast<usize>(GpuPass::Forward)]->key;
+    m_waterscapeLitParams = params;
+    m_waterscapeLitMaterial = renderer.UpdateMaterial(0x7A7E'1170'0000'0001ull, gpu, params);
+    if (m_waterscapeLitMaterial == kInvalidHandle) m_waterscapeLitMaterial = kDefaultMaterialHandle;
+    return m_waterscapeLitMaterial;
+}
+
+MaterialHandle MaterialSceneBridge::EnsureWaterscapeUnderwaterMaterial(SceneRenderer& renderer,
+                                                                         const Material::MaterialLibrary& library,
+                                                                         const MaterialParameterBlock& params) {
+    if (m_waterscapeUnderwaterFailed) return kInvalidHandle;
+    if (m_waterscapeUnderwaterMaterial != kInvalidHandle) {
+        if (params != m_waterscapeUnderwaterParams) {
+            m_waterscapeUnderwaterParams = params;
+            renderer.UpdateMaterialParameters(m_waterscapeUnderwaterMaterial, params);
+        }
+        return m_waterscapeUnderwaterMaterial;
+    }
+
+    ShaderCompiler::Compiler& shaders = Shaders(library);
+    auto buildSource = [](const char* stageDefine, const char* templateInclude) {
+        std::string src;
+        src += "#version 450\n";
+        src += "#extension GL_GOOGLE_include_directive : require\n";
+        src += "#extension GL_EXT_nonuniform_qualifier : require\n";
+        src += "#define LUMA_PASS_POSTPROCESS 1\n";
+        src += std::string("#define ") + stageDefine + " 1\n";
+        src += "#define LUMA_SHADING_MODEL 0\n";
+        src += "#define LUMA_BLEND_OPAQUE 1\n";
+        src += "#include \"material_params.glsl\"\n";
+        src += "#include \"material_functions.glsl\"\n";
+        src += "#include \"waterscape/WaterscapeUnderwater.glsl\"\n";
+        src += std::string("#include \"") + templateInclude + "\"\n";
+        return src;
+    };
+
+    auto compileStage = [&](const std::string& source, ShaderCompiler::ShaderStage stage,
+                            const char* name, std::vector<u32>& outSpirv, u64& outKey) -> bool {
+        ShaderCompiler::CompileRequest req;
+        req.source = source;
+        req.stage = stage;
+        req.name = name;
+        ShaderCompiler::CompileResult res = shaders.CompileSync(req);
+        if (!res.ok) {
+            LUMA_LOG_WARN("Waterscape", "Waterscape Underwater shader compile failed ({}): {}",
+                          name, res.errors.empty() ? res.log : res.errors.front().second);
+            return false;
+        }
+        outSpirv = std::move(res.spirv);
+        outKey = res.key;
+        return true;
+    };
+
+    CompiledMaterialGpu gpu;
+    gpu.blend = GpuBlendMode::Opaque;
+    gpu.shading = GpuShadingModel::DefaultLit;
+    gpu.ppLocation = GpuPostProcessLocation::BeforeTonemapping;
+    gpu.ppPriority = 100;
+
+    GpuShaderPair ppPass;
+    u64 k0 = 0, k1 = 0;
+    if (!compileStage(buildSource("LUMA_STAGE_VERTEX", "material_template.vert"),
+                      ShaderCompiler::ShaderStage::Vertex, "WaterscapeUnderwater.vert",
+                      ppPass.vertex, k0) ||
+        !compileStage(buildSource("LUMA_STAGE_PIXEL", "material_postprocess.frag"),
+                      ShaderCompiler::ShaderStage::Fragment, "WaterscapeUnderwater.frag",
+                      ppPass.fragment, k1)) {
+        m_waterscapeUnderwaterFailed = true;
+        return kInvalidHandle;
+    }
+    ppPass.key = k0 ^ (k1 * 1099511628211ull);
+    gpu.passes[static_cast<usize>(GpuPass::PostProcess)] = std::move(ppPass);
+    gpu.shaderKey = gpu.passes[static_cast<usize>(GpuPass::PostProcess)]->key;
+
+    m_waterscapeUnderwaterParams = params;
+    m_waterscapeUnderwaterMaterial = renderer.UpdateMaterial(0x7A7E'1170'0000'0002ull, gpu, params);
+    return m_waterscapeUnderwaterMaterial;
+}
+
 void MaterialSceneBridge::Clear(SceneRenderer& renderer) {
     for (auto& [id, mesh] : m_meshes) {
         if (mesh.handle != kInvalidHandle) renderer.ReleaseMesh(mesh.handle);
@@ -1197,6 +1354,16 @@ void MaterialSceneBridge::Clear(SceneRenderer& renderer) {
     for (auto& [key, handle] : m_assetBlendMaterials) {
         if (handle != kDefaultMaterialHandle && handle != kInvalidHandle) renderer.ReleaseMaterial(handle);
     }
+    if (m_waterscapeLitMaterial != kInvalidHandle && m_waterscapeLitMaterial != kDefaultMaterialHandle) {
+        renderer.ReleaseMaterial(m_waterscapeLitMaterial);
+    }
+    m_waterscapeLitMaterial = kInvalidHandle;
+    m_waterscapeLitFailed = false;
+    if (m_waterscapeUnderwaterMaterial != kInvalidHandle && m_waterscapeUnderwaterMaterial != kDefaultMaterialHandle) {
+        renderer.ReleaseMaterial(m_waterscapeUnderwaterMaterial);
+    }
+    m_waterscapeUnderwaterMaterial = kInvalidHandle;
+    m_waterscapeUnderwaterFailed = false;
     m_assetBlendMaterials.clear();
     m_meshes.clear();
     m_textures.clear();

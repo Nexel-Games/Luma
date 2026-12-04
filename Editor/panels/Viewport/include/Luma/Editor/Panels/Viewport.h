@@ -37,6 +37,7 @@ struct ViewportSettings {
     bool showStats = false;        // frame time / FPS readout
     bool showPhysicsColliders = false;
     bool showPhysicsDeformables = false;
+    bool showNavigation = false;
     int cameraSpeed = 4;           // 1..8 (Unreal camera speed setting)
 };
 

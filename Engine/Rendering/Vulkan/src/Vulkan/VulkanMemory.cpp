@@ -37,6 +37,15 @@ GpuBuffer CreateBuffer(VkPhysicalDevice physical, VkDevice device,
     allocInfo.allocationSize = requirements.size;
     allocInfo.memoryTypeIndex =
         FindMemoryType(physical, requirements.memoryTypeBits, properties);
+    // A buffer referenced by an acceleration-structure build or ray tracing
+    // shader must have a stable device address. Ordinary buffers keep the
+    // normal allocation path, including on fallback-only hardware.
+    VkMemoryAllocateFlagsInfo addressFlags{};
+    if (usage & VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT) {
+        addressFlags.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO;
+        addressFlags.flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT;
+        allocInfo.pNext = &addressFlags;
+    }
     VK_CHECK(vkAllocateMemory(device, &allocInfo, nullptr, &result.memory));
     VK_CHECK(vkBindBufferMemory(device, result.buffer, result.memory, 0));
 

@@ -50,6 +50,7 @@ MaterialHandle VulkanMaterialSystem::Update(u64 key, const CompiledMaterialGpu& 
         // Same shaders: settings that need no new pipelines (clip, textures).
         e.material.opacityMaskClip = material.opacityMaskClip;
         e.material.textures = material.textures;
+        e.material.rayAlbedo = material.rayAlbedo;
     }
     return handle;
 }
@@ -76,6 +77,10 @@ const CompiledMaterialGpu* VulkanMaterialSystem::Drawable(MaterialHandle handle)
         if (pass) return &e.material;
     }
     return nullptr;
+}
+
+Math::Vec3 VulkanMaterialSystem::RayAlbedo(MaterialHandle handle) const {
+    return m_entries[Resolve(handle)].material.rayAlbedo;
 }
 
 u32 VulkanMaterialSystem::ParamOffset(MaterialHandle handle) const { return m_entries[Resolve(handle)].paramOffset; }
