@@ -36,6 +36,7 @@ add_library(LumaAsset ${LUMA_LIBRARY_TYPE}
     src/SkeletonThumbnailRenderer.cpp
     src/SkeletalMeshThumbnailRenderer.cpp
     src/MaterialThumbnailRenderer.cpp
+    src/LumeXThumbnailRenderer.cpp
     src/ImageDecode.cpp
 )
 

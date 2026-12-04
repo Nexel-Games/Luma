@@ -28,9 +28,12 @@ add_executable(LumaTests
     Rendering/VulkanMaterialLayoutTests.cpp
     Rendering/MaterialRenderTests.cpp
     Material/MaterialMigrationV4Tests.cpp
+    Material/LandscapeMaterialTests.cpp
     Tasks/TaskManagerTests.cpp
     Project/ProjectTests.cpp
     Project/ProjectFileTests.cpp
+    Project/ProjectManagementTests.cpp
+    Project/RecentProjectsTests.cpp
     Plugins/ManifestTests.cpp
     Plugins/DiscoveryTests.cpp
     Plugins/LifecycleTests.cpp
@@ -49,6 +52,8 @@ add_executable(LumaTests
     Scene/SceneSerializerTests.cpp
     Scene/PrefabTests.cpp
     Scene/MeshRendererSerializationTests.cpp
+    Scene/LightComponentSerializationTests.cpp
+    Scene/LandscapeSerializationTests.cpp
     Scene/AssetReferencesTests.cpp
     Scene/CameraComponentTests.cpp
     Scene/SceneTests.cpp
@@ -65,6 +70,10 @@ add_executable(LumaTests
     Rig/BoneMappingTests.cpp
     Rig/MigrationTests.cpp
     Rig/RetargetTests.cpp
+    Rig/SoftFKTests.cpp
+    Terrain/TerrainDataTests.cpp
+    Terrain/TerrainPartitionTests.cpp
+    Navigation/NavigationServiceTests.cpp
     Slate/ThemeTests.cpp
     Slate/DrawListTests.cpp
     Slate/IconTests.cpp
@@ -118,11 +127,25 @@ add_executable(LumaTests
     Editor/PrefabAssetEditorTests.cpp
     Editor/InspectorRegistryTests.cpp
     Editor/OutlinerRegistryTests.cpp
+    Editor/EditorHistoryTests.cpp
+    ${CMAKE_SOURCE_DIR}/Editor/LumaEditor/EditorHistory.cpp
     Editor/EditorFrameworkTests.cpp
     Editor/ProjectSettingsTests.cpp
     Editor/PluginsWindowTests.cpp
     CodeEditor/CodeEditorTests.cpp
     Editor/StaticMeshSlotTests.cpp
+    XGraph/XGraphRegistryTests.cpp
+    XGraph/XGraphCoreAndValidationTests.cpp
+    XGraph/XGraphDemoGraphsTests.cpp
+    XGraph/XGraphEditorModelTests.cpp
+    Waterscape/WaterscapeTests.cpp
+    Lumenite/LumeniteTests.cpp
+    ParticleCore/ParticleCoreTests.cpp
+    LumeX/LumeXTests.cpp
+    XGraph/XGraphBindingTests.cpp
+    XGraph/XGraphCompilerTests.cpp
+    XGraph/XGraphSceneSystemTests.cpp
+    ${CMAKE_SOURCE_DIR}/Editor/LumaEditor/XGraphGraphModel.cpp
     Editor/MeshPlacementTests.cpp
     Editor/TransformGizmoTests.cpp
     Editor/BackgroundTasksTests.cpp
@@ -138,7 +161,15 @@ add_executable(LumaTests
     VFS/PathTests.cpp
     VFS/VFSTests.cpp
     VFS/FileWatcherTests.cpp
-    Rendering/RHIAdapterTests.cpp
+    Rendering/ClusterGridTests.cpp
+    Rendering/LtcAreaLightTests.cpp
+    Rendering/QualityTierTests.cpp
+    Rendering/PostProcessGraphTests.cpp
+    Rendering/TemporalJitterTests.cpp
+    Rendering/VelocityTests.cpp
+    Rendering/TaaResolveTests.cpp
+    Rendering/ColorGradeTests.cpp
+    Rendering/SsaoTests.cpp
     Rendering/MeshGeometryTests.cpp
     Rendering/MeshSimplifyTests.cpp
     Rendering/PerformanceSettingsTests.cpp
@@ -148,9 +179,12 @@ add_executable(LumaTests
     Rendering/VulkanTextureCacheTests.cpp
     Rendering/VulkanUITextureTests.cpp
     Rendering/VulkanMaterialSystemTests.cpp
+    API/RegistryTests.cpp
+    API/SceneApiTests.cpp
+    API/RuntimeApiTests.cpp
     Fixtures/GenerateMaterialShowcase.cpp)
 
-target_link_libraries(LumaTests PRIVATE Luma::Core Luma::Jobs Luma::Tasks Luma::Project Luma::Plugins Luma::EditorPlugins Luma::CodeEditor Luma::Serialization Luma::Scene Luma::Slate Luma::UIRuntime Luma::Asset Luma::Audio Luma::VFS Luma::Material Luma::MaterialCompiler Luma::ShaderCompiler Luma::AssetImport Luma::PanelContentBrowserForTest Luma::PanelConsole Luma::Gizmo Luma::Mesh Luma::MaterialBridge Luma::PanelMaterialEditor Luma::PanelInspector Luma::PanelWorldOutliner Luma::PanelProjectSettings Luma::PanelBackgroundTasks Luma::PanelImportDialog Luma::PanelViewport Luma::RenderVulkan Luma::MaterialEditors Luma::GraphEditor Luma::AssetWindows Luma::CanvasEditor Luma::GraphicsSettings Luma::Profiling Luma::Rig Catch2::Catch2WithMain)
+target_link_libraries(LumaTests PRIVATE Luma::EngineAPI Luma::Core Luma::Jobs Luma::Tasks Luma::Project Luma::Plugins Luma::EditorPlugins Luma::CodeEditor Luma::Serialization Luma::Scene Luma::Slate Luma::UIRuntime Luma::Asset Luma::Audio Luma::VFS Luma::Material Luma::MaterialCompiler Luma::ShaderCompiler Luma::AssetImport Luma::PanelContentBrowserForTest Luma::PanelConsole Luma::Gizmo Luma::Mesh Luma::MaterialBridge Luma::PanelMaterialEditor Luma::PanelInspector Luma::PanelWorldOutliner Luma::PanelProjectSettings Luma::PanelBackgroundTasks Luma::PanelImportDialog Luma::PanelViewport Luma::RenderVulkan Luma::MaterialEditors Luma::GraphEditor Luma::AssetWindows Luma::CanvasEditor Luma::GraphicsSettings Luma::Profiling Luma::Rig Luma::Terrain Luma::Navigation Catch2::Catch2WithMain)
 
 set_target_properties(LumaTests PROPERTIES FOLDER "Tests")
 
@@ -159,6 +193,39 @@ target_compile_definitions(LumaPreferencesTests PRIVATE LUMA_SOURCE_DIR="${CMAKE
 target_link_libraries(LumaPreferencesTests PRIVATE Luma::PanelPreferences Catch2::Catch2WithMain)
 set_target_properties(LumaPreferencesTests PROPERTIES FOLDER "Tests")
 add_test(NAME LumaPreferencesTests COMMAND LumaPreferencesTests)
+
+# Gameplay Input System (Task 011). A focused binary linking only Luma::Input so
+# input tests build and run without the full editor/renderer test target.
+add_executable(LumaInputTests
+    Input/ControlPathTests.cpp
+    Input/InputValueTests.cpp
+    Input/GuidTests.cpp
+    Input/DeviceTests.cpp
+    Input/EventQueueTests.cpp
+    Input/BridgeTests.cpp
+    Input/AssetSerializationTests.cpp
+    Input/ProcessorTests.cpp
+    Input/CompositeTests.cpp
+    Input/InteractionTests.cpp
+    Input/EvaluationTests.cpp
+    Input/RuntimeTests.cpp
+    Input/ContextRebindTests.cpp
+    Input/PlayerTests.cpp)
+target_link_libraries(LumaInputTests PRIVATE Luma::Input Catch2::Catch2WithMain)
+set_target_properties(LumaInputTests PROPERTIES FOLDER "Tests")
+add_test(NAME LumaInputTests COMMAND LumaInputTests)
+
+# Integration tests for Luma::InputEngine (Asset Registry etc.). Separate target
+# because it links the heavier Asset module.
+add_executable(LumaInputEngineTests Input/AssetTypeTests.cpp)
+target_link_libraries(LumaInputEngineTests PRIVATE Luma::InputEngine Catch2::Catch2WithMain)
+set_target_properties(LumaInputEngineTests PROPERTIES FOLDER "Tests")
+add_test(NAME LumaInputEngineTests COMMAND LumaInputEngineTests)
+
+add_executable(LumaInputEditorTests Input/InputEditorTests.cpp)
+target_link_libraries(LumaInputEditorTests PRIVATE Luma::InputEditor Catch2::Catch2WithMain)
+set_target_properties(LumaInputEditorTests PROPERTIES FOLDER "Tests")
+add_test(NAME LumaInputEditorTests COMMAND LumaInputEditorTests)
 
 # One ctest entry that runs the whole Catch2 binary (reports per-assertion on
 # failure). Fine-grained catch_discover_tests can be adopted later.
@@ -261,5 +328,5 @@ target_compile_definitions(LumaTests PRIVATE
     LUMA_SHADER_SOURCE_DIR="${CMAKE_SOURCE_DIR}/Engine/Rendering/Vulkan/shaders")
 
 # Backend tests drive the Vulkan module's internal classes on a real device.
-target_include_directories(LumaTests PRIVATE ${CMAKE_SOURCE_DIR}/Engine/Rendering/Vulkan/src ${CMAKE_SOURCE_DIR}/ThirdParty/stb)
-target_link_libraries(LumaTests PRIVATE Vulkan::Vulkan Luma::Renderer)
+target_include_directories(LumaTests PRIVATE ${CMAKE_SOURCE_DIR}/Engine/Rendering/Vulkan/src ${CMAKE_SOURCE_DIR}/ThirdParty/stb ${CMAKE_SOURCE_DIR}/Editor/LumaEditor)
+target_link_libraries(LumaTests PRIVATE Vulkan::Vulkan Luma::Renderer Luma::XGraph Luma::CRXSHEngine Luma::InputEngine Luma::Waterscape Luma::Lumenite Luma::ParticleCore Luma::LumeX)

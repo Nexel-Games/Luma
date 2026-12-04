@@ -23,6 +23,7 @@
 #include "Luma/Core/Log.h"
 #include "Luma/Editor/Panels/Inspector.h"
 #include "Luma/Editor/Panels/PrefabAssetEditor.h"
+#include "Luma/LumeX/Assets/LumeXAssets.h"
 #include "Luma/Editor/Panels/SlotParameters.h"
 #include "Luma/Scene/ComponentRegistry.h"
 #include "Luma/Scene/Components.h"
@@ -691,6 +692,48 @@ void InspectorPanel::DrawAsset(Slate::Context& ui, const Slate::Rect& body, Pane
         case AssetType::Prefab:
             DrawPrefabAsset(rows, ctx, asset, path);
             break;
+        case AssetType::LumeX: {
+            std::ifstream in(asset.packagePath, std::ios::binary);
+            LumeX::LumeXSystemAsset sys;
+            bool loaded = false;
+            if (in) {
+                std::ostringstream ss;
+                ss << in.rdbuf();
+                std::string err;
+                if (auto parsed = ParseJson(ss.str(), &err)) {
+                    loaded = LumeX::LumeXSystemAsset::Deserialize(*parsed, sys);
+                }
+            }
+            rows.SubHeading("LumeX Effect");
+            rows.ReadOnly("Asset Name", loaded ? sys.name : asset.assetName);
+            rows.ReadOnly("Emitters", std::to_string(sys.emitters.size()));
+            if (loaded && !sys.emitters.empty()) {
+                auto& e0 = sys.emitters[0];
+                rows.ReadOnly("Primary Emitter", e0.name);
+                Slate::SpinBoxOptions rateOpt;
+                rateOpt.delta = 1.0;
+                rateOpt.min = 0.0;
+                rateOpt.max = 10000.0;
+                rows.Float("Spawn Rate", "lumex.asset.spawnRate", e0.spawnRate, rateOpt);
+                Slate::SpinBoxOptions lifeOpt;
+                lifeOpt.delta = 0.05;
+                lifeOpt.min = 0.01;
+                lifeOpt.max = 60.0;
+                rows.Float("Lifetime Min", "lumex.asset.lifeMin", e0.lifetimeMin, lifeOpt);
+                rows.Float("Lifetime Max", "lumex.asset.lifeMax", e0.lifetimeMax, lifeOpt);
+                rows.Check("Looping", "lumex.asset.looping", e0.looping);
+                const f32 btnW = std::min(rows.w, 160.0f);
+                if (rows.ui.Button(Slate::Context::ID("lumex.asset.save"), {rows.x, rows.y + 4.0f, btnW, 24.0f}, "Save .lumex")) {
+                    const std::string outJson = WriteJson(sys.Serialize(), true);
+                    std::ofstream out(asset.packagePath, std::ios::binary | std::ios::trunc);
+                    if (out) {
+                        out.write(outJson.data(), static_cast<std::streamsize>(outJson.size()));
+                    }
+                }
+                rows.Space(32.0f);
+            }
+            break;
+        }
         default:
             break;
     }

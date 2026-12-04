@@ -1,0 +1,38 @@
+#version 450
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) buffer SortKeys {
+    float keys[];
+};
+
+layout(std430, set = 0, binding = 1) buffer SortIndices {
+    uint indices[];
+};
+
+layout(push_constant) uniform SortParams {
+    uint count;
+    uint j;
+    uint k;
+    uint descending;
+} params;
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= params.count) return;
+
+    uint ixj = i ^ params.j;
+    if (ixj > i && ixj < params.count) {
+        bool dir = ((i & params.k) == 0u);
+        if (params.descending != 0u) dir = !dir;
+        float ki = keys[i];
+        float kj = keys[ixj];
+        if ((dir && ki > kj) || (!dir && ki < kj)) {
+            keys[i] = kj;
+            keys[ixj] = ki;
+            uint idxI = indices[i];
+            indices[i] = indices[ixj];
+            indices[ixj] = idxI;
+        }
+    }
+}

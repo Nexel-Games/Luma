@@ -63,6 +63,7 @@ std::string FindEditorAsset(const std::string& file) {
 
 // Feeds a window event into the Slate context (and reports window close).
 void FeedEvent(Slate::Context& ui, Event& e, bool& running, EditorScreen* editor = nullptr) {
+    if (editor) editor->HandleInputEvent(e);
     EventDispatcher d(e);
     d.Dispatch<WindowCloseEvent>([&](WindowCloseEvent&) {
         // The editor may hold unsaved assets: it decides (possibly after a
@@ -463,6 +464,7 @@ int main(int argc, char** argv) {
 
     // Initialize Vulkan deferred renderer (editor mode only)
     void* deferredRendererPtr = renderer->GetVulkanDeferredRenderer();
+    bool viewportDiagnosticLogged = false;
     if (deferredRendererPtr) {
         LUMA_LOG_INFO("Editor", "Vulkan deferred renderer available");
     } else {
@@ -705,6 +707,42 @@ int main(int argc, char** argv) {
                     }
 
                     if (needsRender) vulkanDeferredRenderer->RenderScene(deferredScene);
+
+                    // Diagnose the actual GPU output once, after scene loading has
+                    // settled. This reaches the editor Console and avoids per-frame
+                    // readbacks or repeating the same warning indefinitely.
+                    if (needsRender && !viewportDiagnosticLogged && frameCount >= 28) {
+                        viewportDiagnosticLogged = true;
+                        std::vector<u8> rgba;
+                        u32 imageW = 0, imageH = 0;
+                        if (vulkanDeferredRenderer->ReadFinalImage(rgba, imageW, imageH) &&
+                            imageW && imageH) {
+                            u32 white = 0, samples = 0;
+                            for (u32 y = 0; y < imageH; y += std::max(1u, imageH / 16u)) {
+                                for (u32 x = 0; x < imageW; x += std::max(1u, imageW / 16u)) {
+                                    const usize p = (static_cast<usize>(y) * imageW + x) * 4;
+                                    white += rgba[p] > 250 && rgba[p + 1] > 250 && rgba[p + 2] > 250;
+                                    ++samples;
+                                }
+                            }
+                            const auto* source = deferredScene.sceneData;
+                            const usize center = (static_cast<usize>(imageH / 2) * imageW + imageW / 2) * 4;
+                            LUMA_USER_INFO("Viewport", "GPU image {}x{}, center RGB ({},{},{}), white samples {}/{}, scene instances {}, view mode {}, GI {}, hardware RT {}, texture {}",
+                                imageW, imageH, rgba[center], rgba[center + 1], rgba[center + 2],
+                                white, samples,
+                                source ? source->instanceCount : 0u,
+                                source ? static_cast<u32>(source->viewMode) : 0u,
+                                source && source->lumenite.enabled ? "enabled" : "off",
+                                vulkanDeferredRenderer->HardwareRayTracingActive() ? "active" : "fallback",
+                                vulkanDeferredRenderer->GetViewportTextureHandle());
+                            if (white * 10u >= samples * 9u) {
+                                LUMA_USER_WARN("Viewport", "Rendered image is almost entirely white; inspect scene lighting, post processing, and the GPU output diagnostics above");
+                            }
+                        } else {
+                            LUMA_USER_WARN("Viewport", "GPU output readback failed ({}x{}, texture {})",
+                                imageW, imageH, vulkanDeferredRenderer->GetViewportTextureHandle());
+                        }
+                    }
 
                     // The deferred renderer owns the UI texture handle for its
                     // light-accumulation buffer (re-pointed internally on resize).

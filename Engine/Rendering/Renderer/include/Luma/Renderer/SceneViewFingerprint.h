@@ -44,7 +44,8 @@ inline u64 SceneViewFingerprint(const DeferredSceneView& view, u64 contentRevisi
              p.toneMapper, p.exposure, p.autoExposure, p.autoExposureSpeed, p.autoExposureMinLuminance,
              p.autoExposureMaxLuminance, p.materials.size());
     for (const auto& material : p.materials) h.Fields(material.material, material.weight);
-    h.Fields(s.instanceCount, s.lightCount, s.lineVertexCount, s.overlayLineVertexCount);
+    h.Fields(s.instanceCount, s.lightCount, s.lineVertexCount, s.overlayLineVertexCount,
+             s.overlaySurfaceVertexCount);
     for (u32 i = 0; i < s.instanceCount; ++i) {
         const auto& obj = s.instances[i];
         h.Fields(obj.model, obj.mesh, obj.primitive, obj.selected, obj.sectionCount);
@@ -57,6 +58,8 @@ inline u64 SceneViewFingerprint(const DeferredSceneView& view, u64 contentRevisi
     }
     for (u32 i = 0; i < s.lineVertexCount; ++i) h.Fields(s.lines[i].position, s.lines[i].color);
     for (u32 i = 0; i < s.overlayLineVertexCount; ++i) h.Fields(s.overlayLines[i].position, s.overlayLines[i].color);
+    for (u32 i = 0; i < s.overlaySurfaceVertexCount; ++i)
+        h.Fields(s.overlaySurfaces[i].position, s.overlaySurfaces[i].color, s.overlaySurfaces[i].alpha);
     return h.value;
 }
 }  // namespace Luma::Renderer2

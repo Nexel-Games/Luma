@@ -281,6 +281,7 @@ public:
         bool enabled = true;
         bool separatorAfter = false;
     };
+    void OpenPopup(u64 id) { if (id != 0) m_openPopup = id; }
     int MenuPopup(u64 id, const Rect& anchor,
                   const std::vector<MenuItem>& items);
     // Hover tooltip (Unreal-style). Call next to the control it describes:
@@ -636,6 +637,9 @@ private:
     bool m_modalLift = false;     // lift [m_modalCmdBegin, m_modalCmdEnd) on top at EndFrame
     usize m_modalCmdBegin = 0;
     usize m_modalCmdEnd = 0;
+    bool m_popupLift = false;     // lift MenuPopup above later panel draws at EndFrame
+    usize m_popupCmdBegin = 0;
+    usize m_popupCmdEnd = 0;
     u64 m_modalDismissed = 0;     // id whose X / Escape was used this frame
     f32 m_modalFlashTime = -100.0f;
     int m_blockedClicks = 0;

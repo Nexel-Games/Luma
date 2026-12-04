@@ -4,6 +4,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -15,8 +16,10 @@
 #include "Luma/Asset/LumaSkeletalMesh.h"
 #include "Luma/Editor/MaterialGpuCompile.h"
 #include "Luma/Jobs/JobSystem.h"
+#include "Luma/Material/LandscapeMaterial.h"
 #include "Luma/Material/MaterialLibrary.h"
 #include "Luma/MaterialCompiler/Preshader.h"
+#include "Luma/Rig/BoneMapping.h"
 #include "Luma/RHI/SceneRenderer.h"
 #include "Luma/Scene/Scene.h"
 
@@ -74,9 +77,30 @@ public:
 
     // One SceneInstance per entity with a Transform + Mesh Renderer. Section i
     // uses override slot i; an empty/missing slot uses the mesh's own material
-    // for that section, else the Default Material.
-    void BuildInstances(const Scene& scene, Entity selected,
+    // for that section, else the Default Material. Every entity in `selection`
+    // is flagged for the selection outline (the whole multi-selection, not just
+    // the primary).
+    void BuildInstances(const Scene& scene, std::span<const Entity> selection,
                         std::vector<SceneInstance>& out) const;
+    // Convenience: a single selected entity (kNullEntity = nothing selected).
+    void BuildInstances(const Scene& scene, Entity selected,
+                        std::vector<SceneInstance>& out) const {
+        const Entity one[1] = {selected};
+        BuildInstances(scene, selected == kNullEntity ? std::span<const Entity>{}
+                                                      : std::span<const Entity>(one, 1),
+                       out);
+    }
+
+    // Applies the root motion accumulated by the last BuildInstances to the
+    // actors: for each AnimationPlayer in "Drive" mode, moves its Transform by
+    // the clip's per-frame travel (rotated into the actor's facing). Call once
+    // per frame during Play, after BuildInstances, with the live scene.
+    void ApplyRootMotion(Scene& scene);
+
+    // Forgets each actor's last sampled clip time (call when Play starts or
+    // stops) so a replay measures travel from the clip's start, not from a
+    // stale time left over from the previous run.
+    void ResetRootMotion();
 
     // A texture file changed on disk: re-upload it and refresh the materials
     // that sample it on the next Sync.
@@ -117,12 +141,44 @@ public:
     // Renderer handle for a material slot path ("" = Default Material).
     MaterialHandle HandleFor(std::string_view materialPath) const;
 
+    // Registers a runtime-generated texture (e.g. the landscape height cache)
+    // under a virtual path so materials that reference `path` resolve to it
+    // instead of a file. Uploads on first call; a later call with the same path
+    // returns the existing handle (refresh by registering under a changed path).
+    // Call before Sync so materials pick it up. Returns kInvalidHandle on failure.
+    GpuTextureHandle SetRuntimeTexture(const std::string& path, const TextureUploadDesc& desc,
+                                       bool srgb, SceneRenderer& renderer);
+
     // A flat opaque material of the given base colour, compiled synchronously
     // from the Default Material graph and cached by colour. Used by editor
     // gizmos (e.g. the camera model) that aren't scene materials. Returns the
     // Default Material handle if the compile fails.
     MaterialHandle EnsureFlatMaterial(SceneRenderer& renderer, Material::MaterialLibrary& library,
                                       const Math::Vec3& color);
+
+    // Landscape asset blending. The editor sets the live height-cache mapping
+    // each frame (resident = cache uploaded); Sync compiles a blended variant of
+    // each asset-blend mesh's material, and BuildInstances routes those meshes
+    // to it. A variant is cached by base material + blend settings + mapping.
+    void SetLandscapeCacheParams(const Material::LandscapeHeightCacheParams& params, bool resident,
+                                 const Material::LandscapeMaterialSpec* terrain);
+    MaterialHandle EnsureAssetBlendMaterial(const std::string& basePath,
+                                            const Material::AssetBlendSettings& settings,
+                                            SceneRenderer& renderer, Material::MaterialLibrary& library);
+    MaterialHandle AssetBlendHandle(const std::string& basePath,
+                                    const Material::AssetBlendSettings& settings) const;
+
+    // Compiles (once) and updates the default "Waterscape Lit" translucent +
+    // refractive water surface material, using Waterscape's optical parameters.
+    MaterialHandle EnsureWaterscapeLitMaterial(SceneRenderer& renderer,
+                                               const Material::MaterialLibrary& library,
+                                               const MaterialParameterBlock& params);
+
+    // Compiles (once) and updates the native "Waterscape Underwater" post-process
+    // material (BeforeTonemapping), using Waterscape's underwater parameters.
+    MaterialHandle EnsureWaterscapeUnderwaterMaterial(SceneRenderer& renderer,
+                                                      const Material::MaterialLibrary& library,
+                                                      const MaterialParameterBlock& params);
 
     // Shader compiles run on worker threads; Sync lands finished ones. This
     // blocks until every pending compile has landed (previews, thumbnails).
@@ -178,12 +234,17 @@ private:
         std::optional<LumaSkinnedMeshData> skinnedData;
         std::optional<LumaSkeletonData> skeleton;
         std::string skeletonAssetPath;
+        // Luma-rig slot mapping from the skeleton's ".lrig" sidecar (empty when
+        // none): the character side of cross-named animation retargeting.
+        std::vector<Rig::BoneMappingSlot> rigSlots;
         bool skeletal = false;
         bool failed = false;
     };
     struct AnimationEntry {
         LumaAnimationClipData clip;
         std::optional<LumaSkeletonData> skeleton;
+        // Luma-rig slot mapping of the clip's source skeleton (empty when none).
+        std::vector<Rig::BoneMappingSlot> rigSlots;
         bool failed = false;
     };
 
@@ -207,10 +268,26 @@ private:
 
     std::unordered_map<std::string, MaterialEntry> m_materials;  // by slot key
     std::unordered_map<u32, MaterialHandle> m_flatMaterials;     // editor flat colours (0xRRGGBB)
+    std::unordered_map<u64, MaterialHandle> m_assetBlendMaterials;  // landscape asset-blend variants
+    MaterialHandle m_waterscapeLitMaterial = kInvalidHandle;
+    MaterialParameterBlock m_waterscapeLitParams;
+    bool m_waterscapeLitFailed = false;
+    MaterialHandle m_waterscapeUnderwaterMaterial = kInvalidHandle;
+    MaterialParameterBlock m_waterscapeUnderwaterParams;
+    bool m_waterscapeUnderwaterFailed = false;
+    Material::LandscapeHeightCacheParams m_landscapeCache;       // live height-cache mapping
+    bool m_landscapeCacheResident = false;
+    Material::LandscapeMaterialSpec m_landscapeTerrainSpec;      // evaluated surface the asset blends to
+    bool m_landscapeTerrainSpecValid = false;
     std::unordered_map<std::string, TextureEntry> m_textures;    // by virtual path
     std::unordered_map<std::string, MeshEntry> m_meshes;  // by virtual path
     std::unordered_map<std::string, AnimationEntry> m_animations;
     std::vector<std::string> m_staleAnimations;
+    // Root motion (Drive): per-frame horizontal travel in clip space, built by
+    // BuildInstances and consumed by ApplyRootMotion. m_rootMotionTime tracks
+    // each actor's last sampled clip time (keyed by entity integral).
+    mutable std::vector<std::pair<Entity, Math::Vec3>> m_rootMotionDeltas;
+    mutable std::unordered_map<u32, f64> m_rootMotionTime;
     struct LodBuild;
     std::vector<std::shared_ptr<LodBuild>> m_lodBuilds;
     Jobs::JobSystem* m_lodJobs = nullptr;

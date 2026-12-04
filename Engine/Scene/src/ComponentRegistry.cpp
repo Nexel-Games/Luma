@@ -1,4 +1,5 @@
 #include "Luma/Scene/ComponentRegistry.h"
+#include "Luma/Scene/VolumetricFog.h"
 #include "Luma/Scene/Prefab.h"
 
 #include <algorithm>
@@ -264,6 +265,27 @@ RegistrationSet RegisterBuiltinComponents(ComponentRegistry& registry) {
         "Moves a player-controlled actor and supplies Speed / IsMoving values to its Animation Blueprint.");
     set.Add(registry.Register<CharacterControllerComponent>(std::move(characterController)));
 
+    ComponentDesc navBounds = EngineComponent(
+        "NavMeshBoundsVolume", "Nav Mesh Bounds Volume", "Navigation", "Actor",
+        "Defines the world region used to generate navigation data.");
+    navBounds.onePerScene = false;
+    set.Add(registry.Register<NavMeshBoundsVolumeComponent>(std::move(navBounds)));
+    set.Add(registry.Register<NavigationModifierComponent>(EngineComponent(
+        "NavigationModifier", "Navigation Modifier", "Navigation", "Actor",
+        "Changes walkability and traversal cost inside this actor's bounds.")));
+    set.Add(registry.Register<NavigationObstacleComponent>(EngineComponent(
+        "NavigationObstacle", "Navigation Obstacle", "Navigation", "Actor",
+        "Carves an obstacle from generated navigation data.")));
+    set.Add(registry.Register<NavigationLinkComponent>(EngineComponent(
+        "NavigationLink", "Navigation Link", "Navigation", "Actor",
+        "Connects separated navigation regions for special traversal.")));
+    set.Add(registry.Register<NavigationAgentComponent>(EngineComponent(
+        "NavigationAgent", "Navigation Agent", "Navigation", "Actor",
+        "Configures autonomous path queries and movement for this actor.")));
+    set.Add(registry.Register<PathFollowingComponent>(EngineComponent(
+        "PathFollowing", "Path Following", "Navigation", "Actor",
+        "Executes a navigation path through the actor movement system.")));
+
     ComponentDesc skeletonJoint = EngineComponent(
         "SkeletonJoint", "Skeleton Joint", "Animation", "Bone",
         "An imported bind-pose joint. Its Outliner parent relationship mirrors the source rig; playback is driven by the actor's Animation Player.");
@@ -278,6 +300,14 @@ RegistrationSet RegisterBuiltinComponents(ComponentRegistry& registry) {
     canvas.outlinerPriority = 35;
     canvas.outlinerIcon = [](const Scene&, Entity) { return "Image"; };
     set.Add(registry.Register<CanvasComponent>(std::move(canvas)));
+
+    ComponentDesc xgraph = EngineComponent(
+        "XGraph", "XGraph Blueprint", "Scripting", "Script",
+        "Runs an XGraph Blueprint (.lxgraph) on this actor: its BeginPlay, Tick and "
+        "EndPlay entry points fire while the scene plays.");
+    xgraph.outlinerPriority = 25;
+    xgraph.outlinerIcon = [](const Scene&, Entity) { return "Script"; };
+    set.Add(registry.Register<XGraphComponent>(std::move(xgraph)));
 
     set.Add(registry.Register<CameraComponent>(
         EngineComponent("Camera", "Camera", "Rendering", "Camera",
@@ -312,6 +342,11 @@ RegistrationSet RegisterBuiltinComponents(ComponentRegistry& registry) {
         scene.Registry().replace<LightComponent>(e, fresh);
     };
     set.Add(registry.Register<LightComponent>(std::move(light)));
+
+    auto fog = EngineComponent("VolumetricFog", "Volumetric Fog", "Environment", "CategoryEnvironment",
+                               "Height fog with shadowed directional light scattering.");
+    fog.onePerScene = true;
+    set.Add(registry.Register<VolumetricFogComponent>(std::move(fog)));
 
     ComponentDesc env = EngineComponent(
         "Environment", "Sky & Environment", "Environment", "Sphere",

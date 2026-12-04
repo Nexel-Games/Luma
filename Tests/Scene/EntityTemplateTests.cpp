@@ -38,12 +38,14 @@ TEST_CASE("Built-in entity templates are registered in menu order", "[scene][tem
             std::vector<std::string>{"Empty", "Cube", "Plane", "Sphere", "Cylinder",
                                      "Canvas",
                                      "DirectionalLight", "PointLight", "SpotLight", "TubeLight",
-                                     "Environment", "PostProcessVolume"});
+                                     "VolumetricFog", "Environment", "PostProcessVolume"});
     REQUIRE(reg.Find("Cube")->category == "Geometry");
     REQUIRE(reg.Find("PointLight")->category == "Lights");
     REQUIRE(reg.Find("Canvas")->category == "User Interface");
     REQUIRE(reg.Find("Environment")->singletonComponent == "Environment");
     REQUIRE(reg.Find("Environment")->autoCreate);
+    REQUIRE(reg.Find("VolumetricFog")->singletonComponent == "VolumetricFog");
+    REQUIRE_FALSE(reg.Find("VolumetricFog")->autoCreate);
     for (const EntityTemplate* t : reg.All()) REQUIRE(t->owner == "Engine");
     set.Reset();
     REQUIRE(reg.All().empty());

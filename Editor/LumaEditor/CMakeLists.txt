@@ -6,12 +6,23 @@ add_executable(LumaEditor
     SettingsWindow.cpp
     SplashScreen.cpp
     EditorScreen.cpp
+    EditorHistory.cpp
+    LandscapeSystem.cpp
+    EditorScreenCanvas.cpp
     RigBuilderWindow.cpp
     AnimationBlueprintEditor.cpp
     AnimationBlueprintPreview.cpp
     AnimationBlueprintDetails.cpp
     AnimationBlueprintGraphModel.cpp
+    XGraphGraphModel.cpp
+    XGraphEditor.cpp
     MaterialPreview.cpp)
+
+# EditorScreen.cpp is very large and reached the COFF per-object section limit
+# (MSVC C1128); /bigobj raises it. Scoped to this one translation unit.
+if (MSVC)
+    set_source_files_properties(EditorScreen.cpp PROPERTIES COMPILE_OPTIONS "/bigobj")
+endif()
 
 # Panels live under Editor/panels/ and expose their headers via
 # Editor/panels/<Name>/include plus the shared Editor/panels/PanelContext.h.
@@ -25,17 +36,21 @@ target_include_directories(LumaEditor
 
 target_link_libraries(LumaEditor
     PRIVATE Luma::Core Luma::Math Luma::Platform Luma::RenderVulkan Luma::Slate
+            Luma::CRXSHEngine
+            Luma::Waterscape
+            Luma::Lumenite
+            Luma::LumeX
             Luma::Project Luma::Plugins Luma::EditorPlugins Luma::CodeEditor Luma::ProjectBrowser Luma::Grid Luma::Scene
             Luma::Gizmo Luma::VFS Luma::Asset Luma::Renderer Luma::Mesh
-            Luma::PanelWorldOutliner Luma::PanelViewport Luma::PanelInspector
+            Luma::PanelWorldOutliner Luma::PanelLandscape Luma::PanelViewport Luma::PanelInspector
             Luma::PanelConsole Luma::PanelContentBrowser Luma::PanelImportDialog
             Luma::Audio
             Luma::PanelFileSystemTree Luma::PanelBackgroundTasks Luma::Jobs Luma::Tasks
             Luma::PanelProjectSettings Luma::PanelPreferences
             Luma::Material Luma::AssetImport Luma::MaterialBridge Luma::PanelMaterialEditor
             Luma::MaterialEditors Luma::GraphEditor Luma::AssetWindows
-            Luma::CanvasEditor
-            Luma::Profiling Luma::GraphicsSettings Luma::Rig
+            Luma::CanvasEditor Luma::InputEditor Luma::XGraph
+            Luma::Profiling Luma::GraphicsSettings Luma::Rig Luma::Terrain
             Vulkan::Vulkan)  # main.cpp drives VulkanDeferredRenderer directly
 
 set_target_properties(LumaEditor PROPERTIES
