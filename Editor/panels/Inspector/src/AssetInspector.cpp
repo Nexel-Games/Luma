@@ -250,7 +250,7 @@ void DrawPlacement(InspectorRows& rows, const AssetData& asset) {
               rows.ui.theme().textDim);
 }
 
-const std::vector<std::string> kDomains{"Surface", "Post Process"};
+const std::vector<std::string> kDomains{"Surface", "Post Process", "Volume"};
 const std::vector<std::string> kBlendModes{"Opaque", "Masked", "Translucent", "Additive", "Modulate"};
 const std::vector<std::string> kShadingModels{"Default Lit", "Unlit", "Subsurface", "Clear Coat",
                                               "Two-Sided Foliage"};

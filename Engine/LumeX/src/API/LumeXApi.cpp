@@ -59,6 +59,7 @@ LumeX::InstanceHandle EnsureRuntimeHandle(Scene& scene, Entity e, LumeX::LumeXCo
     desc.enablePooling = comp.enablePooling;
     desc.playbackRate = comp.playbackSpeed;
     desc.randomSeed = comp.randomSeed;
+    LumeX::ResolveLumeXVectorFields(desc.systemAsset, desc.resolvedVectorFields);
     comp.runtimeHandle = svc.CreateInstance(desc);
     return comp.runtimeHandle;
 }

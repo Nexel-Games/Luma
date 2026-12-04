@@ -37,6 +37,8 @@ public:
     // Material). Null when it has none yet.
     const CompiledMaterialGpu* Drawable(MaterialHandle handle) const;
     Math::Vec3 RayAlbedo(MaterialHandle handle) const;
+    const GpuParticleMaterialParams& ParticleParams(MaterialHandle handle) const;
+    GpuTextureHandle PrimaryTexture(MaterialHandle handle) const;
     // First vec4 of `handle`'s block in the current frame (after Flush).
     u32 ParamOffset(MaterialHandle handle) const;
 

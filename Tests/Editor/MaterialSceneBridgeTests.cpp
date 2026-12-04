@@ -392,6 +392,7 @@ TEST_CASE("Bridge uploads each mesh asset once", "[bridge]") {
     f.Build(lib);
     f.Build(lib);
     CHECK(f.renderer.meshUploads == 1);
+    CHECK(f.bridge.MeshHandleFor(mr.mesh) != kInvalidHandle);
     const auto* bounds = f.bridge.Bounds(mr.mesh);
     REQUIRE(bounds != nullptr);
     CHECK(bounds->max.x == 1.0f);

@@ -342,6 +342,8 @@ void RegisterThirdPersonBindings(NodeRegistry& reg) {
             if (rs->contains("Point")) out["Point"] = rs->at("Point");
             if (rs->contains("Normal")) out["Normal"] = rs->at("Normal");
             if (rs->contains("Distance")) out["Distance"] = rs->at("Distance");
+            if (rs->contains("Component")) out["Component"] = rs->at("Component");
+            if (rs->contains("Material")) out["Material"] = rs->at("Material");
         }
         return Ok("");
     });

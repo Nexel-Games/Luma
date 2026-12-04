@@ -334,6 +334,99 @@ struct LumeXSpriteParticle {
     Math::Vec2 size{0.25f, 0.25f};
     f32 rotation = 0.0f;
     f32 seed = 0.0f;
+    MaterialHandle material = kDefaultMaterialHandle;
+    u32 flipbookCols = 1;
+    u32 flipbookRows = 1;
+    f32 flipbookFps = 12.0f;
+    // Continuous flipbook frame index in [0, cols*rows), computed by the LumeX
+    // runtime (FlipbookSubImageIndex); the sprite shader floors it to a tile.
+    f32 subImageIndex = 0.0f;
+};
+
+// Mesh particles are submitted as compact render data, never as scene actors.
+// The Vulkan backend batches consecutive equal mesh/material pairs into one
+// indexed instanced draw per mesh section.
+struct LumeXMeshParticle {
+    MeshHandle mesh = kInvalidHandle;
+    MeshPrimitive primitive = MeshPrimitive::Cube;
+    MaterialHandle material = kDefaultMaterialHandle;
+    Math::Mat4 model = Math::Mat4::Identity();
+    Math::Vec4 color{1.0f, 1.0f, 1.0f, 1.0f};
+    bool castShadows = true;
+    bool receiveLighting = true;
+};
+
+struct LumeXSegmentParticle {
+    Math::Vec3 start{0.0f, 0.0f, 0.0f};
+    Math::Vec3 end{0.0f, 0.0f, 0.0f};
+    Math::Vec4 color{1.0f, 1.0f, 1.0f, 1.0f};
+    f32 width = 0.1f;
+    f32 uStart = 0.0f;
+    f32 uEnd = 1.0f;
+    MaterialHandle material = kDefaultMaterialHandle;
+};
+
+struct LumeXVolumetricParticle {
+    Math::Vec3 position{0.0f, 0.0f, 0.0f};
+    f32 radius = 0.75f;
+    Math::Vec3 anisotropicScale{1.0f, 1.0f, 1.0f};
+    f32 density = 1.0f;
+    Math::Vec4 color{1.0f, 0.7f, 0.3f, 1.0f};
+    f32 emission = 1.0f;
+    f32 temperature = 1.0f;
+    f32 normalizedAge = 0.0f;
+    u32 falloffMode = 0;  // 0=Gaussian, 1=Smooth, 2=Linear
+    f32 noiseStrength = 0.35f;
+    f32 noiseFrequency = 1.5f;
+    MaterialHandle material = kDefaultMaterialHandle;
+};
+
+struct LumeXVolumetricSettings {
+    bool enabled = true;
+    u32 volumeResolution = 64;
+    u32 rayMarchSteps = 48;
+    f32 maxRayDistance = 64.0f;
+    f32 scatteringStrength = 1.2f;
+    f32 absorptionStrength = 1.0f;
+    f32 emissionMultiplier = 1.0f;
+    f32 anisotropy = 0.35f;
+    u32 shadowQuality = 2;  // 0=Off, 1=Low, 2=Medium, 3=High
+    f32 noiseStrength = 0.35f;
+    f32 noiseFrequency = 1.5f;
+    bool temporalAccumulation = true;
+    f32 resolutionScale = 0.5f;
+    bool distanceLod = true;
+    f32 lodDistance = 45.0f;
+    u32 memoryBudgetMB = 64;
+    f32 gpuBudgetMs = 2.0f;
+};
+
+struct FluidWaterOptics {
+    Math::Vec4 shallowColor{0.035f, 0.32f, 0.27f, 0.15f};
+    Math::Vec4 deepColor{0.006f, 0.055f, 0.10f, 0.88f};
+    Math::Vec4 absorptionIOR{0.25f, 0.08f, 0.03f, 1.333f};
+    Math::Vec4 scatteringRoughness{0.04f, 0.16f, 0.22f, 0.065f};
+    Math::Vec4 misc{5.0f, 0.25f, 0.25f, 0.012f}; // depth fade, specular, grazing opacity, refraction scale
+};
+
+// Initial state for one GPU fluid domain. The backend retains particle state
+// across frames and uses generation to recognize a reset/recreated domain.
+struct FluidDomainView {
+    const Math::Vec3* initialPositions = nullptr;
+    u32 initialCount = 0;
+    u32 capacity = 0;
+    u64 identity = 0;
+    Math::Vec3 boundsMin{};
+    Math::Vec3 boundsMax{};
+    Math::Vec3 color{0.06f, 0.32f, 0.85f};
+    f32 radius = 0.07f;
+    f32 spacing = 0.14f;
+    f32 smoothingRadius = 0.28f;
+    f32 mass = 1.0f;
+    f32 restDensity = 1000.0f;
+    u32 iterations = 4;
+    f32 fixedStep = 1.0f / 60.0f;
+    FluidWaterOptics optics{};
 };
 
 struct FogParams {
@@ -379,9 +472,19 @@ struct SceneView {
     const OverlaySurfaceVertex* overlaySurfaces = nullptr;
     u32 overlaySurfaceVertexCount = 0;
 
-    // LumeX active sprite particles for billboard rendering.
+    // LumeX active particles for billboard, mesh, ribbon, and volumetric rendering.
     const LumeXSpriteParticle* particles = nullptr;
     u32 particleCount = 0;
+    const LumeXMeshParticle* meshParticles = nullptr;
+    u32 meshParticleCount = 0;
+    const LumeXSegmentParticle* segmentParticles = nullptr;
+    u32 segmentParticleCount = 0;
+    const LumeXVolumetricParticle* volumetricParticles = nullptr;
+    u32 volumetricParticleCount = 0;
+    LumeXVolumetricSettings volumetricSettings;
+
+    const FluidDomainView* fluidDomains = nullptr;
+    u32 fluidDomainCount = 0;
 };
 
 class Renderer {

@@ -73,7 +73,7 @@ E EnumParse(const SerialValue* v, const char* const (&names)[N], E def) {
     return def;
 }
 
-constexpr const char* kDomainNames[] = {"Surface", "PostProcess"};
+constexpr const char* kDomainNames[] = {"Surface", "PostProcess", "Volume"};
 constexpr const char* kBlendNames[] = {"Opaque", "Masked", "Translucent", "Additive", "Modulate"};
 constexpr const char* kShadingNames[] = {"DefaultLit", "Unlit", "Subsurface", "ClearCoat",
                                          "TwoSidedFoliage"};

@@ -15,6 +15,8 @@ enum class SimulationSpace : u8 { Local = 0, World = 1, Custom = 2 };
 enum class InstanceState : u8 { Inactive = 0, Running = 1, Paused = 2, Completing = 3, Completed = 4, Failed = 5 };
 enum class QualityLevel : u8 { Low = 0, Medium = 1, High = 2, Ultra = 3 };
 enum class OverflowPolicy : u8 { DropSpawns = 0, RecycleOldest = 1 };
+enum class DensityFalloff : u8 { Gaussian = 0, Smooth = 1, Linear = 2 };
+enum class ShadowQuality : u8 { Off = 0, Low = 1, Medium = 2, High = 3 };
 
 enum class ExecutionStage : u8 {
     SystemSpawn = 0,
@@ -100,6 +102,10 @@ struct LumeXStatistics {
     f32 cpuTimeMs = 0.0f;
     f32 gpuSimulationTimeMs = 0.0f;
     f32 gpuRenderTimeMs = 0.0f;
+    f32 volumetricGpuTimeMs = 0.0f;
+    u32 volumetricParticles = 0;
+    u32 meshParticles = 0;
+    u32 volumetricVoxels = 0;
     u64 sampleTick = 0;
     bool statsFromPreviousGpuTick = false;
 };

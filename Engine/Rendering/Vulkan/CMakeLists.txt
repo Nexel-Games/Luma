@@ -65,6 +65,9 @@ foreach(shader ui.vert ui.frag
                skylight_capture.comp skylight_downsample.comp
                skylight_filter.comp skylight_sh.comp
                cluster_build.comp light_cull.comp
+               fluid/FluidPredict.comp fluid/FluidHashClear.comp fluid/FluidSpatialHash.comp
+               fluid/FluidLambda.comp fluid/FluidCorrection.comp fluid/FluidApply.comp fluid/FluidVelocity.comp
+               fluid/FluidWater.frag
                eye_histogram.comp eye_adapt.comp
                overlay_line.vert overlay_line.frag
                overlay_surface.vert overlay_surface.frag
@@ -76,7 +79,12 @@ foreach(shader ui.vert ui.frag
                lumex/ParticleBitonicSort.comp
                lumex/ParticleSprite.vert lumex/ParticleSprite.frag
                lumex/ParticleRibbon.vert lumex/ParticleRibbon.frag
-               lumex/ParticleMesh.vert lumex/ParticleMesh.frag)
+               lumex/ParticleMesh.vert lumex/ParticleMesh.frag
+               lumex/ParticleVolumeBin.comp
+               lumex/ParticleVolumeAccum.comp
+               lumex/ParticleVolumeLight.comp
+               lumex/ParticleVolumeRaymarch.comp
+               lumex/ParticleVolumeComposite.vert lumex/ParticleVolumeComposite.frag)
     get_filename_component(_shader_out_dir "${_luma_shader_out}/${shader}.spv" DIRECTORY)
     set(_gi_deps)
     if(shader MATCHES "^deferred_lighting.*frag$" OR shader MATCHES "^lumenite_gi")
@@ -88,6 +96,7 @@ foreach(shader ui.vert ui.frag
         COMMAND ${Vulkan_GLSLC_EXECUTABLE} --target-env=vulkan1.3
                 -I ${_luma_shader_src}
                 -I ${_luma_shader_src}/lumex
+                -I ${_luma_shader_src}/fluid
                 ${_luma_shader_src}/${shader}
                 -o ${_luma_shader_out}/${shader}.spv
         DEPENDS ${_luma_shader_src}/${shader} ${_gi_deps}
@@ -97,6 +106,8 @@ foreach(shader ui.vert ui.frag
                 ${_luma_shader_src}/cluster_lookup.glsl
                 ${_luma_shader_src}/light_shapes.glsl
                 ${_luma_shader_src}/lumex/ParticleCommon.glsl
+                ${_luma_shader_src}/fluid/FluidCommon.glsl
+                ${_luma_shader_src}/waterscape/WaterscapeOptics.glsl
         COMMENT "glslc ${shader}"
         VERBATIM)
     list(APPEND _luma_spv_outputs ${_luma_shader_out}/${shader}.spv)

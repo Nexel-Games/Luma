@@ -58,11 +58,17 @@ void RegisterGameplayBindings(NodeRegistry& reg) {
     });
 
     bind("xg.actors_objects_and_components.get_actor_location", [](ExecutionContext& ctx, const NodeInstance&, const Inputs& in, Outputs& out) {
-        if (!ctx.Api()) { out["Location"] = RuntimeValue(Math::Vec3{0, 0, 0}); return Ok(""); }
+        if (!ctx.Api()) {
+            out["Location"] = RuntimeValue(Math::Vec3{0, 0, 0});
+            out["Position"] = RuntimeValue(Math::Vec3{0, 0, 0});
+            return Ok("");
+        }
         auto target = GetIn(in, "Actor").AsEntity();
         if (target.IsNull()) target = ctx.OwnerEntity();
         auto res = API::TransformApi::GetWorldPosition(*ctx.Api(), target);
-        out["Location"] = RuntimeValue(res.Ok() ? res.Value() : Math::Vec3{0, 0, 0});
+        const RuntimeValue position = RuntimeValue(res.Ok() ? res.Value() : Math::Vec3{0, 0, 0});
+        out["Location"] = position;
+        out["Position"] = position;
         return Ok("");
     });
 
@@ -72,6 +78,8 @@ void RegisterGameplayBindings(NodeRegistry& reg) {
         if (target.IsNull()) target = ctx.OwnerEntity();
         auto res = API::TransformApi::SetWorldPosition(*ctx.Api(), target, GetIn(in, "Position").AsVec3());
         out["Moved"] = RuntimeValue(res.Ok());
+        // No sweep is performed, so there is never a blocking hit to report.
+        out["Hit"] = RuntimeValue(RuntimeStruct{}, "HitResult");
         return Ok("Then");
     });
 
@@ -122,6 +130,7 @@ void RegisterGameplayBindings(NodeRegistry& reg) {
                   API::TransformApi::SetEulerAngles(*ctx.Api(), target, tr.eulerDegrees).Ok() &&
                   API::TransformApi::SetLocalScale(*ctx.Api(), target, tr.scale).Ok();
         out["Applied"] = RuntimeValue(ok);
+        out["Hit"] = RuntimeValue(RuntimeStruct{}, "HitResult");
         return Ok("Then");
     });
 
@@ -189,8 +198,34 @@ void RegisterGameplayBindings(NodeRegistry& reg) {
         "xg.input_action_events.input_action_completed",
         "xg.input_action_events.input_action_canceled"
     }) {
-        bind(ev, [](ExecutionContext&, const NodeInstance&, const Inputs&, Outputs& out) {
+        bind(ev, [](ExecutionContext&, const NodeInstance& node, const Inputs&, Outputs& out) {
             out["Value"] = RuntimeValue(Math::Vec2{1.0f, 0.0f});
+            // Event-specific payload pins: these events carry no real input
+            // device or timing information until the input system dispatches,
+            // so report neutral defaults rather than leaving the pins null.
+            if (node.nodeTypeId == "xg.input_action_events.input_action_started") {
+                out["Device"] = RuntimeValue(i64{0});
+            } else if (node.nodeTypeId == "xg.input_action_events.input_action_triggered") {
+                out["Elapsed"] = RuntimeValue(0.0);
+            } else if (node.nodeTypeId == "xg.input_action_events.input_action_canceled") {
+                out["Reason"] = RuntimeValue(std::string{}, "CancelReason");
+            }
+            return Ok("Triggered");
+        });
+    }
+    for (const char* ev : {
+        "xg.input_action_events.input_context_changed",
+        "xg.input_action_events.input_device_connected",
+        "xg.input_action_events.input_device_disconnected"
+    }) {
+        bind(ev, [](ExecutionContext&, const NodeInstance& node, const Inputs&, Outputs& out) {
+            // Device / context payload pins: the input system has not dispatched
+            // a real device or context change here, so report a neutral id.
+            if (node.nodeTypeId == "xg.input_action_events.input_context_changed") {
+                out["Context"] = RuntimeValue(i64{0});
+            } else {
+                out["Device"] = RuntimeValue(i64{0});
+            }
             return Ok("Triggered");
         });
     }
@@ -242,12 +277,13 @@ void RegisterGameplayBindings(NodeRegistry& reg) {
         return Ok("Then");
     });
 
-    bind("xg.crxsh_physics_and_constraints.set_linear_velocity", [](ExecutionContext& ctx, const NodeInstance& node, const Inputs& in, Outputs&) {
+    bind("xg.crxsh_physics_and_constraints.set_linear_velocity", [](ExecutionContext& ctx, const NodeInstance& node, const Inputs& in, Outputs& out) {
         if (!ctx.Api()) return ctx.Fail(node, "Set Linear Velocity requires an ApiContext.", "XG_NO_SCENE");
         auto target = GetIn(in, "Body").AsEntity();
         if (target.IsNull()) target = ctx.OwnerEntity();
         auto res = API::PhysicsApi::SetLinearVelocity(*ctx.Api(), target, GetIn(in, "Velocity").AsVec3());
         if (!res) return ctx.Fail(node, res.GetError().message, "XG_PHYSICS_ERR");
+        out["Applied"] = RuntimeValue(true);
         return Ok("Then");
     });
 

@@ -25,6 +25,8 @@
 #include "Luma/UI/LayoutEngine.h"
 #include "Luma/Editor/MaterialSceneBridge.h"
 #include "Luma/LumeX/System/LumeXSceneSystem.h"
+#include "Luma/Fluid/System/FluidSceneSystem.h"
+#include "Luma/LumeXEditor/LumeXEditor.h"
 #include "Luma/Editor/PanelRegistry.h"
 #include "Luma/Editor/SettingsPageRegistry.h"
 #include "Luma/Editor/Panels/BackgroundTasks.h"
@@ -547,6 +549,12 @@ private:
     Waterscape::WaterRenderBridge m_waterRender;
     f64 m_waterTime = 0.0;
     bool m_cameraUnderwater = false;
+    RegistrationSet m_fluidRegistrations;
+    RegistrationSet m_fluidActorRegistrations;
+    Fluid::FluidSceneSystem m_fluidPreviewSystem;
+    std::vector<Fluid::FluidRenderParticle> m_fluidScratchParticles;
+    std::vector<Fluid::FluidDomainSnapshot> m_fluidDomainSnapshots;
+    std::vector<FluidDomainView> m_fluidDomainViews;
     RegistrationSet m_lumeniteRegistrations;
     RegistrationSet m_lumeniteActorRegistrations;
     Lumenite::LumeniteSystem m_lumeniteSystem;
@@ -556,6 +564,11 @@ private:
     LumeX::LumeXSceneSystem m_lumeXPreviewSystem;
     std::vector<LumeX::RenderParticleSprite> m_lumexScratchSprites;
     std::vector<LumeXSpriteParticle> m_lumexRenderSprites;
+    std::vector<LumeXMeshParticle> m_lumexMeshParticles;
+    std::vector<LumeXSegmentParticle> m_lumexSegmentParticles;
+    std::vector<LumeXVolumetricParticle> m_lumexVolumetricParticles;
+    std::vector<std::unique_ptr<LumeXEditor>> m_lumexEditors;
+    LumeXEditor* ActiveLumeXEditor();
 
     // Project Settings: the Maps & Modes page's values, the Config/ store and the
     // window (Edit -> Project Settings).

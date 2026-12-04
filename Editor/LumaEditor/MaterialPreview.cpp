@@ -3,8 +3,11 @@
 #include <algorithm>
 #include <bit>
 #include <cmath>
+#include <map>
 
 #include "Luma/Core/Log.h"
+#include "Luma/LumeX/Runtime/LumeXRenderGeometry.h"
+#include "Luma/LumeX/Settings/LumeXProjectSettings.h"
 #include "Luma/Rendering/Vulkan/VulkanDeferredRenderer.h"
 #include "Luma/Renderer/DeferredSceneView.h"
 #include "Luma/Scene/Components.h"
@@ -71,7 +74,8 @@ MaterialPreview::MaterialPreview(Rendering::VulkanDeferredRenderer& renderer,
 
 bool MaterialPreview::RenderFrame(f32 yaw, f32 pitch, u32 width, u32 height,
                                   f32 deltaSeconds, u64 key, u64 requestHash,
-                                  f32 zoom, f32 panX, f32 panY) {
+                                  f32 zoom, f32 panX, f32 panY,
+                                  const Math::Vec3* cameraEye, const Math::Vec3* cameraTarget) {
     width = std::max(width, 1u);
     height = std::max(height, 1u);
     // Skeletal meshes need the registry to resolve their skeleton GUID before
@@ -129,15 +133,24 @@ bool MaterialPreview::RenderFrame(f32 yaw, f32 pitch, u32 width, u32 height,
     const Math::Vec3 rightC =
         Math::Normalize(Math::Cross(Math::Vec3(0.0f, 1.0f, 0.0f), toEyeC));
     const Math::Vec3 upC = Math::Normalize(Math::Cross(toEyeC, rightC));
-    const Math::Vec3 targetC = center + rightC * (panX * radius) + upC * (panY * radius);
-    const Math::Vec3 eyeC = targetC + toEyeC * distanceC;
-    const f32 nearC = std::max(distanceC - radius * 4.0f, 0.01f);
-    const f32 farC = distanceC + radius * 8.0f + 50.0f;
+    const Math::Vec3 targetC = (cameraEye && cameraTarget)
+                                   ? *cameraTarget
+                                   : (center + rightC * (panX * radius) + upC * (panY * radius));
+    const Math::Vec3 eyeC = (cameraEye && cameraTarget)
+                                ? *cameraEye
+                                : (targetC + toEyeC * distanceC);
+    const Math::Vec3 toEye = Math::Normalize(eyeC - targetC);
+    const Math::Vec3 diffC = eyeC - targetC;
+    const f32 distEff = std::sqrt(Math::Dot(diffC, diffC));
+    const f32 nearC = cameraEye && cameraTarget
+                          ? 0.05f
+                          : std::max(distEff - radius * 4.0f, 0.05f);
+    const f32 farC = std::max(distEff + radius * 8.0f + 50.0f, 200.0f);
     m_lastView = Math::LookAt(eyeC, targetC, Math::Vec3(0.0f, 1.0f, 0.0f));
     m_lastProj = Math::PerspectiveForViewport(m_fovY, static_cast<f32>(width),
                                               static_cast<f32>(height), nearC, farC);
     // World length that keeps the gizmo ~12% of the viewport height on screen.
-    m_lastGizmoScale = std::max(2.0f * distanceC * std::tan(m_fovY * 0.5f) * 0.12f, 1e-3f);
+    m_lastGizmoScale = std::max(2.0f * distEff * std::tan(m_fovY * 0.5f) * 0.12f, 1e-3f);
     if (key != 0) {
         // Content is synced now: any material / texture / mesh change bumped
         // the renderer's content revision.
@@ -152,7 +165,6 @@ bool MaterialPreview::RenderFrame(f32 yaw, f32 pitch, u32 width, u32 height,
         m_renderer.SetSnapshotTarget(key);
     }
     // Reuse the camera computed above (stored in m_lastView/m_lastProj).
-    const Math::Vec3 toEye = toEyeC;
     const Math::Vec3 eye = eyeC;
     const Math::Vec3 target = targetC;
     m_view.view = m_lastView;
@@ -279,6 +291,213 @@ TextureHandle MaterialPreview::RenderMesh(std::string_view meshPath, std::string
     hash ^= static_cast<u64>(lightingMode) << 4;
     hash ^= (static_cast<u64>(width) << 32) | height;
     RenderFrame(yaw, pitch, width, height, 1.0f / 60.0f, key, hash, zoom, panX, panY);
+    if (key != 0) {
+        if (const TextureHandle snapshot = m_renderer.SnapshotTexture(key)) return snapshot;
+    }
+    return m_renderer.GetViewportTextureHandle();
+}
+
+TextureHandle MaterialPreview::RenderFloor(std::string_view materialPath, f32 floorSize,
+                                           const Math::Vec3& eye, const Math::Vec3& target,
+                                           u32 width, u32 height, u64 key) {
+    auto& registry = m_scene.Registry();
+    auto& mesh = registry.get<MeshRendererComponent>(m_actor);
+    mesh.mesh.clear();
+    mesh.primitive = MeshPrimitive::Cube;
+    mesh.materials = {std::string(materialPath)};
+    auto& transform = registry.get_or_emplace<TransformComponent>(m_actor);
+    transform.position = {0.0f, -0.05f, 0.0f};
+    transform.scale = {std::max(floorSize, 0.1f), 0.1f, std::max(floorSize, 0.1f)};
+    m_hideActor = false;
+    m_showFloor = false;
+    m_floorMaterial.clear();
+    m_floorSize = std::max(floorSize, 0.1f);
+    m_view.sky.enabled = true;
+    m_fovY = 0.95f;
+    u64 hash = std::hash<std::string_view>{}(materialPath);
+    hash ^= std::bit_cast<u32>(floorSize) + 0x9E3779B97F4A7C15ull + (hash << 6) + (hash >> 2);
+    for (f32 v : {eye.x, eye.y, eye.z, target.x, target.y, target.z})
+        hash ^= std::bit_cast<u32>(v) + 0x9E3779B97F4A7C15ull + (hash << 6) + (hash >> 2);
+    hash ^= (static_cast<u64>(width) << 32) | height;
+    m_renderer.SetEnvironmentBlur(1.0f);
+    RenderFrame(0.0f, 0.0f, width, height, 1.0f / 60.0f, key, hash,
+                1.0f, 0.0f, 0.0f, &eye, &target);
+    m_renderer.SetEnvironmentBlur(-1.0f);
+    if (key != 0) {
+        if (const TextureHandle snapshot = m_renderer.SnapshotTexture(key)) return snapshot;
+    }
+    return m_renderer.GetViewportTextureHandle();
+}
+
+TextureHandle MaterialPreview::RenderLumeXScene(std::span<const LumeX::RenderParticleSprite> particles,
+                                                const AssetPathResolver& paths,
+                                                const Math::Vec3& eye, const Math::Vec3& target,
+                                                u32 width, u32 height, bool showFloor, u64 key) {
+    auto& registry = m_scene.Registry();
+    auto& mesh = registry.get<MeshRendererComponent>(m_actor);
+    mesh.mesh.clear();
+    mesh.primitive = MeshPrimitive::Cube;
+    mesh.materials = {"/Engine/Materials/M_GridBox"};
+    auto& transform = registry.get_or_emplace<TransformComponent>(m_actor);
+    transform.position = {0.0f, -0.05f, 0.0f};
+    transform.scale = {120.0f, 0.1f, 120.0f};
+    m_hideActor = !showFloor;
+    m_showFloor = false;
+    m_floorMaterial.clear();
+    m_floorSize = 120.0f;
+    m_view.sky.enabled = true;
+    m_fovY = 0.95f;
+
+    m_lumexSprites.clear();
+    m_lumexMeshes.clear();
+    m_lumexSegments.clear();
+    m_lumexVolumetric.clear();
+
+    const auto& lps = LumeX::LumeXProjectSettings::Global();
+    LumeXVolumetricSettings volSettings;
+    volSettings.enabled = lps.enableVolumetricEffects;
+    volSettings.volumeResolution = lps.volumetricMaxResolution;
+    volSettings.resolutionScale = lps.volumetricResolutionScale;
+    volSettings.temporalAccumulation = lps.enableVolumetricTemporal;
+    volSettings.lodDistance = lps.volumetricLodDistance;
+    volSettings.memoryBudgetMB = lps.volumetricMemoryBudgetMB;
+    volSettings.gpuBudgetMs = lps.volumetricGpuBudgetMs;
+    bool hasVolSettings = false;
+
+    std::map<const LumeX::LumeXEmitterAsset*, std::pair<MeshHandle, MaterialHandle>> emitterAssets;
+    auto resolveEmitter = [&](const LumeX::LumeXEmitterAsset* cfg, bool loadMesh) -> std::pair<MeshHandle, MaterialHandle> {
+        if (!cfg) return {kInvalidHandle, kDefaultMaterialHandle};
+        auto [it, inserted] = emitterAssets.try_emplace(cfg);
+        if (inserted) {
+            if (loadMesh && !cfg->meshPath.empty() && cfg->meshPath != "/Engine/BasicShapes/Cube.lumesh") {
+                m_bridge.EnsureMesh(cfg->meshPath, m_renderer, paths, m_assetRegistry);
+            }
+            if (!cfg->materialPath.empty()) {
+                m_bridge.EnsureMaterial(cfg->materialPath, m_renderer, m_library);
+            }
+            const MeshHandle mh = (!loadMesh || cfg->meshPath.empty() || cfg->meshPath == "/Engine/BasicShapes/Cube.lumesh")
+                                      ? kInvalidHandle
+                                      : m_bridge.MeshHandleFor(cfg->meshPath);
+            const MaterialHandle math = cfg->materialPath.empty() ? kDefaultMaterialHandle
+                                                                  : m_bridge.HandleFor(cfg->materialPath);
+            it->second = {mh, math};
+        }
+        return it->second;
+    };
+
+    for (const auto& sp : particles) {
+        const auto* cfg = sp.emitterConfig;
+        if (sp.renderer == LumeX::RendererKind::Mesh) {
+            if (!cfg || cfg->meshPath.empty() || m_lumexMeshes.size() >= 2048) continue;
+            const auto [mh, math] = resolveEmitter(cfg, true);
+            if (cfg->meshPath != "/Engine/BasicShapes/Cube.lumesh" && mh == kInvalidHandle) continue;
+            LumeXMeshParticle inst;
+            const Math::Vec3 scale{std::max(0.005f, sp.size.x),
+                                   std::max(0.005f, sp.size.y),
+                                   std::max(0.005f, sp.size.x)};
+            inst.model = Math::Translate(sp.position) *
+                         Math::RotateZ(sp.rotation3D.z) * Math::RotateY(sp.rotation3D.y) * Math::RotateX(sp.rotation3D.x) *
+                         Math::Scale(scale);
+            inst.mesh = mh;
+            inst.primitive = MeshPrimitive::Cube;
+            inst.material = math;
+            inst.color = sp.color;
+            inst.castShadows = cfg->meshCastShadows;
+            inst.receiveLighting = cfg->meshReceiveLighting;
+            m_lumexMeshes.push_back(inst);
+            continue;
+        }
+        if (sp.renderer == LumeX::RendererKind::Volumetric && lps.enableVolumetricEffects) {
+            const auto [mh, math] = resolveEmitter(cfg, false);
+            LumeXVolumetricParticle vp;
+            vp.position = sp.position;
+            vp.radius = std::max(0.05f, std::max(sp.size.x, sp.size.y) * 0.5f * (cfg ? cfg->volumetricRadiusMultiplier : 1.0f));
+            vp.anisotropicScale = sp.anisotropicScale;
+            vp.density = sp.density;
+            vp.color = sp.color;
+            vp.emission = sp.emission;
+            vp.temperature = sp.temperature;
+            vp.normalizedAge = sp.normalizedAge;
+            vp.falloffMode = cfg ? static_cast<u32>(cfg->volumetricDensityFalloff) : 0u;
+            vp.noiseStrength = cfg ? cfg->volumetricNoiseStrength : 0.35f;
+            vp.noiseFrequency = cfg ? cfg->volumetricNoiseFrequency : 1.5f;
+            vp.material = math;
+            m_lumexVolumetric.push_back(vp);
+            if (cfg && !hasVolSettings) {
+                hasVolSettings = true;
+                volSettings.volumeResolution = std::min(lps.volumetricMaxResolution, cfg->volumetricResolution);
+                volSettings.rayMarchSteps = cfg->volumetricRayMarchSteps;
+                volSettings.maxRayDistance = cfg->volumetricMaxRayDistance;
+                volSettings.scatteringStrength = cfg->volumetricScatteringStrength;
+                volSettings.absorptionStrength = cfg->volumetricAbsorptionStrength;
+                volSettings.emissionMultiplier = cfg->volumetricEmissionMultiplier;
+                volSettings.anisotropy = cfg->volumetricAnisotropy;
+                volSettings.shadowQuality = static_cast<u32>(cfg->volumetricShadowQuality);
+                volSettings.noiseStrength = cfg->volumetricNoiseStrength;
+                volSettings.noiseFrequency = cfg->volumetricNoiseFrequency;
+                volSettings.temporalAccumulation = cfg->volumetricTemporalAccumulation && lps.enableVolumetricTemporal;
+                volSettings.distanceLod = cfg->volumetricDistanceLod;
+                volSettings.lodDistance = cfg->volumetricLodDistance;
+            }
+            continue;
+        }
+        if (sp.renderer == LumeX::RendererKind::Ribbon ||
+            sp.renderer == LumeX::RendererKind::Trail ||
+            sp.renderer == LumeX::RendererKind::Beam) {
+            continue;
+        }
+        const auto [mh, math] = resolveEmitter(cfg, false);
+        LumeXSpriteParticle rp;
+        rp.position = sp.position;
+        rp.normalizedAge = sp.normalizedAge;
+        rp.color = sp.color;
+        rp.size = sp.size;
+        rp.rotation = sp.rotation;
+        rp.material = math;
+        rp.flipbookCols = cfg ? cfg->flipbookCols : 1u;
+        rp.flipbookRows = cfg ? cfg->flipbookRows : 1u;
+        rp.flipbookFps = cfg ? cfg->flipbookFps : 12.0f;
+        m_lumexSprites.push_back(rp);
+    }
+
+    std::vector<LumeX::RenderParticleSegment> segs;
+    std::vector<LumeX::RenderParticleSprite> spVec(particles.begin(), particles.end());
+    LumeX::BuildRenderSegments(spVec, segs);
+    for (const auto& s : segs) {
+        LumeXSegmentParticle lsp;
+        lsp.start = s.start;
+        lsp.end = s.end;
+        lsp.color = s.color;
+        lsp.width = s.width;
+        m_lumexSegments.push_back(lsp);
+    }
+
+    m_view.particles = m_lumexSprites.data();
+    m_view.particleCount = static_cast<u32>(m_lumexSprites.size());
+    m_view.meshParticles = m_lumexMeshes.data();
+    m_view.meshParticleCount = static_cast<u32>(m_lumexMeshes.size());
+    m_view.segmentParticles = m_lumexSegments.data();
+    m_view.segmentParticleCount = static_cast<u32>(m_lumexSegments.size());
+    m_view.volumetricParticles = m_lumexVolumetric.data();
+    m_view.volumetricParticleCount = static_cast<u32>(m_lumexVolumetric.size());
+    m_view.volumetricSettings = volSettings;
+
+    static u64 s_lumexPreviewSeq = 0;
+    const u64 hash = (++s_lumexPreviewSeq) ^ (static_cast<u64>(width) << 32) ^ height;
+    m_renderer.SetEnvironmentBlur(1.0f);
+    RenderFrame(0.0f, 0.0f, width, height, 1.0f / 60.0f, key, hash,
+                1.0f, 0.0f, 0.0f, &eye, &target);
+    m_renderer.SetEnvironmentBlur(-1.0f);
+
+    m_view.particles = nullptr;
+    m_view.particleCount = 0;
+    m_view.meshParticles = nullptr;
+    m_view.meshParticleCount = 0;
+    m_view.segmentParticles = nullptr;
+    m_view.segmentParticleCount = 0;
+    m_view.volumetricParticles = nullptr;
+    m_view.volumetricParticleCount = 0;
+
     if (key != 0) {
         if (const TextureHandle snapshot = m_renderer.SnapshotTexture(key)) return snapshot;
     }

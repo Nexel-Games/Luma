@@ -96,6 +96,7 @@ public:
                            std::string environmentPath = {}, u32 anisotropy = 16, f32 mipBias = 0,
                            bool hardwareRayTracing = false);  // "" = the default HDRI
     ~VulkanDeferredRenderer();
+    [[nodiscard]] bool FluidComputeAvailable() const { return m_fluidPipelines[0] != VK_NULL_HANDLE && m_fluidSurfacePipeline != VK_NULL_HANDLE; }
 
     VulkanDeferredRenderer(const VulkanDeferredRenderer&) = delete;
     VulkanDeferredRenderer& operator=(const VulkanDeferredRenderer&) = delete;
@@ -363,23 +364,106 @@ private:
     static constexpr u32 kMaxLumeniteProbes = 24u * 16u * 24u;
     std::array<GpuBuffer, kFrameSlots> m_lumeniteProbeBuffers{};
 
-    // LumeX billboard particle rendering
+    // LumeX billboard, mesh, ribbon, and volumetric particle rendering
     bool CreateLumeXResources();
     void DestroyLumeXResources();
     void RecordLumeXParticles(const SceneView& source, const Math::Mat4& viewMatrix,
                               const Math::Mat4& viewProjMatrix);
+    bool CreateFluidResources();
+    void DestroyFluidResources();
+    void RecordFluidSimulation(const SceneView& source, f32 deltaTime);
+    struct FluidGpuDomain {
+        std::array<GpuBuffer, 6> buffers{};
+        GpuBuffer opticsBuffer{};
+        FluidWaterOptics optics{};
+        VkDescriptorSet computeSet = VK_NULL_HANDLE;
+        VkDescriptorSet spriteSet = VK_NULL_HANDLE;
+        u32 count = 0;
+        u32 capacity = 0;
+        u32 tableSize = 0;
+        u64 lastSeenFrame = 0;
+    };
+    VkDescriptorSetLayout m_fluidComputeSetLayout = VK_NULL_HANDLE;
+    VkDescriptorSetLayout m_fluidSurfaceSetLayout = VK_NULL_HANDLE;
+    VkPipelineLayout m_fluidComputeLayout = VK_NULL_HANDLE;
+    VkPipelineLayout m_fluidSurfaceLayout = VK_NULL_HANDLE;
+    VkDescriptorPool m_fluidPool = VK_NULL_HANDLE;
+    VkPipeline m_fluidSurfacePipeline = VK_NULL_HANDLE;
+    std::array<VkPipeline, 7> m_fluidPipelines{};
+    std::unordered_map<u64, FluidGpuDomain> m_fluidDomains;
+    bool CreateLumeXVolumetricResources(u32 gridRes, u32 halfW, u32 halfH);
+    void DestroyLumeXVolumetricResources();
+    void RecordLumeXVolumetric(const SceneView& source, const Math::Mat4& viewMatrix,
+                               const Math::Mat4& viewProjMatrix);
     static constexpr u32 kMaxLumeXParticles = 16384u;
+    static constexpr u32 kMaxLumeXVolParticles = 4096u;
     VkDescriptorSetLayout m_lumexSetLayout = VK_NULL_HANDLE;
     VkPipelineLayout m_lumexLayout = VK_NULL_HANDLE;
     VkPipeline m_lumexPipeline = VK_NULL_HANDLE;
+    VkPipeline m_lumexMeshPipeline = VK_NULL_HANDLE;
+    VkDescriptorSetLayout m_lumexRibbonSetLayout = VK_NULL_HANDLE;
+    VkPipelineLayout m_lumexRibbonLayout = VK_NULL_HANDLE;
+    VkPipeline m_lumexRibbonPipeline = VK_NULL_HANDLE;
     VkDescriptorPool m_lumexPool = VK_NULL_HANDLE;
     std::array<VkDescriptorSet, kFrameSlots> m_lumexSets{};
+    std::array<VkDescriptorSet, kFrameSlots> m_lumexMeshSets{};
+    std::array<VkDescriptorSet, kFrameSlots> m_lumexRibbonSets{};
     std::array<GpuBuffer, kFrameSlots> m_lumexParticleBuffers{};
+    std::array<GpuBuffer, kFrameSlots> m_lumexMeshBuffers{};
+    std::array<GpuBuffer, kFrameSlots> m_lumexMeshIndirectBuffers{};
     std::array<GpuBuffer, kFrameSlots> m_lumexAliveBuffers{};
+    std::array<GpuBuffer, kFrameSlots> m_lumexRibbonVertexBuffers{};
     VkImage m_lumexSpriteImage = VK_NULL_HANDLE;
     VkDeviceMemory m_lumexSpriteMemory = VK_NULL_HANDLE;
     VkImageView m_lumexSpriteView = VK_NULL_HANDLE;
     VkSampler m_lumexSpriteSampler = VK_NULL_HANDLE;
+
+    // LumeX Volumetric backend resources
+    VkDescriptorSetLayout m_lumexVolBinSetLayout = VK_NULL_HANDLE;
+    VkDescriptorSetLayout m_lumexVolAccumSetLayout = VK_NULL_HANDLE;
+    VkDescriptorSetLayout m_lumexVolLightSetLayout = VK_NULL_HANDLE;
+    VkDescriptorSetLayout m_lumexVolRaySetLayout = VK_NULL_HANDLE;
+    VkDescriptorSetLayout m_lumexVolCompSetLayout = VK_NULL_HANDLE;
+    VkPipelineLayout m_lumexVolBinLayout = VK_NULL_HANDLE;
+    VkPipelineLayout m_lumexVolAccumLayout = VK_NULL_HANDLE;
+    VkPipelineLayout m_lumexVolLightLayout = VK_NULL_HANDLE;
+    VkPipelineLayout m_lumexVolRayLayout = VK_NULL_HANDLE;
+    VkPipelineLayout m_lumexVolCompLayout = VK_NULL_HANDLE;
+    VkPipeline m_lumexVolBinPipeline = VK_NULL_HANDLE;
+    VkPipeline m_lumexVolAccumPipeline = VK_NULL_HANDLE;
+    VkPipeline m_lumexVolLightPipeline = VK_NULL_HANDLE;
+    VkPipeline m_lumexVolRayPipeline = VK_NULL_HANDLE;
+    VkPipeline m_lumexVolCompPipeline = VK_NULL_HANDLE;
+    VkDescriptorPool m_lumexVolPool = VK_NULL_HANDLE;
+    std::array<VkDescriptorSet, kFrameSlots> m_lumexVolBinSets{};
+    std::array<VkDescriptorSet, kFrameSlots> m_lumexVolAccumSets{};
+    std::array<VkDescriptorSet, kFrameSlots> m_lumexVolLightSets{};
+    std::array<VkDescriptorSet, kFrameSlots> m_lumexVolRaySets{};
+    std::array<VkDescriptorSet, kFrameSlots> m_lumexVolCompSets{};
+    std::array<GpuBuffer, kFrameSlots> m_lumexVolParticleBuffers{};
+    std::array<GpuBuffer, kFrameSlots> m_lumexVolRayUBOs{};
+    VkImage m_lumexVolDensityImage = VK_NULL_HANDLE;
+    VkDeviceMemory m_lumexVolDensityMemory = VK_NULL_HANDLE;
+    VkImageView m_lumexVolDensityView = VK_NULL_HANDLE;
+    VkImage m_lumexVolEmitImage = VK_NULL_HANDLE;
+    VkDeviceMemory m_lumexVolEmitMemory = VK_NULL_HANDLE;
+    VkImageView m_lumexVolEmitView = VK_NULL_HANDLE;
+    VkImage m_lumexVolOccImage = VK_NULL_HANDLE;
+    VkDeviceMemory m_lumexVolOccMemory = VK_NULL_HANDLE;
+    VkImageView m_lumexVolOccView = VK_NULL_HANDLE;
+    VkImage m_lumexVolHalfImage = VK_NULL_HANDLE;
+    VkDeviceMemory m_lumexVolHalfMemory = VK_NULL_HANDLE;
+    VkImageView m_lumexVolHalfView = VK_NULL_HANDLE;
+    VkImage m_lumexVolHistoryImage = VK_NULL_HANDLE;
+    VkDeviceMemory m_lumexVolHistoryMemory = VK_NULL_HANDLE;
+    VkImageView m_lumexVolHistoryView = VK_NULL_HANDLE;
+    VkSampler m_lumexVolSampler = VK_NULL_HANDLE;
+    u32 m_lumexVolGridRes = 0;
+    u32 m_lumexVolHalfW = 0;
+    u32 m_lumexVolHalfH = 0;
+    bool m_lumexVolHistoryValid = false;
+    Math::Mat4 m_lumexVolPrevViewProj = Math::Mat4::Identity();
+    u32 m_lumexVolFrameIndex = 0;
 
     // Command resources
     VkCommandPool m_commandPool = VK_NULL_HANDLE;

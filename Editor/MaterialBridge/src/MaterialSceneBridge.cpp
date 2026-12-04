@@ -1088,6 +1088,16 @@ void MaterialSceneBridge::EnsureMesh(std::string_view meshPath, SceneRenderer& r
     }
 }
 
+MeshHandle MaterialSceneBridge::MeshHandleFor(std::string_view meshPath) const {
+    const auto it = m_meshes.find(std::string(meshPath));
+    return it != m_meshes.end() && !it->second.failed ? it->second.handle : kInvalidHandle;
+}
+
+void MaterialSceneBridge::EnsureMaterial(std::string_view materialPath, SceneRenderer& renderer,
+                                         Material::MaterialLibrary& library) {
+    if (!materialPath.empty()) SyncMaterial(std::string(materialPath), renderer, library);
+}
+
 u32 MaterialSceneBridge::SectionCount(const MeshRendererComponent& mesh) const {
     if (!mesh.UsesMeshAsset()) return 1;
     auto it = m_meshes.find(mesh.mesh);

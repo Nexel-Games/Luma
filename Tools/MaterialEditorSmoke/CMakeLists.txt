@@ -13,6 +13,6 @@ target_include_directories(MaterialEditorSmoke PRIVATE
     ${CMAKE_SOURCE_DIR}/ThirdParty/stb)
 target_link_libraries(MaterialEditorSmoke PRIVATE
     Luma::Core Luma::Platform Luma::RenderVulkan Luma::Slate Luma::Asset Luma::Material
-    Luma::MaterialEditors Luma::GraphEditor Luma::MaterialBridge Luma::Scene Luma::Renderer Vulkan::Vulkan)
+    Luma::MaterialEditors Luma::GraphEditor Luma::MaterialBridge Luma::Scene Luma::Renderer Luma::LumeX Vulkan::Vulkan)
 target_compile_definitions(MaterialEditorSmoke PRIVATE LUMA_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 set_target_properties(MaterialEditorSmoke PROPERTIES FOLDER "Tools")

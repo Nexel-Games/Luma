@@ -38,6 +38,7 @@ target_link_libraries(LumaEditor
     PRIVATE Luma::Core Luma::Math Luma::Platform Luma::RenderVulkan Luma::Slate
             Luma::CRXSHEngine
             Luma::Waterscape
+            Luma::Fluid
             Luma::Lumenite
             Luma::LumeX
             Luma::Project Luma::Plugins Luma::EditorPlugins Luma::CodeEditor Luma::ProjectBrowser Luma::Grid Luma::Scene
@@ -49,6 +50,7 @@ target_link_libraries(LumaEditor
             Luma::PanelProjectSettings Luma::PanelPreferences
             Luma::Material Luma::AssetImport Luma::MaterialBridge Luma::PanelMaterialEditor
             Luma::MaterialEditors Luma::GraphEditor Luma::AssetWindows
+            Luma::LumeXEditor
             Luma::CanvasEditor Luma::InputEditor Luma::XGraph
             Luma::Profiling Luma::GraphicsSettings Luma::Rig Luma::Terrain
             Vulkan::Vulkan)  # main.cpp drives VulkanDeferredRenderer directly

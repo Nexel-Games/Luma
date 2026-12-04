@@ -124,6 +124,48 @@ struct RenderRig {
 
 bool Near(u8 actual, f32 expected) { return std::abs(static_cast<f32>(actual) - expected) <= 4.0f; }
 
+TEST_CASE("LumeX mesh particles render in one instanced batch", "[vulkan][render][lumex]") {
+    RenderRig r;
+    std::vector<LumeXMeshParticle> particles(2);
+    particles[0].model = Math::Translate({-0.2f, 0.0f, 0.0f}) *
+                         Math::Scale({0.5f, 0.5f, 0.5f});
+    particles[1].model = Math::Translate({0.2f, 0.0f, 0.0f}) *
+                         Math::Scale({0.5f, 0.5f, 0.5f});
+    r.view.meshParticles = particles.data();
+    r.view.meshParticleCount = static_cast<u32>(particles.size());
+    const auto pixel = r.RenderScene({});
+    CHECK(pixel[0] > 10);
+    const u64 batchedDraws = r.renderer->LastFrameStats().drawCalls;
+    r.view.meshParticleCount = 1;
+    r.RenderScene({});
+    CHECK(r.renderer->LastFrameStats().drawCalls == batchedDraws);
+}
+
+TEST_CASE("LumeX volumetric particle rendering accumulates density, lights, and composites", "[vulkan][render]") {
+    RenderRig r;
+    const auto emptyPx = r.RenderScene({});
+    std::array<LumeXVolumetricParticle, 2> vols{};
+    vols[0].position = {0.0f, 0.0f, 0.0f};
+    vols[0].radius = 1.2f;
+    vols[0].density = 2.0f;
+    vols[0].emission = 2.5f;
+    vols[0].temperature = 1.1f;
+    vols[0].color = {1.0f, 0.6f, 0.2f, 1.0f};
+    vols[1].position = {0.3f, 0.2f, 0.0f};
+    vols[1].radius = 1.0f;
+    vols[1].density = 1.5f;
+    vols[1].emission = 1.0f;
+    vols[1].temperature = 0.7f;
+    vols[1].color = {0.9f, 0.4f, 0.1f, 1.0f};
+    r.view.volumetricParticles = vols.data();
+    r.view.volumetricParticleCount = static_cast<u32>(vols.size());
+    r.view.volumetricSettings.enabled = true;
+    r.view.volumetricSettings.volumeResolution = 32;
+    r.view.volumetricSettings.rayMarchSteps = 24;
+    const auto volPx = r.RenderScene({});
+    CHECK((volPx[0] > emptyPx[0] || volPx[1] > emptyPx[1] || volPx[2] > emptyPx[2]));
+}
+
 }  // namespace
 
 TEST_CASE("A compiled material's base colour reaches the G-buffer", "[vulkan][render]") {

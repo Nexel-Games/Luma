@@ -39,6 +39,9 @@ constexpr PinField kPixelFields[] = {
     {"AmbientOcclusion", "ao"},
     {"Refraction", "refraction"},
     {"PixelDepthOffset", "pixelDepthOffset"},
+    {"Density", "density"},
+    {"Absorption", "absorption"},
+    {"Scattering", "scattering"},
 };
 
 std::string_view FieldOf(std::string_view pin) {
@@ -161,6 +164,7 @@ std::string FragmentSource(const CompiledMaterial& c, const Material::MaterialSe
 
 std::vector<Pass> PassesFor(const Material::MaterialSettings& s) {
     if (s.domain == MaterialDomain::PostProcess) return {Pass::PostProcess};
+    if (s.domain == MaterialDomain::Volume) return {Pass::Forward};
     if (Translucent(s.blendMode)) return {Pass::Forward, Pass::SelectionMask};
     return {Pass::GBuffer, Pass::DepthOnly, Pass::SelectionMask};
 }

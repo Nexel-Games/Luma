@@ -1,0 +1,43 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+#include "ParticleVolumeCommon.glsl"
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer VolParticleBuffer {
+    VolGpuParticle particles[];
+};
+
+layout(r32ui, set = 0, binding = 1) uniform uimage3D uOccupancy;
+
+layout(push_constant) uniform BinParams {
+    vec4 boundsMin;   // xyz = world min, w = invCellSize
+    vec4 boundsMax;   // xyz = world max, w = cellSize
+    uvec4 gridDims;   // xyz = volumeRes, w = particleCount
+} pc;
+
+void main() {
+    uint idx = gl_GlobalInvocationID.x;
+    if (idx >= pc.gridDims.w) return;
+
+    VolGpuParticle p = particles[idx];
+    float r = max(0.01, p.posRadius.w);
+    vec3 ext = max(vec3(0.05), p.anisoDensity.xyz) * r;
+    vec3 pMin = p.posRadius.xyz - ext;
+    vec3 pMax = p.posRadius.xyz + ext;
+
+    ivec3 blockDims = max(ivec3(1), ivec3(pc.gridDims.xyz) / 4);
+    vec3 fMin = (pMin - pc.boundsMin.xyz) * pc.boundsMin.w * 0.25;
+    vec3 fMax = (pMax - pc.boundsMin.xyz) * pc.boundsMin.w * 0.25;
+    ivec3 bMin = clamp(ivec3(floor(fMin)), ivec3(0), blockDims - 1);
+    ivec3 bMax = clamp(ivec3(floor(fMax)), ivec3(0), blockDims - 1);
+
+    for (int z = bMin.z; z <= bMax.z; ++z) {
+        for (int y = bMin.y; y <= bMax.y; ++y) {
+            for (int x = bMin.x; x <= bMax.x; ++x) {
+                imageStore(uOccupancy, ivec3(x, y, z), uvec4(1u, 0u, 0u, 0u));
+            }
+        }
+    }
+}

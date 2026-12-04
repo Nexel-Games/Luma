@@ -137,11 +137,14 @@ add_executable(LumaTests
     XGraph/XGraphRegistryTests.cpp
     XGraph/XGraphCoreAndValidationTests.cpp
     XGraph/XGraphDemoGraphsTests.cpp
+XGraph/XGraphPinNameContractTests.cpp
     XGraph/XGraphEditorModelTests.cpp
     Waterscape/WaterscapeTests.cpp
+    Fluid/FluidTests.cpp
     Lumenite/LumeniteTests.cpp
     ParticleCore/ParticleCoreTests.cpp
     LumeX/LumeXTests.cpp
+    LumeXEditor/LumeXEditorTests.cpp
     XGraph/XGraphBindingTests.cpp
     XGraph/XGraphCompilerTests.cpp
     XGraph/XGraphSceneSystemTests.cpp
@@ -185,6 +188,11 @@ add_executable(LumaTests
     Fixtures/GenerateMaterialShowcase.cpp)
 
 target_link_libraries(LumaTests PRIVATE Luma::EngineAPI Luma::Core Luma::Jobs Luma::Tasks Luma::Project Luma::Plugins Luma::EditorPlugins Luma::CodeEditor Luma::Serialization Luma::Scene Luma::Slate Luma::UIRuntime Luma::Asset Luma::Audio Luma::VFS Luma::Material Luma::MaterialCompiler Luma::ShaderCompiler Luma::AssetImport Luma::PanelContentBrowserForTest Luma::PanelConsole Luma::Gizmo Luma::Mesh Luma::MaterialBridge Luma::PanelMaterialEditor Luma::PanelInspector Luma::PanelWorldOutliner Luma::PanelProjectSettings Luma::PanelBackgroundTasks Luma::PanelImportDialog Luma::PanelViewport Luma::RenderVulkan Luma::MaterialEditors Luma::GraphEditor Luma::AssetWindows Luma::CanvasEditor Luma::GraphicsSettings Luma::Profiling Luma::Rig Luma::Terrain Luma::Navigation Catch2::Catch2WithMain)
+
+add_executable(LumaFluidTests Fluid/FluidTests.cpp)
+target_link_libraries(LumaFluidTests PRIVATE Luma::Fluid Luma::Scene Catch2::Catch2WithMain)
+set_target_properties(LumaFluidTests PROPERTIES FOLDER "Tests")
+add_test(NAME LumaFluidTests COMMAND LumaFluidTests)
 
 set_target_properties(LumaTests PROPERTIES FOLDER "Tests")
 
@@ -329,4 +337,4 @@ target_compile_definitions(LumaTests PRIVATE
 
 # Backend tests drive the Vulkan module's internal classes on a real device.
 target_include_directories(LumaTests PRIVATE ${CMAKE_SOURCE_DIR}/Engine/Rendering/Vulkan/src ${CMAKE_SOURCE_DIR}/ThirdParty/stb ${CMAKE_SOURCE_DIR}/Editor/LumaEditor)
-target_link_libraries(LumaTests PRIVATE Vulkan::Vulkan Luma::Renderer Luma::XGraph Luma::CRXSHEngine Luma::InputEngine Luma::Waterscape Luma::Lumenite Luma::ParticleCore Luma::LumeX)
+target_link_libraries(LumaTests PRIVATE Vulkan::Vulkan Luma::Renderer Luma::XGraph Luma::CRXSHEngine Luma::InputEngine Luma::Waterscape Luma::Fluid Luma::Lumenite Luma::ParticleCore Luma::LumeX Luma::LumeXEditor)

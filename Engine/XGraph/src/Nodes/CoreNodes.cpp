@@ -348,10 +348,11 @@ void RegisterCoreExecutionBindings(NodeRegistry& reg) {
     });
 
     // --- Debug ---
-    bind("xg.debug_logs_and_graph_profiler.print_string", [](ExecutionContext& ctx, const NodeInstance&, const Inputs& in, Outputs&) {
+    bind("xg.debug_logs_and_graph_profiler.print_string", [](ExecutionContext& ctx, const NodeInstance&, const Inputs& in, Outputs& out) {
         std::string msg = GetIn(in, "Text").AsString();
         ctx.State().printLog.push_back(msg);
         LUMA_LOG_INFO("XGraph", "{}", msg);
+        out["Printed"] = RuntimeValue(true);
         return Ok("Then");
     });
     bind("xg.debug_logs_and_graph_profiler.assert_condition", [](ExecutionContext& ctx, const NodeInstance& node, const Inputs& in, Outputs&) {

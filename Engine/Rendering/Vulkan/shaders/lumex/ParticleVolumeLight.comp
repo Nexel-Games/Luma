@@ -1,0 +1,47 @@
+#version 450
+
+layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
+
+layout(r32ui, set = 0, binding = 0) readonly uniform uimage3D uOccupancy;
+layout(set = 0, binding = 1) uniform sampler3D uDensityAlbedoTex;
+layout(rgba16f, set = 0, binding = 2) uniform image3D uEmissiveLight;
+
+layout(push_constant) uniform LightParams {
+    vec4 boundsMin;     // xyz = min, w = invCellSize
+    vec4 boundsSize;    // xyz = size, w = absorptionStrength
+    vec4 sunDirSteps;   // xyz = normalized sun dir, w = float(shadowSteps)
+    uvec4 gridDims;     // xyz = volumeRes, w = 0
+} pc;
+
+void main() {
+    ivec3 voxel = ivec3(gl_GlobalInvocationID.xyz);
+    if (any(greaterThanEqual(voxel, ivec3(pc.gridDims.xyz)))) return;
+    if (imageLoad(uOccupancy, ivec3(gl_WorkGroupID.xyz)).r == 0u) return;
+
+    int steps = int(pc.sunDirSteps.w + 0.5);
+    if (steps <= 0) return;
+
+    vec4 emitData = imageLoad(uEmissiveLight, voxel);
+    vec3 uvw = (vec3(voxel) + 0.5) / vec3(pc.gridDims.xyz);
+    float centerDens = textureLod(uDensityAlbedoTex, uvw, 0.0).a;
+    if (centerDens <= 0.001) return;
+
+    vec3 invSize = 1.0 / max(pc.boundsSize.xyz, vec3(0.001));
+    vec3 sunDir = normalize(pc.sunDirSteps.xyz);
+    float maxLen = length(pc.boundsSize.xyz) * 0.55;
+    float stepLen = maxLen / float(steps);
+    float opticalDepth = 0.0;
+
+    for (int s = 1; s <= steps; ++s) {
+        vec3 sampleWorld = pc.boundsMin.xyz + uvw * pc.boundsSize.xyz + sunDir * (float(s) * stepLen);
+        vec3 sampleUvw = (sampleWorld - pc.boundsMin.xyz) * invSize;
+        if (any(lessThan(sampleUvw, vec3(0.0))) || any(greaterThan(sampleUvw, vec3(1.0)))) break;
+        float d = textureLod(uDensityAlbedoTex, sampleUvw, 0.0).a;
+        opticalDepth += d * stepLen * pc.boundsSize.w;
+        if (opticalDepth > 6.0) break;
+    }
+
+    float transmittance = exp(-opticalDepth);
+    emitData.a = transmittance;
+    imageStore(uEmissiveLight, voxel, emitData);
+}

@@ -1,0 +1,555 @@
+{
+  "version": 2,
+  "name": "FX_Explosion_LX",
+  "warmupTime": 0.0,
+  "fixedTimestep": 0.016666666666666666,
+  "maxSubsteps": 4,
+  "deterministic": true,
+  "randomSeed": 20261204,
+  "emitters": [
+    {
+      "version": 2,
+      "id": "Emitter_Flash",
+      "name": "Flash",
+      "enabled": true,
+      "simTarget": 1,
+      "simSpace": 1,
+      "maxParticles": 512,
+      "duration": 0.5,
+      "looping": false,
+      "startDelay": 0.0,
+      "spawnRate": 0.0,
+      "spawnProbability": 1.0,
+      "shape": 6,
+      "shapeExtents": [0.35, 0.35, 0.35],
+      "shapeRadius": 0.35,
+      "shapeInnerRadius": 0.0,
+      "coneAngleDeg": 25.0,
+      "surfaceOnly": true,
+      "lifetimeMin": 0.1,
+      "lifetimeMax": 0.28,
+      "velocityMin": [-0.4, 0.2, -0.4],
+      "velocityMax": [0.4, 1.2, 0.4],
+      "colorStart": [1.0, 0.98, 0.88, 1.0],
+      "colorEnd": [1.0, 0.72, 0.32, 0.0],
+      "spriteSizeMin": [1.15, 1.15],
+      "spriteSizeMax": [1.6, 1.6],
+      "gravity": [0.0, 0.0, 0.0],
+      "wind": [0.0, 0.0, 0.0],
+      "drag": 0.0,
+      "curlNoiseAmplitude": 0.0,
+      "curlNoiseFrequency": 1.0,
+      "vortexStrength": 0.0,
+      "enablePlaneCollision": false,
+      "collisionPlaneY": 0.0,
+      "collisionRestitution": 0.4,
+      "collisionFriction": 0.2,
+      "killOnCollision": false,
+      "renderer": 0,
+      "materialPath": "",
+      "meshPath": "",
+      "overflowPolicy": 0,
+      "radialForceStrength": 0.0,
+      "flipbookCols": 1,
+      "flipbookRows": 1,
+      "flipbookFps": 12.0,
+      "bursts": [{ "time": 0.0, "count": 96, "repeatCount": 1, "repeatInterval": 1.0 }],
+      "modules": [
+        {
+          "type": "SpawnBurst",
+          "enabled": true,
+          "values": { "time": 0.0, "count": 96, "repeatCount": 1, "repeatInterval": 1.0 }
+        },
+        {
+          "type": "Lifetime",
+          "enabled": true,
+          "values": { "min": 0.1, "max": 0.28 }
+        },
+        {
+          "type": "ShapeLocation",
+          "enabled": true,
+          "values": { "shape": 6, "radius": 0.35, "innerRadius": 0.0, "extentX": 0.35, "extentY": 0.35, "extentZ": 0.35, "coneAngle": 25.0, "surface": 1.0 }
+        },
+        {
+          "type": "InitialVelocity",
+          "enabled": true,
+          "values": { "minX": -0.4, "minY": 0.2, "minZ": -0.4, "maxX": 0.4, "maxY": 1.2, "maxZ": 0.4 }
+        },
+        {
+          "type": "ColorOverLife",
+          "enabled": true,
+          "values": { "startR": 1.0, "startG": 0.98, "startB": 0.88, "startA": 1.0, "endR": 1.0, "endG": 0.72, "endB": 0.32, "endA": 0.0 }
+        },
+        {
+          "type": "SizeOverLife",
+          "enabled": true,
+          "values": { "sizeX": 1.15, "sizeY": 1.15 }
+        },
+        { "type": "Renderer", "enabled": true, "values": { "kind": 0, "flipbookCols": 1, "flipbookRows": 1, "flipbookFps": 12.0 } }
+      ],
+      "sizeCurve": [
+        { "time": 0.0, "value": 0.45 },
+        { "time": 0.25, "value": 1.0 },
+        { "time": 1.0, "value": 1.25 }
+      ],
+      "alphaCurve": [
+        { "time": 0.0, "value": 1.0 },
+        { "time": 0.35, "value": 0.85 },
+        { "time": 1.0, "value": 0.0 }
+      ],
+      "colorGradient": [
+        { "time": 0.0, "color": [1.0, 0.99, 0.92, 1.0] },
+        { "time": 0.45, "color": [1.0, 0.78, 0.36, 0.95] },
+        { "time": 1.0, "color": [0.85, 0.38, 0.12, 0.0] }
+      ]
+    },
+    {
+      "version": 2,
+      "id": "Emitter_Fireball",
+      "name": "Fireball",
+      "enabled": true,
+      "simTarget": 1,
+      "simSpace": 1,
+      "maxParticles": 3000,
+      "duration": 1.6,
+      "looping": false,
+      "startDelay": 0.02,
+      "spawnRate": 0.0,
+      "spawnProbability": 1.0,
+      "shape": 6,
+      "shapeExtents": [0.45, 0.45, 0.45],
+      "shapeRadius": 0.45,
+      "shapeInnerRadius": 0.0,
+      "coneAngleDeg": 25.0,
+      "surfaceOnly": true,
+      "lifetimeMin": 0.55,
+      "lifetimeMax": 1.15,
+      "velocityMin": [-5.5, 1.5, -5.5],
+      "velocityMax": [5.5, 8.5, 5.5],
+      "colorStart": [1.0, 0.86, 0.42, 1.0],
+      "colorEnd": [0.55, 0.16, 0.05, 0.0],
+      "spriteSizeMin": [0.75, 0.75],
+      "spriteSizeMax": [1.35, 1.35],
+      "gravity": [0.0, 1.1, 0.0],
+      "wind": [0.0, 0.0, 0.0],
+      "drag": 1.35,
+      "curlNoiseAmplitude": 0.0,
+      "curlNoiseFrequency": 1.0,
+      "vortexStrength": 0.0,
+      "enablePlaneCollision": false,
+      "collisionPlaneY": 0.0,
+      "collisionRestitution": 0.4,
+      "collisionFriction": 0.2,
+      "killOnCollision": false,
+      "renderer": 8,
+      "materialPath": "",
+      "meshPath": "",
+      "volumetricDensityMultiplier": 2.4,
+      "volumetricRadiusMultiplier": 1.35,
+      "volumetricDensityFalloff": 0,
+      "volumetricResolution": 64,
+      "volumetricRayMarchSteps": 48,
+      "volumetricMaxRayDistance": 64.0,
+      "volumetricScatteringStrength": 1.25,
+      "volumetricAbsorptionStrength": 1.15,
+      "volumetricEmissionMultiplier": 3.2,
+      "volumetricAnisotropy": 0.45,
+      "volumetricShadowQuality": 2,
+      "volumetricNoiseStrength": 0.45,
+      "volumetricNoiseFrequency": 1.8,
+      "volumetricTemporalAccumulation": true,
+      "volumetricRenderingQuality": 2,
+      "volumetricDistanceLod": true,
+      "volumetricLodDistance": 50.0,
+      "volumetricAnisotropicScale": [1.0, 1.15, 1.0],
+      "volumetricTemperatureScale": 1.45,
+      "overflowPolicy": 0,
+      "radialForceStrength": 0.0,
+      "flipbookCols": 1,
+      "flipbookRows": 1,
+      "flipbookFps": 12.0,
+      "bursts": [{ "time": 0.0, "count": 240, "repeatCount": 1, "repeatInterval": 1.0 }],
+      "modules": [
+        {
+          "type": "SpawnBurst",
+          "enabled": true,
+          "values": { "time": 0.0, "count": 240, "repeatCount": 1, "repeatInterval": 1.0 }
+        },
+        { "type": "Lifetime", "enabled": true, "values": { "min": 0.55, "max": 1.15 } },
+        {
+          "type": "ShapeLocation",
+          "enabled": true,
+          "values": { "shape": 6, "radius": 0.45, "innerRadius": 0.0, "extentX": 0.45, "extentY": 0.45, "extentZ": 0.45, "coneAngle": 25.0, "surface": 1.0 }
+        },
+        {
+          "type": "InitialVelocity",
+          "enabled": true,
+          "values": { "minX": -5.5, "minY": 1.5, "minZ": -5.5, "maxX": 5.5, "maxY": 8.5, "maxZ": 5.5 }
+        },
+        {
+          "type": "ColorOverLife",
+          "enabled": true,
+          "values": { "startR": 1.0, "startG": 0.86, "startB": 0.42, "startA": 1.0, "endR": 0.55, "endG": 0.16, "endB": 0.05, "endA": 0.0 }
+        },
+        { "type": "SizeOverLife", "enabled": true, "values": { "sizeX": 0.75, "sizeY": 0.75 } },
+        { "type": "Gravity", "enabled": true, "values": { "x": 0.0, "y": 1.1, "z": 0.0 } },
+        { "type": "Drag", "enabled": true, "values": { "drag": 1.35 } },
+        { "type": "Renderer", "enabled": true, "values": { "kind": 8, "flipbookCols": 1, "flipbookRows": 1, "flipbookFps": 12.0 } }
+      ],
+      "densityCurve": [
+        { "time": 0.0, "value": 0.9 },
+        { "time": 0.25, "value": 1.0 },
+        { "time": 1.0, "value": 0.0 }
+      ],
+      "emissionCurve": [
+        { "time": 0.0, "value": 1.0 },
+        { "time": 0.35, "value": 0.75 },
+        { "time": 1.0, "value": 0.0 }
+      ],
+      "temperatureCurve": [
+        { "time": 0.0, "value": 1.2 },
+        { "time": 0.45, "value": 0.65 },
+        { "time": 1.0, "value": 0.1 }
+      ],
+      "sizeCurve": [
+        { "time": 0.0, "value": 0.55 },
+        { "time": 0.4, "value": 0.95 },
+        { "time": 1.0, "value": 1.8 }
+      ],
+      "alphaCurve": [
+        { "time": 0.0, "value": 1.0 },
+        { "time": 0.6, "value": 0.7 },
+        { "time": 1.0, "value": 0.0 }
+      ],
+      "colorGradient": [
+        { "time": 0.0, "color": [1.0, 0.93, 0.62, 1.0] },
+        { "time": 0.4, "color": [1.0, 0.66, 0.22, 0.9] },
+        { "time": 1.0, "color": [0.35, 0.1, 0.03, 0.0] }
+      ]
+    },
+    {
+      "version": 2,
+      "id": "Emitter_Sparks",
+      "name": "Sparks",
+      "enabled": true,
+      "simTarget": 1,
+      "simSpace": 1,
+      "maxParticles": 2500,
+      "duration": 1.9,
+      "looping": false,
+      "startDelay": 0.0,
+      "spawnRate": 0.0,
+      "spawnProbability": 1.0,
+      "shape": 6,
+      "shapeExtents": [0.28, 0.28, 0.28],
+      "shapeRadius": 0.28,
+      "shapeInnerRadius": 0.0,
+      "coneAngleDeg": 25.0,
+      "surfaceOnly": false,
+      "lifetimeMin": 0.7,
+      "lifetimeMax": 1.8,
+      "velocityMin": [-13.0, 3.0, -13.0],
+      "velocityMax": [13.0, 16.0, 13.0],
+      "colorStart": [1.0, 0.9, 0.45, 1.0],
+      "colorEnd": [1.0, 0.3, 0.05, 0.0],
+      "spriteSizeMin": [0.1, 0.1],
+      "spriteSizeMax": [0.18, 0.18],
+      "gravity": [0.0, -14.0, 0.0],
+      "wind": [0.0, 0.0, 0.0],
+      "drag": 0.35,
+      "curlNoiseAmplitude": 0.0,
+      "curlNoiseFrequency": 1.0,
+      "vortexStrength": 0.0,
+      "enablePlaneCollision": true,
+      "collisionPlaneY": 0.0,
+      "collisionRestitution": 0.52,
+      "collisionFriction": 0.25,
+      "killOnCollision": false,
+      "renderer": 0,
+      "materialPath": "",
+      "meshPath": "",
+      "overflowPolicy": 0,
+      "radialForceStrength": 0.0,
+      "flipbookCols": 1,
+      "flipbookRows": 1,
+      "flipbookFps": 12.0,
+      "bursts": [
+        { "time": 0.0, "count": 220, "repeatCount": 1, "repeatInterval": 1.0 },
+        { "time": 0.08, "count": 120, "repeatCount": 2, "repeatInterval": 0.06 }
+      ],
+      "modules": [
+        {
+          "type": "SpawnBurst",
+          "enabled": true,
+          "values": { "time": 0.0, "count": 220, "repeatCount": 1, "repeatInterval": 1.0 }
+        },
+        {
+          "type": "SpawnBurst",
+          "enabled": true,
+          "values": { "time": 0.08, "count": 120, "repeatCount": 2, "repeatInterval": 0.06 }
+        },
+        { "type": "Lifetime", "enabled": true, "values": { "min": 0.7, "max": 1.8 } },
+        {
+          "type": "ShapeLocation",
+          "enabled": true,
+          "values": { "shape": 6, "radius": 0.28, "innerRadius": 0.0, "extentX": 0.28, "extentY": 0.28, "extentZ": 0.28, "coneAngle": 25.0, "surface": 0.0 }
+        },
+        {
+          "type": "InitialVelocity",
+          "enabled": true,
+          "values": { "minX": -13.0, "minY": 3.0, "minZ": -13.0, "maxX": 13.0, "maxY": 16.0, "maxZ": 13.0 }
+        },
+        {
+          "type": "ColorOverLife",
+          "enabled": true,
+          "values": { "startR": 1.0, "startG": 0.9, "startB": 0.45, "startA": 1.0, "endR": 1.0, "endG": 0.3, "endB": 0.05, "endA": 0.0 }
+        },
+        { "type": "SizeOverLife", "enabled": true, "values": { "sizeX": 0.1, "sizeY": 0.1 } },
+        { "type": "Gravity", "enabled": true, "values": { "x": 0.0, "y": -14.0, "z": 0.0 } },
+        { "type": "Drag", "enabled": true, "values": { "drag": 0.35 } },
+        {
+          "type": "PlaneCollision",
+          "enabled": true,
+          "values": { "planeY": 0.0, "restitution": 0.52, "friction": 0.25, "kill": 0.0 }
+        },
+        { "type": "Renderer", "enabled": true, "values": { "kind": 0, "flipbookCols": 1, "flipbookRows": 1, "flipbookFps": 12.0 } }
+      ],
+      "alphaCurve": [
+        { "time": 0.0, "value": 1.0 },
+        { "time": 0.5, "value": 0.9 },
+        { "time": 1.0, "value": 0.0 }
+      ],
+      "colorGradient": [
+        { "time": 0.0, "color": [1.0, 0.94, 0.6, 1.0] },
+        { "time": 0.7, "color": [1.0, 0.42, 0.08, 0.8] },
+        { "time": 1.0, "color": [0.6, 0.12, 0.02, 0.0] }
+      ]
+    },
+    {
+      "version": 2,
+      "id": "Emitter_Smoke",
+      "name": "Smoke",
+      "enabled": true,
+      "simTarget": 1,
+      "simSpace": 1,
+      "maxParticles": 1800,
+      "duration": 3.4,
+      "looping": false,
+      "startDelay": 0.06,
+      "spawnRate": 42.0,
+      "spawnProbability": 1.0,
+      "shape": 4,
+      "shapeExtents": [0.55, 0.55, 0.55],
+      "shapeRadius": 0.5,
+      "shapeInnerRadius": 0.2,
+      "coneAngleDeg": 25.0,
+      "surfaceOnly": false,
+      "lifetimeMin": 1.8,
+      "lifetimeMax": 3.0,
+      "velocityMin": [-0.6, 1.1, -0.6],
+      "velocityMax": [0.6, 2.9, 0.6],
+      "colorStart": [0.32, 0.31, 0.3, 0.55],
+      "colorEnd": [0.16, 0.15, 0.15, 0.0],
+      "spriteSizeMin": [1.1, 1.1],
+      "spriteSizeMax": [2.2, 2.2],
+      "gravity": [0.0, -0.5, 0.0],
+      "wind": [0.0, 0.0, 0.0],
+      "drag": 0.85,
+      "curlNoiseAmplitude": 0.9,
+      "curlNoiseFrequency": 1.2,
+      "vortexStrength": 0.0,
+      "enablePlaneCollision": false,
+      "collisionPlaneY": 0.0,
+      "collisionRestitution": 0.4,
+      "collisionFriction": 0.2,
+      "killOnCollision": false,
+      "renderer": 8,
+      "materialPath": "",
+      "meshPath": "",
+      "volumetricDensityMultiplier": 1.15,
+      "volumetricRadiusMultiplier": 1.25,
+      "volumetricDensityFalloff": 0,
+      "volumetricResolution": 64,
+      "volumetricRayMarchSteps": 48,
+      "volumetricMaxRayDistance": 64.0,
+      "volumetricScatteringStrength": 1.4,
+      "volumetricAbsorptionStrength": 1.35,
+      "volumetricEmissionMultiplier": 0.0,
+      "volumetricAnisotropy": 0.3,
+      "volumetricShadowQuality": 2,
+      "volumetricNoiseStrength": 0.5,
+      "volumetricNoiseFrequency": 1.35,
+      "volumetricTemporalAccumulation": true,
+      "volumetricRenderingQuality": 2,
+      "volumetricDistanceLod": true,
+      "volumetricLodDistance": 50.0,
+      "volumetricAnisotropicScale": [1.1, 0.95, 1.1],
+      "volumetricTemperatureScale": 0.0,
+      "overflowPolicy": 0,
+      "radialForceStrength": 0.0,
+      "flipbookCols": 1,
+      "flipbookRows": 1,
+      "flipbookFps": 12.0,
+      "bursts": [],
+      "modules": [
+        { "type": "SpawnRate", "enabled": true, "values": { "rate": 42.0, "probability": 1.0 } },
+        { "type": "Lifetime", "enabled": true, "values": { "min": 1.8, "max": 3.0 } },
+        {
+          "type": "ShapeLocation",
+          "enabled": true,
+          "values": { "shape": 4, "radius": 0.5, "innerRadius": 0.2, "extentX": 0.55, "extentY": 0.55, "extentZ": 0.55, "coneAngle": 25.0, "surface": 0.0 }
+        },
+        {
+          "type": "InitialVelocity",
+          "enabled": true,
+          "values": { "minX": -0.6, "minY": 1.1, "minZ": -0.6, "maxX": 0.6, "maxY": 2.9, "maxZ": 0.6 }
+        },
+        {
+          "type": "ColorOverLife",
+          "enabled": true,
+          "values": { "startR": 0.32, "startG": 0.31, "startB": 0.3, "startA": 0.55, "endR": 0.16, "endG": 0.15, "endB": 0.15, "endA": 0.0 }
+        },
+        { "type": "SizeOverLife", "enabled": true, "values": { "sizeX": 1.1, "sizeY": 1.1 } },
+        { "type": "Gravity", "enabled": true, "values": { "x": 0.0, "y": -0.5, "z": 0.0 } },
+        { "type": "Drag", "enabled": true, "values": { "drag": 0.85 } },
+        { "type": "CurlNoise", "enabled": true, "values": { "amplitude": 0.9, "frequency": 1.2 } },
+        { "type": "Renderer", "enabled": true, "values": { "kind": 8, "flipbookCols": 1, "flipbookRows": 1, "flipbookFps": 12.0 } }
+      ],
+      "densityCurve": [
+        { "time": 0.0, "value": 0.9 },
+        { "time": 0.25, "value": 1.0 },
+        { "time": 1.0, "value": 0.0 }
+      ],
+      "emissionCurve": [
+        { "time": 0.0, "value": 1.0 },
+        { "time": 0.35, "value": 0.75 },
+        { "time": 1.0, "value": 0.0 }
+      ],
+      "temperatureCurve": [
+        { "time": 0.0, "value": 1.2 },
+        { "time": 0.45, "value": 0.65 },
+        { "time": 1.0, "value": 0.1 }
+      ],
+      "sizeCurve": [
+        { "time": 0.0, "value": 0.6 },
+        { "time": 0.5, "value": 1.15 },
+        { "time": 1.0, "value": 2.1 }
+      ],
+      "alphaCurve": [
+        { "time": 0.0, "value": 0.0 },
+        { "time": 0.18, "value": 0.85 },
+        { "time": 0.7, "value": 0.5 },
+        { "time": 1.0, "value": 0.0 }
+      ],
+      "colorGradient": [
+        { "time": 0.0, "color": [0.34, 0.33, 0.32, 0.0] },
+        { "time": 0.25, "color": [0.32, 0.31, 0.3, 0.55] },
+        { "time": 1.0, "color": [0.16, 0.15, 0.15, 0.0] }
+      ]
+    },
+    {
+      "version": 2,
+      "id": "Emitter_Debris",
+      "name": "Debris",
+      "enabled": true,
+      "simTarget": 1,
+      "simSpace": 1,
+      "maxParticles": 512,
+      "duration": 3.0,
+      "looping": false,
+      "startDelay": 0.0,
+      "spawnRate": 0.0,
+      "spawnProbability": 1.0,
+      "shape": 6,
+      "shapeExtents": [0.3, 0.3, 0.3],
+      "shapeRadius": 0.3,
+      "shapeInnerRadius": 0.0,
+      "coneAngleDeg": 25.0,
+      "surfaceOnly": false,
+      "lifetimeMin": 1.6,
+      "lifetimeMax": 2.8,
+      "velocityMin": [-6.5, 4.0, -6.5],
+      "velocityMax": [6.5, 11.0, 6.5],
+      "colorStart": [0.4, 0.38, 0.35, 1.0],
+      "colorEnd": [0.3, 0.28, 0.26, 0.0],
+      "spriteSizeMin": [0.14, 0.14],
+      "spriteSizeMax": [0.32, 0.32],
+      "gravity": [0.0, -9.81, 0.0],
+      "wind": [0.0, 0.0, 0.0],
+      "drag": 0.12,
+      "curlNoiseAmplitude": 0.0,
+      "curlNoiseFrequency": 1.0,
+      "vortexStrength": 0.0,
+      "enablePlaneCollision": true,
+      "collisionPlaneY": 0.0,
+      "collisionRestitution": 0.38,
+      "collisionFriction": 0.6,
+      "killOnCollision": false,
+      "renderer": 1,
+      "materialPath": "",
+      "meshPath": "/Engine/BasicShapes/Cube.lumesh",
+      "rotation3DMinDeg": [0.0, 0.0, 0.0],
+      "rotation3DMaxDeg": [360.0, 360.0, 360.0],
+      "angularVelocityMinDeg": [-240.0, -240.0, -240.0],
+      "angularVelocityMaxDeg": [240.0, 240.0, 240.0],
+      "meshCastShadows": true,
+      "meshReceiveLighting": true,
+      "overflowPolicy": 0,
+      "radialForceStrength": 0.0,
+      "flipbookCols": 1,
+      "flipbookRows": 1,
+      "flipbookFps": 12.0,
+      "bursts": [{ "time": 0.0, "count": 42, "repeatCount": 1, "repeatInterval": 1.0 }],
+      "modules": [
+        {
+          "type": "SpawnBurst",
+          "enabled": true,
+          "values": { "time": 0.0, "count": 42, "repeatCount": 1, "repeatInterval": 1.0 }
+        },
+        { "type": "Lifetime", "enabled": true, "values": { "min": 1.6, "max": 2.8 } },
+        {
+          "type": "ShapeLocation",
+          "enabled": true,
+          "values": { "shape": 6, "radius": 0.3, "innerRadius": 0.0, "extentX": 0.3, "extentY": 0.3, "extentZ": 0.3, "coneAngle": 25.0, "surface": 0.0 }
+        },
+        {
+          "type": "InitialVelocity",
+          "enabled": true,
+          "values": { "minX": -6.5, "minY": 4.0, "minZ": -6.5, "maxX": 6.5, "maxY": 11.0, "maxZ": 6.5 }
+        },
+        {
+          "type": "ColorOverLife",
+          "enabled": true,
+          "values": { "startR": 0.4, "startG": 0.38, "startB": 0.35, "startA": 1.0, "endR": 0.3, "endG": 0.28, "endB": 0.26, "endA": 0.0 }
+        },
+        { "type": "SizeOverLife", "enabled": true, "values": { "sizeX": 0.14, "sizeY": 0.14 } },
+        { "type": "Gravity", "enabled": true, "values": { "x": 0.0, "y": -9.81, "z": 0.0 } },
+        { "type": "Drag", "enabled": true, "values": { "drag": 0.12 } },
+        { "type": "Vortex", "enabled": true, "values": { "strength": 0.75 } },
+        {
+          "type": "PlaneCollision",
+          "enabled": true,
+          "values": { "planeY": 0.0, "restitution": 0.38, "friction": 0.6, "kill": 0.0 }
+        },
+        { "type": "Renderer", "enabled": true, "values": { "kind": 1, "flipbookCols": 1, "flipbookRows": 1, "flipbookFps": 12.0 } }
+      ],
+      "alphaCurve": [
+        { "time": 0.0, "value": 1.0 },
+        { "time": 1.0, "value": 1.0 }
+      ],
+      "colorGradient": [
+        { "time": 0.0, "color": [0.4, 0.38, 0.35, 1.0] },
+        { "time": 1.0, "color": [0.3, 0.28, 0.26, 1.0] }
+      ]
+    }
+  ],
+  "userParameters": {
+    "SpawnRateScale": { "type": "float", "value": 1.0 },
+    "LifetimeScale": { "type": "float", "value": 1.0 },
+    "GravityScale": { "type": "float", "value": 1.0 },
+    "DragScale": { "type": "float", "value": 1.0 },
+    "SizeScale": { "type": "float", "value": 1.0 },
+    "Wind": { "type": "vec3", "value": [0.0, 0.0, 0.0] },
+    "ColorTint": { "type": "vec4", "value": [1.0, 1.0, 1.0, 1.0] }
+  }
+}

@@ -79,6 +79,7 @@ void LumeXSceneSystem::OnPlayBegin(Scene& scene) {
         desc.enablePooling = comp.enablePooling;
         desc.playbackRate = comp.playbackSpeed;
         desc.randomSeed = comp.randomSeed;
+        ResolveLumeXVectorFields(desc.systemAsset, desc.resolvedVectorFields);
         comp.runtimeHandle = svc.CreateInstance(desc);
         svc.SetQualityLevel(comp.runtimeHandle, comp.qualityLevel);
         svc.SetVisibility(comp.runtimeHandle, comp.visible);
@@ -155,6 +156,7 @@ void LumeXSceneSystem::StepAuthoring(Scene& scene, f64 dt) {
             desc.enablePooling = comp.enablePooling;
             desc.playbackRate = comp.playbackSpeed;
             desc.randomSeed = comp.randomSeed;
+            ResolveLumeXVectorFields(desc.systemAsset, desc.resolvedVectorFields);
             comp.runtimeHandle = svc.CreateInstance(desc);
         }
         svc.SetWorldTransform(comp.runtimeHandle, tr.position, tr.rotationEuler, tr.scale);

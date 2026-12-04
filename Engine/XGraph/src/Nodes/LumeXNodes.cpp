@@ -93,44 +93,53 @@ void RegisterLumeXBindings(NodeRegistry& reg) {
 
     // 3. Activate VFX
     bind("xg.luma_vfx_runtime_particle_control.activate_vfx",
-         [](ExecutionContext& ctx, const NodeInstance&, const Inputs& in, Outputs&) {
+         [](ExecutionContext& ctx, const NodeInstance&, const Inputs& in, Outputs& out) {
              Scene* scene = ctx.GetScene();
              auto* svc = GetService(scene);
              Entity e = ResolveLumeXEntity(ctx, in, "Instance");
+             bool ok = false;
              if (scene && svc && scene->Registry().valid(e)) {
                  if (auto* c = scene->Registry().try_get<LumeX::LumeXComponent>(e)) {
                      svc->Activate(c->runtimeHandle, GetIn(in, "Reset").AsBool(false));
+                     ok = true;
                  }
              }
+             out["Active"] = RuntimeValue(ok);
              return Ok();
          });
 
     // 4. Deactivate VFX
     bind("xg.luma_vfx_runtime_particle_control.deactivate_vfx",
-         [](ExecutionContext& ctx, const NodeInstance&, const Inputs& in, Outputs&) {
+         [](ExecutionContext& ctx, const NodeInstance&, const Inputs& in, Outputs& out) {
              Scene* scene = ctx.GetScene();
              auto* svc = GetService(scene);
              Entity e = ResolveLumeXEntity(ctx, in, "Instance");
+             bool ok = false;
              if (scene && svc && scene->Registry().valid(e)) {
                  if (auto* c = scene->Registry().try_get<LumeX::LumeXComponent>(e)) {
                      svc->Deactivate(c->runtimeHandle, GetIn(in, "Immediate").AsBool(false));
+                     ok = true;
                  }
              }
+             out["Inactive"] = RuntimeValue(ok);
              return Ok();
          });
 
     // 5. Destroy VFX
     bind("xg.luma_vfx_runtime_particle_control.destroy_vfx",
-         [](ExecutionContext& ctx, const NodeInstance&, const Inputs& in, Outputs&) {
+         [](ExecutionContext& ctx, const NodeInstance&, const Inputs& in, Outputs& out) {
              Scene* scene = ctx.GetScene();
              auto* svc = GetService(scene);
              Entity e = ResolveLumeXEntity(ctx, in, "Instance");
+             bool ok = false;
              if (scene && svc && scene->Registry().valid(e)) {
                  if (auto* c = scene->Registry().try_get<LumeX::LumeXComponent>(e)) {
                      svc->DestroyInstance(c->runtimeHandle);
                      c->runtimeHandle = {};
+                     ok = true;
                  }
              }
+             out["Destroyed"] = RuntimeValue(ok);
              return Ok();
          });
 
@@ -148,6 +157,7 @@ void RegisterLumeXBindings(NodeRegistry& reg) {
                  }
              }
              out["Applied"] = RuntimeValue(ok);
+              out["Set"] = RuntimeValue(ok);
              return Ok();
          });
 
@@ -165,6 +175,7 @@ void RegisterLumeXBindings(NodeRegistry& reg) {
                  }
              }
              out["Applied"] = RuntimeValue(ok);
+              out["Set"] = RuntimeValue(ok);
              return Ok();
          });
 
@@ -182,6 +193,7 @@ void RegisterLumeXBindings(NodeRegistry& reg) {
                  }
              }
              out["Applied"] = RuntimeValue(ok);
+              out["Set"] = RuntimeValue(ok);
              return Ok();
          });
 
@@ -199,6 +211,7 @@ void RegisterLumeXBindings(NodeRegistry& reg) {
                  }
              }
              out["Applied"] = RuntimeValue(ok);
+              out["Set"] = RuntimeValue(ok);
              return Ok();
          });
 
@@ -216,6 +229,7 @@ void RegisterLumeXBindings(NodeRegistry& reg) {
                  }
              }
              out["Applied"] = RuntimeValue(ok);
+              out["Set"] = RuntimeValue(ok);
              return Ok();
          });
 
@@ -233,6 +247,7 @@ void RegisterLumeXBindings(NodeRegistry& reg) {
                  }
              }
              out["Applied"] = RuntimeValue(ok);
+              out["Set"] = RuntimeValue(ok);
              return Ok();
          });
 
@@ -250,6 +265,7 @@ void RegisterLumeXBindings(NodeRegistry& reg) {
                  }
              }
              out["Triggered"] = RuntimeValue(ok);
+             out["Spawned"] = RuntimeValue(ok);
              return Ok();
          });
 

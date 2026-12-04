@@ -1,0 +1,12 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "FluidCommon.glsl"
+layout(local_size_x = 64) in;
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= fluid.counts.x) return;
+    float dt = fluid.gravityDt.w;
+    vec3 v = particles[i].velocityLife.xyz + fluid.gravityDt.xyz*dt;
+    particles[i].velocityLife.xyz = v;
+    particles[i].custom0.xyz = particles[i].positionAge.xyz + v*dt;
+}

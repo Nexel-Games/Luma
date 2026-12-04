@@ -51,6 +51,7 @@ MaterialHandle VulkanMaterialSystem::Update(u64 key, const CompiledMaterialGpu& 
         e.material.opacityMaskClip = material.opacityMaskClip;
         e.material.textures = material.textures;
         e.material.rayAlbedo = material.rayAlbedo;
+        e.material.particleParams = material.particleParams;
     }
     return handle;
 }
@@ -81,6 +82,18 @@ const CompiledMaterialGpu* VulkanMaterialSystem::Drawable(MaterialHandle handle)
 
 Math::Vec3 VulkanMaterialSystem::RayAlbedo(MaterialHandle handle) const {
     return m_entries[Resolve(handle)].material.rayAlbedo;
+}
+
+const GpuParticleMaterialParams& VulkanMaterialSystem::ParticleParams(MaterialHandle handle) const {
+    return m_entries[Resolve(handle)].material.particleParams;
+}
+
+GpuTextureHandle VulkanMaterialSystem::PrimaryTexture(MaterialHandle handle) const {
+    const auto& texs = m_entries[Resolve(handle)].material.textures;
+    for (const auto& t : texs) {
+        if (!t.cube && t.texture != kInvalidHandle) return t.texture;
+    }
+    return kInvalidHandle;
 }
 
 u32 VulkanMaterialSystem::ParamOffset(MaterialHandle handle) const { return m_entries[Resolve(handle)].paramOffset; }

@@ -10,6 +10,7 @@
 #include "Luma/Asset/AssetId.h"
 #include "Luma/Asset/AssetRegistry.h"
 #include "Luma/Editor/MaterialSceneBridge.h"
+#include "Luma/LumeX/Runtime/LumeXService.h"
 #include "Luma/Material/MaterialLibrary.h"
 #include "Luma/RHI/Renderer.h"
 #include "Luma/Scene/Scene.h"
@@ -65,6 +66,18 @@ public:
                              bool showFloor = true, bool postProcessing = true,
                              int lightingMode = 0, u64 key = 0,
                              std::span<const Math::Mat4> localPose = {});
+
+    // Renders an otherwise empty HDR-lit preview scene with a single floor cube.
+    // Used by authoring tools that draw their own overlays (such as LumeX).
+    TextureHandle RenderFloor(std::string_view materialPath, f32 floorSize,
+                              const Math::Vec3& eye, const Math::Vec3& target,
+                              u32 width, u32 height, u64 key);
+    // Renders a full 3D + volumetric LumeX preview scene (floor, sky, 3D meshes,
+    // volumetric fire/smoke, ribbons/trails/beams, and sprites) via Vulkan.
+    TextureHandle RenderLumeXScene(std::span<const LumeX::RenderParticleSprite> particles,
+                                   const AssetPathResolver& paths,
+                                   const Math::Vec3& eye, const Math::Vec3& target,
+                                   u32 width, u32 height, bool showFloor, u64 key);
     // Renders a character in its reference (bind) pose for the Rig Builder, with
     // an optional cyan bone overlay built from its skeleton. `additionalMeshes`
     // are the actor's extra skeletal parts (a split joints/surface import renders
@@ -118,7 +131,8 @@ private:
     // rendered; its snapshot is current).
     bool RenderFrame(f32 yaw, f32 pitch, u32 width, u32 height, f32 deltaSeconds, u64 key = 0,
                      u64 requestHash = 0, f32 zoom = 1.0f,
-                     f32 panX = 0.0f, f32 panY = 0.0f);
+                     f32 panX = 0.0f, f32 panY = 0.0f,
+                     const Math::Vec3* cameraEye = nullptr, const Math::Vec3* cameraTarget = nullptr);
     bool CaptureSquare(u32 size, std::vector<u8>& outRgba);
     // Fills m_skeletonLines with the skeleton's bone segments (bind pose) and
     // points m_view.overlayLines at them; clears the overlay and returns false
@@ -143,10 +157,16 @@ private:
     Entity m_actor = kNullEntity;
     Entity m_floor = kNullEntity;  // M_GridBox cube under the actor (interactive previews only)
     bool m_showFloor = false;
+    std::string m_floorMaterial;
+    f32 m_floorSize = 0.0f;
     bool m_hideActor = false;  // RenderCharacter with showMesh off: drop the actor's draws
     f32 m_fovY = 0.5f;  // vertical FOV of the next frame (Render: wide; captures: narrow)
     std::vector<SceneInstance> m_instances;
     std::vector<LineVertex> m_skeletonLines;
+    std::vector<LumeXSpriteParticle> m_lumexSprites;
+    std::vector<LumeXMeshParticle> m_lumexMeshes;
+    std::vector<LumeXSegmentParticle> m_lumexSegments;
+    std::vector<LumeXVolumetricParticle> m_lumexVolumetric;
     SceneView m_view;
     struct KeyState {
         u64 hash = 0;    // request + content revision of the last render

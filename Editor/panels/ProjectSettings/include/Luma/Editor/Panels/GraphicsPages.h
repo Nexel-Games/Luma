@@ -27,6 +27,7 @@ namespace Luma::Editor::Panels {
 RegistrationToken RegisterDisplayPage(SettingsPageRegistry& pages, Graphics::DisplaySettings& settings,
                                       std::function<std::string()> activePresentMode = {});
 RegistrationToken RegisterRenderingPage(SettingsPageRegistry& pages, Graphics::RenderingSettings& settings);
+RegistrationToken RegisterLumeXPage(SettingsPageRegistry& pages);
 
 // Page bodies (exposed for tests); return true when a value changed.
 bool DrawDisplayPage(Slate::Context& ui, const Slate::Rect& area, Graphics::DisplaySettings& settings,

@@ -83,10 +83,15 @@
 #include "Luma/Waterscape/Actors/WaterActors.h"
 #include "Luma/Waterscape/Components/WaterReflection.h"
 #include "Luma/Waterscape/System/WaterscapeSystem.h"
+#include "Luma/Fluid/Components/FluidReflection.h"
+#include "Luma/Fluid/Actors/FluidActors.h"
+#include "Luma/Fluid/System/FluidSceneSystem.h"
+#include "Luma/LumeX/Runtime/LumeXRenderGeometry.h"
 #include "Luma/Lumenite/Actors/LumeniteActors.h"
 #include "Luma/Lumenite/Components/LumeniteReflection.h"
 #include "Luma/LumeX/Actors/LumeXActors.h"
 #include "Luma/LumeX/Components/LumeXReflection.h"
+#include "Luma/LumeX/Settings/LumeXProjectSettings.h"
 #include "Luma/LumeX/System/LumeXSceneSystem.h"
 #include "Luma/Scene/NavigationSceneSystem.h"
 #include "Luma/VFS/VFS.h"
@@ -121,6 +126,50 @@ using Slate::Rect;
 using Slate::Vec2;
 
 namespace {
+FluidWaterOptics ReadFluidWaterOptics(Material::MaterialLibrary& library, std::string_view path) {
+    FluidWaterOptics optics;
+    if (path.empty()) return optics;
+    const Material::GraphMaterial* graph = library.GetGraphMaterial(path);
+    const Material::GraphMaterialInstance* instance = nullptr;
+    if (!graph) {
+        instance = library.GetGraphInstance(path);
+        if (instance) graph = library.GetGraphMaterial(instance->parent);
+    }
+    auto scalar = [&optics](std::string_view name, f32 value) {
+        if (name == "Shallow Opacity") optics.shallowColor.w = value;
+        else if (name == "Deep Opacity") optics.deepColor.w = value;
+        else if (name == "Index Of Refraction") optics.absorptionIOR.w = value;
+        else if (name == "Water Roughness") optics.scatteringRoughness.w = value;
+        else if (name == "Depth Fade Distance") optics.misc.x = value;
+        else if (name == "Specular") optics.misc.y = value;
+        else if (name == "Grazing Opacity") optics.misc.z = value;
+    };
+    auto vector = [&optics](std::string_view name, Math::Vec4 value) {
+        if (name == "Shallow Color") {
+            optics.shallowColor.x = value.x; optics.shallowColor.y = value.y; optics.shallowColor.z = value.z;
+        } else if (name == "Deep Color") {
+            optics.deepColor.x = value.x; optics.deepColor.y = value.y; optics.deepColor.z = value.z;
+        }
+    };
+    if (graph) for (const auto& node : graph->graph.Nodes()) {
+        if (node.type != "ScalarParameter" && node.type != "VectorParameter") continue;
+        const auto name = node.properties.find("name");
+        const auto value = node.properties.find("default");
+        if (name == node.properties.end() || value == node.properties.end()) continue;
+        if (node.type == "ScalarParameter") scalar(name->second.AsString(), static_cast<f32>(value->second.AsFloat()));
+        else vector(name->second.AsString(), value->second.AsVec4());
+    }
+    if (instance) for (const auto& override : instance->overrides) {
+        if (override.kind == Material::ParameterOverride::Kind::Scalar) scalar(override.name, override.scalar);
+        else if (override.kind == Material::ParameterOverride::Kind::Vector) vector(override.name, override.vector);
+    }
+    optics.shallowColor.w = std::clamp(optics.shallowColor.w, 0.0f, 1.0f);
+    optics.deepColor.w = std::clamp(optics.deepColor.w, 0.0f, 1.0f);
+    optics.absorptionIOR.w = std::clamp(optics.absorptionIOR.w, 1.0f, 1.6f);
+    optics.scatteringRoughness.w = std::clamp(optics.scatteringRoughness.w, 0.02f, 1.0f);
+    return optics;
+}
+
 // Engine content (/Engine/...): the mounted Content root's Engine folder,
 // else the copy staged next to the executable.
 std::filesystem::path EngineContentRoot() {
@@ -220,6 +269,9 @@ EditorScreen::EditorScreen(const std::filesystem::path& projectFile)
             m_waterscapeRegistrations.Add(Editor::InspectorDrawers().Register(std::move(waterDrawer)));
         }
         m_waterscapeRegistrations.Add(Waterscape::RegisterWaterscapeSystem(SceneSystems()));
+        m_fluidRegistrations = Fluid::RegisterFluidComponents(Components());
+        m_fluidActorRegistrations = Fluid::RegisterFluidActorTemplates(EntityTemplates());
+        m_fluidRegistrations.Add(Fluid::RegisterFluidSystem(SceneSystems()));
         m_lumeniteRegistrations = Lumenite::RegisterLumeniteComponents(Components());
         m_lumeniteActorRegistrations = Lumenite::RegisterLumeniteActorTemplates(EntityTemplates());
         m_lumeniteRegistrations.Add(Lumenite::RegisterLumeniteSystem(SceneSystems()));
@@ -1025,11 +1077,85 @@ bool EditorScreen::CreateLumeXAsset(const std::filesystem::path& folder, std::st
 }
 
 bool EditorScreen::OpenLumeXEditor(const std::filesystem::path& file) {
-    if (file.empty() || !std::filesystem::exists(file)) return false;
-    m_contentBrowser.BrowseTo(file);
-    m_inspectAsset = true;
-    LUMA_USER_INFO("LumeX", "Opened LumeX Effect '{}'", ProjectRelative(file));
+    std::error_code canonicalError;
+    const auto canonical = std::filesystem::weakly_canonical(file, canonicalError);
+    if (canonicalError) {
+        LUMA_USER_ERROR("LumeX", "Cannot resolve '{}': {}", file.string(), canonicalError.message());
+        return false;
+    }
+    const std::string path = canonical.generic_string();
+    const std::string id = "lumex:" + path;
+    if (m_windows.Has(id)) {
+        m_windows.Focus(id);
+        return true;
+    }
+
+    LumeXEditorServices services;
+    services.contentRoot = m_project ? m_project->AssetsDir() : std::filesystem::path{};
+    services.listMaterials = [this] { return ListAssets(true); };
+    services.assetThumbnail = [this](const std::string& asset) { return AssetThumbnail(asset); };
+    services.renderPreviewFloor = [this](u32 width, u32 height, const Math::Vec3& eye,
+                                         const Math::Vec3& target) -> TextureHandle {
+        if (!m_preview) return 0;
+        // Same resolved GridBox material and GPU preview scene as the animation viewport.
+        constexpr u64 kLumeXPreviewFloorKey = 0x4C55'4D45'5846'4C4Full;
+        return m_preview->RenderFloor("/Engine/Materials/M_GridBox", 120.0f, eye, target, width, height,
+                                      kLumeXPreviewFloorKey);
+    };
+    services.renderPreviewScene = [this](std::span<const LumeX::RenderParticleSprite> particles,
+                                         u32 width, u32 height, const Math::Vec3& eye,
+                                         const Math::Vec3& target, bool showFloor) -> TextureHandle {
+        if (!m_preview) return 0;
+        constexpr u64 kLumeXPreviewSceneKey = 0x4C55'4D45'5853'434Eull;
+        return m_preview->RenderLumeXScene(particles, m_assetPaths, eye, target, width, height,
+                                           showFloor, kLumeXPreviewSceneKey);
+    };
+    services.openAsset = [this](const std::filesystem::path& asset) { OpenLumeXEditor(asset); };
+    services.log = [](std::string_view level, std::string_view message) {
+        if (level == "Error") LUMA_USER_ERROR("LumeX", "{}", message);
+        else if (level == "Warning") LUMA_USER_WARN("LumeX", "{}", message);
+        else LUMA_USER_INFO("LumeX", "{}", message);
+    };
+
+    auto editor = std::make_unique<LumeXEditor>(std::move(services));
+    if (!editor->OpenFile(canonical)) {
+        LUMA_USER_ERROR("LumeX", "Cannot open LumeX Effect '{}'", path);
+        return false;
+    }
+    auto* raw = editor.get();
+    m_lumexEditors.push_back(std::move(editor));
+
+    Editor::AssetWindowDesc desc;
+    desc.id = id;
+    desc.dragDropScope = Slate::Context::ID("asset-window-drag." + id);
+    desc.title = raw->Title();
+    desc.icon = m_icons.tabDetails;
+    desc.draw = [raw](Slate::Context& ui, const Rect& r) { raw->Draw(ui, r); };
+    desc.drawFloating = [raw](Slate::Context& ui) { raw->DrawFloating(ui); };
+    desc.liveTitle = [raw] { return raw->Title(); };
+    desc.requestClose = [this, path, id, raw] {
+        if (raw->IsDirty()) {
+            m_closingEditor = path;
+            m_closingWindow = id;
+            return false;
+        }
+        return true;
+    };
+    desc.onClosed = [this, path] { m_editorsToDelete.push_back("lumex:" + path); };
+    m_windows.Open(std::move(desc), m_windowWorkArea);
+    m_windows.Dock(id);
+    LUMA_USER_INFO("LumeX", "Opened '{}' in the LumeX Editor", path);
     return true;
+}
+
+LumeXEditor* EditorScreen::ActiveLumeXEditor() {
+    const std::string& tab = m_windows.ActiveTab();
+    if (tab.rfind("lumex:", 0) != 0) return nullptr;
+    const std::string path = tab.substr(6);
+    for (auto& editor : m_lumexEditors) {
+        if (editor->AssetPath().generic_string() == path) return editor.get();
+    }
+    return nullptr;
 }
 
 void EditorScreen::OpenCanvasActor(Entity entity) {
@@ -1237,6 +1363,12 @@ void EditorScreen::DrawMaterialEditorClosePrompt(Slate::Context& ui) {
             m_closingWindow.clear();
             return;
         }
+        if (m_closingWindow.rfind("lumex:", 0) == 0) {
+            m_windows.Close(m_closingWindow);
+            m_closingEditor.clear();
+            m_closingWindow.clear();
+            return;
+        }
         for (const auto& e : m_materialEditors) {
             if (e->AssetPath() == path) e->ClosePopups();
         }
@@ -1253,17 +1385,31 @@ void EditorScreen::DrawMaterialEditorClosePrompt(Slate::Context& ui) {
         std::string err;
         const bool inputEditor = m_closingWindow.rfind("input:", 0) == 0;
         const bool xgraphEditor = m_closingWindow == "xgraph";
-        const bool saved = inputEditor
-            ? SaveInputMappingEditor(m_closingEditor, &err)
-            : xgraphEditor
-                ? (m_xgraphEditor && m_xgraphEditor->SaveFile())
-                : IsGraphEditor(m_closingEditor) ? SaveGraphEditor(m_closingEditor, &err)
-                                                 : m_materials->Save(m_closingEditor, &err);
+        const bool lumeXEditor = m_closingWindow.rfind("lumex:", 0) == 0;
+        bool saved = false;
+        if (lumeXEditor) {
+            for (auto& editor : m_lumexEditors) {
+                if (editor->AssetPath().generic_string() == m_closingEditor) {
+                    saved = editor->SaveFile();
+                    break;
+                }
+            }
+            if (!saved) err = "the LumeX editor is not open";
+        } else if (inputEditor) {
+            saved = SaveInputMappingEditor(m_closingEditor, &err);
+        } else if (xgraphEditor) {
+            saved = m_xgraphEditor && m_xgraphEditor->SaveFile();
+        } else if (IsGraphEditor(m_closingEditor)) {
+            saved = SaveGraphEditor(m_closingEditor, &err);
+        } else {
+            saved = m_materials->Save(m_closingEditor, &err);
+        }
         if (saved) {
-            LUMA_USER_INFO(inputEditor ? "Input" : "Materials", "Saved '{}'", m_closingEditor);
+            LUMA_USER_INFO(lumeXEditor ? "LumeX" : (inputEditor ? "Input" : "Materials"),
+                           "Saved '{}'", m_closingEditor);
             close();
         } else {
-            LUMA_USER_ERROR(inputEditor ? "Input" : "Materials",
+            LUMA_USER_ERROR(lumeXEditor ? "LumeX" : (inputEditor ? "Input" : "Materials"),
                             "Failed to save '{}': {}", m_closingEditor,
                             err.empty() ? "no output path was set" : err);
             m_closingEditor.clear();
@@ -1274,6 +1420,7 @@ void EditorScreen::DrawMaterialEditorClosePrompt(Slate::Context& ui) {
         // Drop the in-memory edits: reload the asset from disk.
         if (m_closingWindow.rfind("labg:", 0) != 0 &&
             m_closingWindow.rfind("input:", 0) != 0 &&
+            m_closingWindow.rfind("lumex:", 0) != 0 &&
             m_closingWindow != "xgraph") m_materials->Revert(m_closingEditor);
         close();
         ui.CloseModal();
@@ -3256,12 +3403,12 @@ Editor::Panels::PanelContext EditorScreen::BuildPanelContext() {
                                            bool showSky, bool showFloor,
                                            bool postProcessing, int lightingMode) -> TextureHandle {
         if (!m_preview) return 0;
-        const auto skeletonFile = m_assetPaths.ToFile(skeletonPath);
-        const AssetData* skeleton = skeletonFile ? m_assetRegistry.LookupByPath(*skeletonFile) : nullptr;
-        if (!skeleton) return 0;
-        if (!m_skeletonPreviewMeshIndexBuilt) RebuildSkeletonPreviewMeshIndex();
         std::string meshPath = previewMeshPath;
         if (meshPath.empty()) {
+            const auto skeletonFile = m_assetPaths.ToFile(skeletonPath);
+            const AssetData* skeleton = skeletonFile ? m_assetRegistry.LookupByPath(*skeletonFile) : nullptr;
+            if (!skeleton) return 0;
+            if (!m_skeletonPreviewMeshIndexBuilt) RebuildSkeletonPreviewMeshIndex();
             const auto found = m_skeletonPreviewMeshesByAsset.find(ToString(skeleton->id));
             if (found == m_skeletonPreviewMeshesByAsset.end() || found->second.empty()) return 0;
             meshPath = found->second.front();
@@ -3283,12 +3430,12 @@ Editor::Panels::PanelContext EditorScreen::BuildPanelContext() {
                                            bool showSky, bool showFloor,
                                            bool postProcessing, int lightingMode) -> TextureHandle {
         if (!m_preview || localPose.empty()) return 0;
-        const auto skeletonFile = m_assetPaths.ToFile(skeletonPath);
-        const AssetData* skeleton = skeletonFile ? m_assetRegistry.LookupByPath(*skeletonFile) : nullptr;
-        if (!skeleton) return 0;
-        if (!m_skeletonPreviewMeshIndexBuilt) RebuildSkeletonPreviewMeshIndex();
         std::string meshPath = previewMeshPath;
         if (meshPath.empty()) {
+            const auto skeletonFile = m_assetPaths.ToFile(skeletonPath);
+            const AssetData* skeleton = skeletonFile ? m_assetRegistry.LookupByPath(*skeletonFile) : nullptr;
+            if (!skeleton) return 0;
+            if (!m_skeletonPreviewMeshIndexBuilt) RebuildSkeletonPreviewMeshIndex();
             const auto found = m_skeletonPreviewMeshesByAsset.find(ToString(skeleton->id));
             if (found == m_skeletonPreviewMeshesByAsset.end() || found->second.empty()) return 0;
             meshPath = found->second.front();
@@ -4163,15 +4310,142 @@ SceneView EditorScreen::BuildSceneView() {
     // LumeX Particles: step preview in authoring mode (Play steps via SceneRunner),
     // then collect all active sprite particles into SceneView.
     m_lumexScratchSprites.clear();
+    m_fluidScratchParticles.clear();
+    m_fluidDomainSnapshots.clear();
+    m_fluidDomainViews.clear();
     m_lumexRenderSprites.clear();
+    m_lumexMeshParticles.clear();
+    m_lumexSegmentParticles.clear();
+    m_lumexVolumetricParticles.clear();
+    auto* fluidRenderer = m_renderer ? static_cast<Rendering::VulkanDeferredRenderer*>(
+        m_renderer->GetVulkanDeferredRenderer()) : nullptr;
+    const bool gpuFluid = fluidRenderer && fluidRenderer->FluidComputeAvailable();
     if (!m_runner.PlayScene()) {
         m_lumeXPreviewSystem.StepAuthoring(ActiveScene(), 1.0 / 60.0);
         m_lumeXPreviewSystem.CollectRenderSprites(ActiveScene(), m_lumexScratchSprites);
     } else {
         LumeX::LumeXSceneSystem::CollectActiveSceneSprites(ActiveScene(), m_lumexScratchSprites);
     }
+    if (!m_runner.PlayScene()) {
+        m_fluidPreviewSystem.SetComputeEnabled(ActiveScene(), gpuFluid);
+        m_fluidPreviewSystem.StepAuthoring(ActiveScene(), 1.0 / 60.0);
+        if (!gpuFluid)
+            m_fluidPreviewSystem.CollectRenderParticles(ActiveScene(), m_fluidScratchParticles);
+        m_fluidPreviewSystem.CollectDomainSnapshots(ActiveScene(), m_fluidDomainSnapshots);
+    } else if (auto* fluid = Fluid::ActiveFluidSystem(ActiveScene())) {
+        fluid->SetComputeEnabled(ActiveScene(), gpuFluid);
+        if (!gpuFluid)
+            fluid->CollectRenderParticles(ActiveScene(), m_fluidScratchParticles);
+        fluid->CollectDomainSnapshots(ActiveScene(), m_fluidDomainSnapshots);
+    }
+    for (const auto& domain : m_fluidDomainSnapshots) {
+        m_fluidDomainViews.push_back({domain.initialPositions, domain.count, domain.capacity,
+            domain.identity, domain.boundsMin, domain.boundsMax, domain.color, domain.radius,
+            domain.spacing, domain.smoothingRadius, domain.mass, domain.restDensity,
+            domain.iterations, domain.fixedStep,
+            m_materials ? ReadFluidWaterOptics(*m_materials, domain.surfaceMaterial) : FluidWaterOptics{}});
+    }
+    if (!m_fluidDomainViews.empty()) {
+        static bool reportedFluidScene = false;
+        if (!reportedFluidScene) {
+            LUMA_LOG_INFO("Editor", "Fluid viewport scene: {} domains, {} particles, GPU compute {}",
+                          m_fluidDomainViews.size(), m_fluidDomainViews.front().initialCount,
+                          gpuFluid ? "enabled" : "unavailable");
+            reportedFluidScene = true;
+        }
+    }
     m_lumexRenderSprites.reserve(m_lumexScratchSprites.size());
+    SceneRenderer* lumeXRenderer = m_renderer ? m_renderer->GetSceneRenderer() : nullptr;
+    const auto& lumexGlobal = LumeX::LumeXProjectSettings::Global();
+    LumeXVolumetricSettings volSettings;
+    volSettings.enabled = lumexGlobal.enableVolumetricEffects;
+    volSettings.volumeResolution = lumexGlobal.volumetricMaxResolution;
+    volSettings.resolutionScale = lumexGlobal.volumetricResolutionScale;
+    volSettings.temporalAccumulation = lumexGlobal.enableVolumetricTemporal;
+    volSettings.lodDistance = lumexGlobal.volumetricLodDistance;
+    volSettings.memoryBudgetMB = lumexGlobal.volumetricMemoryBudgetMB;
+    volSettings.gpuBudgetMs = lumexGlobal.volumetricGpuBudgetMs;
+    bool hasVolSettings = false;
+    std::map<const LumeX::LumeXEmitterAsset*, std::pair<MeshHandle, MaterialHandle>> meshEmitters;
+    u32 meshParticleCount = 0;
     for (const auto& sp : m_lumexScratchSprites) {
+        const auto* config = sp.emitterConfig;
+        auto resolveEmitter = [&](bool loadMesh) -> std::pair<MeshHandle, MaterialHandle> {
+            if (!lumeXRenderer || !config) return {kInvalidHandle, kDefaultMaterialHandle};
+            auto [it, inserted] = meshEmitters.try_emplace(config);
+            if (inserted) {
+                if (loadMesh && !config->meshPath.empty() && config->meshPath != "/Engine/BasicShapes/Cube.lumesh")
+                    m_bridge.EnsureMesh(config->meshPath, *lumeXRenderer, m_assetPaths, &m_assetRegistry);
+                if (!config->materialPath.empty())
+                    m_bridge.EnsureMaterial(config->materialPath, *lumeXRenderer, *m_materials);
+                it->second = {(!loadMesh || config->meshPath.empty() || config->meshPath == "/Engine/BasicShapes/Cube.lumesh")
+                                  ? kInvalidHandle : m_bridge.MeshHandleFor(config->meshPath),
+                              config->materialPath.empty() ? kDefaultMaterialHandle
+                                                           : m_bridge.HandleFor(config->materialPath)};
+            }
+            return it->second;
+        };
+        if (sp.renderer == LumeX::RendererKind::Mesh) {
+            if (!lumeXRenderer || !config || config->meshPath.empty() || meshParticleCount >= 2048)
+                continue;
+            const auto [mh, math] = resolveEmitter(true);
+            const bool builtinCube = config->meshPath == "/Engine/BasicShapes/Cube.lumesh";
+            if (!builtinCube && mh == kInvalidHandle) continue;
+            LumeXMeshParticle inst;
+            const Math::Vec3 scale{std::max(0.005f, sp.size.x),
+                                   std::max(0.005f, sp.size.y),
+                                   std::max(0.005f, sp.size.x)};
+            inst.model = Math::Translate(sp.position) *
+                         Math::RotateZ(sp.rotation3D.z) * Math::RotateY(sp.rotation3D.y) * Math::RotateX(sp.rotation3D.x) *
+                         Math::Scale(scale);
+            inst.mesh = mh;
+            inst.primitive = MeshPrimitive::Cube;
+            inst.material = math;
+            inst.color = sp.color;
+            inst.castShadows = config->meshCastShadows;
+            inst.receiveLighting = config->meshReceiveLighting;
+            m_lumexMeshParticles.push_back(inst);
+            ++meshParticleCount;
+            continue;
+        }
+        if (sp.renderer == LumeX::RendererKind::Volumetric && lumexGlobal.enableVolumetricEffects) {
+            const auto [mh, math] = resolveEmitter(false);
+            LumeXVolumetricParticle volP;
+            volP.position = sp.position;
+            volP.radius = std::max(0.05f, std::max(sp.size.x, sp.size.y) * 0.5f * (config ? config->volumetricRadiusMultiplier : 1.0f));
+            volP.anisotropicScale = sp.anisotropicScale;
+            volP.density = sp.density;
+            volP.color = sp.color;
+            volP.emission = sp.emission;
+            volP.temperature = sp.temperature;
+            volP.normalizedAge = sp.normalizedAge;
+            volP.falloffMode = config ? static_cast<u32>(config->volumetricDensityFalloff) : 0u;
+            volP.noiseStrength = config ? config->volumetricNoiseStrength : 0.35f;
+            volP.noiseFrequency = config ? config->volumetricNoiseFrequency : 1.5f;
+            volP.material = math;
+            m_lumexVolumetricParticles.push_back(volP);
+            if (config && !hasVolSettings) {
+                hasVolSettings = true;
+                volSettings.volumeResolution = std::min(lumexGlobal.volumetricMaxResolution, config->volumetricResolution);
+                volSettings.rayMarchSteps = config->volumetricRayMarchSteps;
+                volSettings.maxRayDistance = config->volumetricMaxRayDistance;
+                volSettings.scatteringStrength = config->volumetricScatteringStrength;
+                volSettings.absorptionStrength = config->volumetricAbsorptionStrength;
+                volSettings.emissionMultiplier = config->volumetricEmissionMultiplier;
+                volSettings.anisotropy = config->volumetricAnisotropy;
+                volSettings.shadowQuality = static_cast<u32>(config->volumetricShadowQuality);
+                volSettings.noiseStrength = config->volumetricNoiseStrength;
+                volSettings.noiseFrequency = config->volumetricNoiseFrequency;
+                volSettings.temporalAccumulation = config->volumetricTemporalAccumulation && lumexGlobal.enableVolumetricTemporal;
+                volSettings.distanceLod = config->volumetricDistanceLod;
+                volSettings.lodDistance = config->volumetricLodDistance;
+            }
+            continue;
+        }
+        if (sp.renderer == LumeX::RendererKind::Ribbon ||
+            sp.renderer == LumeX::RendererKind::Trail ||
+            sp.renderer == LumeX::RendererKind::Beam) continue;
+        const auto [mh, math] = resolveEmitter(false);
         LumeXSpriteParticle rp;
         rp.position = sp.position;
         rp.normalizedAge = sp.normalizedAge;
@@ -4179,10 +4453,49 @@ SceneView EditorScreen::BuildSceneView() {
         rp.size = sp.size;
         rp.rotation = sp.rotation;
         rp.seed = 0.0f;
+        rp.material = math;
+        rp.flipbookCols = config ? config->flipbookCols : 1u;
+        rp.flipbookRows = config ? config->flipbookRows : 1u;
+        rp.flipbookFps = config ? config->flipbookFps : 12.0f;
+        rp.subImageIndex = sp.subImageIndex;
         m_lumexRenderSprites.push_back(rp);
+    }
+    m_lumexRenderSprites.reserve(m_lumexRenderSprites.size() + m_fluidScratchParticles.size());
+    for (const auto& particle : m_fluidScratchParticles) {
+        LumeXSpriteParticle sprite;
+        sprite.position = particle.position;
+        sprite.normalizedAge = 0.0f;
+        sprite.color = Math::Vec4{particle.color.x, particle.color.y, particle.color.z, 0.82f};
+        sprite.size = {particle.radius * 2.0f, particle.radius * 2.0f};
+        sprite.rotation = 0.0f;
+        sprite.seed = 0.0f;
+        sprite.material = kDefaultMaterialHandle;
+        sprite.flipbookCols = 1;
+        sprite.flipbookRows = 1;
+        sprite.flipbookFps = 0.0f;
+        m_lumexRenderSprites.push_back(sprite);
+    }
+    std::vector<LumeX::RenderParticleSegment> segs;
+    LumeX::BuildRenderSegments(m_lumexScratchSprites, segs);
+    for (const auto& s : segs) {
+        LumeXSegmentParticle lsp;
+        lsp.start = s.start;
+        lsp.end = s.end;
+        lsp.color = s.color;
+        lsp.width = s.width;
+        m_lumexSegmentParticles.push_back(lsp);
     }
     scene.particles = m_lumexRenderSprites.data();
     scene.particleCount = static_cast<u32>(m_lumexRenderSprites.size());
+    scene.fluidDomains = m_fluidDomainViews.data();
+    scene.fluidDomainCount = static_cast<u32>(m_fluidDomainViews.size());
+    scene.meshParticles = m_lumexMeshParticles.data();
+    scene.meshParticleCount = static_cast<u32>(m_lumexMeshParticles.size());
+    scene.segmentParticles = m_lumexSegmentParticles.data();
+    scene.segmentParticleCount = static_cast<u32>(m_lumexSegmentParticles.size());
+    scene.volumetricParticles = m_lumexVolumetricParticles.data();
+    scene.volumetricParticleCount = static_cast<u32>(m_lumexVolumetricParticles.size());
+    scene.volumetricSettings = volSettings;
     if (!vp.showBloom) scene.postProcess.bloomEnabled = false;
     if (!vp.showEyeAdaptation) scene.postProcess.autoExposure = false;
 
@@ -4327,6 +4640,9 @@ SceneView EditorScreen::BuildSceneView() {
     } else {
         m_navigationSurface.clear();
     }
+
+    // Ribbon, Trail, and Beam segments are now rendered via scene.segmentParticles
+    // on the GPU ParticleRibbon pipeline. Keep overlay surfaces for navmesh only.
 
     // Overlay lines: the gizmo plus DebugDraw overlay shapes; depth-tested
     // DebugDraw shapes go to SceneView::lines (editor tools and PIE systems).
@@ -4559,6 +4875,7 @@ void EditorScreen::RegisterEditorUi() {
     reg.Add(menus.RegisterMenu({"Edit", "Edit", 100, "Engine"}));
     reg.Add(menus.RegisterMenu({"Assets", "Assets", 200, "Engine"}));
     reg.Add(menus.RegisterMenu({"Tools", "Tools", 800, "Engine"}));  // plugin tools
+    reg.Add(menus.RegisterMenu({"LumeX", "LumeX", 850, "Engine"}));
     reg.Add(menus.RegisterMenu({"Window", "Window", 900, "Engine"}));
 
     auto entry = [](std::string id, std::string menu, std::string section, std::string label,
@@ -4786,12 +5103,81 @@ void EditorScreen::RegisterEditorUi() {
         return m_activePresentMode ? m_activePresentMode() : std::string{};
     }));
     reg.Add(Editor::Panels::RegisterRenderingPage(Editor::SettingsPages(), m_graphics.rendering));
+    reg.Add(Editor::Panels::RegisterLumeXPage(Editor::SettingsPages()));
     EditorPlugins::RegisterPluginsWindow(reg, menus, [this] { OpenPluginsWindow(); });
     CodeEditor::RegisterCodeEditorWindow(reg, menus, [this] { OpenCodeEditor(); });
     {
         MenuEntryDesc e = entry("Tools.XGraph", "Tools", "Programming", "XGraph", "Graph", 101,
                                 [this] { OpenXGraphEditor(); });
         e.tooltip = "Open the XGraph visual-scripting editor.";
+        reg.Add(menus.RegisterEntry(std::move(e)));
+    }
+    {
+        MenuEntryDesc e = entry("LumeX.NewEffect", "LumeX", "Create", "New LumeX Effect", "Plus", 0,
+                                [this] { CreateLumeXAsset(m_contentBrowser.CurrentFolder()); });
+        e.tooltip = "Create a .lumex particle system in the current Content Browser folder.";
+        e.isEnabled = hasProject;
+        reg.Add(menus.RegisterEntry(std::move(e)));
+    }
+    {
+        MenuEntryDesc e = entry("LumeX.OpenSelected", "LumeX", "Open", "Open Selected Effect", "Browse", 10,
+                                [this] {
+            if (const AssetData* data = m_assetRegistry.Lookup(m_contentBrowser.Selected())) {
+                if (data->extension == ".lumex" || data->extension == ".lmuex")
+                    OpenLumeXEditor(data->packagePath);
+            }
+        });
+        e.tooltip = "Open the Content Browser's selected .lumex asset in the LumeX Editor.";
+        e.isEnabled = [this] {
+            const AssetData* data = m_assetRegistry.Lookup(m_contentBrowser.Selected());
+            return data && (data->extension == ".lumex" || data->extension == ".lmuex");
+        };
+        reg.Add(menus.RegisterEntry(std::move(e)));
+    }
+    {
+        MenuEntryDesc e = entry("LumeX.SaveActive", "LumeX", "Open", "Save Active Effect", "Save", 20,
+                                [this] {
+            if (auto* editor = ActiveLumeXEditor()) editor->SaveFile();
+        });
+        e.shortcut = "Ctrl+S";
+        e.isEnabled = [this] { return ActiveLumeXEditor() != nullptr; };
+        reg.Add(menus.RegisterEntry(std::move(e)));
+    }
+    {
+        MenuEntryDesc e = entry("LumeX.CompileActive", "LumeX", "Open", "Compile Active Effect",
+                                "Refresh", 30, [this] {
+            if (auto* editor = ActiveLumeXEditor()) editor->CompileNow();
+        });
+        e.isEnabled = [this] { return ActiveLumeXEditor() != nullptr; };
+        reg.Add(menus.RegisterEntry(std::move(e)));
+    }
+    {
+        MenuEntryDesc e = entry("LumeX.PlayActive", "LumeX", "Preview", "Play / Pause Active Effect",
+                                "Play", 40, [this] {
+            if (auto* editor = ActiveLumeXEditor()) editor->PlayPause();
+        });
+        e.shortcut = "Space";
+        e.isEnabled = [this] { return ActiveLumeXEditor() != nullptr; };
+        reg.Add(menus.RegisterEntry(std::move(e)));
+    }
+    {
+        MenuEntryDesc e = entry("LumeX.ResetLayout", "LumeX", "Layout", "Reset Active Layout",
+                                "Reset", 50, [this] {
+            if (auto* editor = ActiveLumeXEditor()) editor->ResetLayout();
+        });
+        e.isEnabled = [this] { return ActiveLumeXEditor() != nullptr; };
+        reg.Add(menus.RegisterEntry(std::move(e)));
+    }
+    {
+        MenuEntryDesc e = entry("LumeX.OpenExplosion", "LumeX", "Samples", "Open FX_Explosion_LX",
+                                "Play", 60, [this] {
+            if (!m_project) return;
+            const auto sample = m_project->AssetsDir() / "Samples" / "FX_Explosion_LX.lumex";
+            if (std::filesystem::exists(sample)) OpenLumeXEditor(sample);
+            else LUMA_USER_ERROR("LumeX", "Sample not found: {}", sample.string());
+        });
+        e.tooltip = "Open the five-emitter reference explosion system.";
+        e.isEnabled = hasProject;
         reg.Add(menus.RegisterEntry(std::move(e)));
     }
     m_pluginsWindow.openUrl = [](std::string_view url) { OpenExternal(std::string(url)); };
@@ -5604,6 +5990,11 @@ void EditorScreen::Draw(Slate::Context& ui, f32 width, f32 height) {
         }
         if (kind == "canvas") {
             std::erase_if(m_canvasEditors, [&](const auto& editor) {
+                return editor->AssetPath().generic_string() == path;
+            });
+        }
+        if (kind == "lumex") {
+            std::erase_if(m_lumexEditors, [&](const auto& editor) {
                 return editor->AssetPath().generic_string() == path;
             });
         }

@@ -147,6 +147,9 @@ struct MaterialPixel {
     float ao;
     float refraction;
     float pixelDepthOffset;
+    float density;
+    float absorption;
+    float scattering;
 };
 
 MaterialPixel LumaDefaultPixel() {
@@ -167,6 +170,9 @@ MaterialPixel LumaDefaultPixel() {
     m.ao = 1.0;
     m.refraction = 1.0;
     m.pixelDepthOffset = 0.0;
+    m.density = 1.0;
+    m.absorption = 1.0;
+    m.scattering = 1.0;
     return m;
 }
 
