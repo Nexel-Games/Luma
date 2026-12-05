@@ -186,6 +186,26 @@ if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/RTXGI-DDGI/rtxgi-sdk/CMakeLists
     set(RTXGI_GFX_NAME_OBJECTS OFF CACHE BOOL "" FORCE)
     add_subdirectory(ThirdParty/RTXGI-DDGI/rtxgi-sdk)
 endif()
+# NVIDIA RT SDKs for Luminite real-time path tracing: NRD (denoiser) + RTXDI (ReSTIR).
+option(LUMA_ENABLE_RT_SDKS "Build NVIDIA NRD + RTXDI for Luminite real-time path tracing" ON)
+if(LUMA_ENABLE_RT_SDKS)
+    if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/NRD/CMakeLists.txt)
+        set(NRD_STATIC_LIBRARY ON CACHE BOOL "" FORCE)
+        set(NRD_EMBEDS_SPIRV_SHADERS ON CACHE BOOL "" FORCE)
+        set(NRD_EMBEDS_DXIL_SHADERS OFF CACHE BOOL "" FORCE)
+        set(NRD_EMBEDS_DXBC_SHADERS OFF CACHE BOOL "" FORCE)
+        # NRD embeds SPIR-V only (Vulkan). ShaderMake otherwise auto-picks the
+        # Windows Kit dxc, which lacks SPIR-V codegen; force the Vulkan SDK dxc.
+        if(Vulkan_ROOT AND EXISTS "${Vulkan_ROOT}/Bin/dxc.exe")
+            set(NRD_DXC_CUSTOM_PATH "${Vulkan_ROOT}/Bin/dxc.exe" CACHE STRING "" FORCE)
+            set(DXC_SPIRV_PATH "${Vulkan_ROOT}/Bin/dxc.exe" CACHE FILEPATH "" FORCE)
+        endif()
+        add_subdirectory(ThirdParty/NRD)
+    endif()
+    if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/RTXDI/Libraries/Rtxdi/CMakeLists.txt)
+        add_subdirectory(ThirdParty/RTXDI/Libraries/Rtxdi)
+    endif()
+endif()
 # Luma Rig Builder: vendored core libs + the engine-facing Rig module.
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/LumaRig/CMakeLists.txt)
     add_subdirectory(ThirdParty/LumaRig)

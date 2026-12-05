@@ -34,6 +34,7 @@ add_library(LumaRenderVulkan ${LUMA_LIBRARY_TYPE}
     src/Vulkan/PostProcess/TaaResolve.cpp
     src/Vulkan/PostProcess/ColorGrade.cpp
     src/Vulkan/PostProcess/Ssao.cpp
+    src/Vulkan/LumeX/VolumeClusters.cpp
     src/VulkanDeferredRenderer.cpp)
 
 # RTXGI 1.3.7 nests two generated namespace headers and MSVC reports C4515;
@@ -42,6 +43,12 @@ set_source_files_properties(src/Vulkan/RayTracing/VulkanLumeniteHardware.cpp
     PROPERTIES COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:MSVC>:/wd4515>")
 
 add_library(Luma::RenderVulkan ALIAS LumaRenderVulkan)
+
+# Embed Debug information in each object to avoid concurrent compiler writes
+# to a single module PDB during Ninja builds.
+if(MSVC)
+    target_compile_options(LumaRenderVulkan PRIVATE "$<$<CONFIG:Debug>:/Z7>")
+endif()
 
 # --- Shader compilation: GLSL -> SPIR-V via glslc -------------------------
 set(_luma_shader_src ${CMAKE_CURRENT_SOURCE_DIR}/shaders)
@@ -67,7 +74,7 @@ foreach(shader ui.vert ui.frag
                cluster_build.comp light_cull.comp
                fluid/FluidPredict.comp fluid/FluidHashClear.comp fluid/FluidSpatialHash.comp
                fluid/FluidLambda.comp fluid/FluidCorrection.comp fluid/FluidApply.comp fluid/FluidVelocity.comp
-               fluid/FluidWater.frag
+               fluid/FluidWater.frag fluid/FluidDensity.frag
                eye_histogram.comp eye_adapt.comp
                overlay_line.vert overlay_line.frag
                overlay_surface.vert overlay_surface.frag
@@ -77,7 +84,7 @@ foreach(shader ui.vert ui.frag
                lumex/ParticleCollision.comp
                lumex/ParticleCompact.comp
                lumex/ParticleBitonicSort.comp
-               lumex/ParticleSprite.vert lumex/ParticleSprite.frag
+               lumex/ParticleSprite.vert lumex/ParticleSprite.frag lumex/ParticleHeatHaze.frag
                lumex/ParticleRibbon.vert lumex/ParticleRibbon.frag
                lumex/ParticleMesh.vert lumex/ParticleMesh.frag
                lumex/ParticleVolumeBin.comp
@@ -106,6 +113,7 @@ foreach(shader ui.vert ui.frag
                 ${_luma_shader_src}/cluster_lookup.glsl
                 ${_luma_shader_src}/light_shapes.glsl
                 ${_luma_shader_src}/lumex/ParticleCommon.glsl
+                ${_luma_shader_src}/lumex/ParticleSpriteMaterial.glsl
                 ${_luma_shader_src}/fluid/FluidCommon.glsl
                 ${_luma_shader_src}/waterscape/WaterscapeOptics.glsl
         COMMENT "glslc ${shader}"
@@ -206,7 +214,26 @@ target_include_directories(LumaRenderVulkan
 target_link_libraries(LumaRenderVulkan
     PUBLIC Luma::Core Luma::RHI Luma::Platform Luma::Profiling
     PRIVATE Vulkan::Vulkan Luma::Math Luma::Mesh Luma::Asset
-            $<$<TARGET_EXISTS:RTXGI-VK>:RTXGI-VK>)
+            $<$<TARGET_EXISTS:RTXGI-VK>:RTXGI-VK>
+            $<$<TARGET_EXISTS:NRD>:NRD>
+            $<$<TARGET_EXISTS:Rtxdi>:Rtxdi>)
+
+# Luminite RT SDKs (NRD denoiser + RTXDI ReSTIR): headers for the per-pixel RT
+# passes. Linked via the generator expressions above; targets are defined after
+# this module in the root CMake, so include dirs are resolved by path, not target.
+if(EXISTS ${PROJECT_SOURCE_DIR}/ThirdParty/NRD/Include/NRD.h)
+    target_include_directories(LumaRenderVulkan PRIVATE
+        ${PROJECT_SOURCE_DIR}/ThirdParty/NRD/Include
+        ${PROJECT_SOURCE_DIR}/ThirdParty/NRD/Integration)
+    # NRD.h: without NRD_STATIC_LIBRARY, NRD_API becomes extern "C"; the static
+    # lib was built with it defined (C++-mangled), so consumers must match.
+    target_compile_definitions(LumaRenderVulkan PRIVATE LUMA_WITH_NRD=1 NRD_STATIC_LIBRARY)
+endif()
+if(EXISTS ${PROJECT_SOURCE_DIR}/ThirdParty/RTXDI/Libraries/Rtxdi/Include/Rtxdi/RtxdiParameters.h)
+    target_include_directories(LumaRenderVulkan PRIVATE
+        ${PROJECT_SOURCE_DIR}/ThirdParty/RTXDI/Libraries/Rtxdi/Include)
+    target_compile_definitions(LumaRenderVulkan PRIVATE LUMA_WITH_RTXDI=1)
+endif()
 
 # Let the engine locate the SDK's validation layer even when it isn't registered
 # with the loader (common on machines without VULKAN_SDK set globally).

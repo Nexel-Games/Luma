@@ -142,6 +142,7 @@ XGraph/XGraphPinNameContractTests.cpp
     Waterscape/WaterscapeTests.cpp
     Fluid/FluidTests.cpp
     Lumenite/LumeniteTests.cpp
+    Lumenite/LuminiteRtSdkTests.cpp
     ParticleCore/ParticleCoreTests.cpp
     LumeX/LumeXTests.cpp
     LumeXEditor/LumeXEditorTests.cpp
@@ -173,6 +174,7 @@ XGraph/XGraphPinNameContractTests.cpp
     Rendering/TaaResolveTests.cpp
     Rendering/ColorGradeTests.cpp
     Rendering/SsaoTests.cpp
+    Rendering/VolumeClusterTests.cpp
     Rendering/MeshGeometryTests.cpp
     Rendering/MeshSimplifyTests.cpp
     Rendering/PerformanceSettingsTests.cpp
@@ -338,3 +340,17 @@ target_compile_definitions(LumaTests PRIVATE
 # Backend tests drive the Vulkan module's internal classes on a real device.
 target_include_directories(LumaTests PRIVATE ${CMAKE_SOURCE_DIR}/Engine/Rendering/Vulkan/src ${CMAKE_SOURCE_DIR}/ThirdParty/stb ${CMAKE_SOURCE_DIR}/Editor/LumaEditor)
 target_link_libraries(LumaTests PRIVATE Vulkan::Vulkan Luma::Renderer Luma::XGraph Luma::CRXSHEngine Luma::InputEngine Luma::Waterscape Luma::Fluid Luma::Lumenite Luma::ParticleCore Luma::LumeX Luma::LumeXEditor)
+
+# Luminite RT SDK presence/link test (NRD denoiser + RTXDI ReSTIR).
+if(TARGET NRD)
+    target_link_libraries(LumaTests PRIVATE NRD)
+    target_include_directories(LumaTests PRIVATE
+        ${CMAKE_SOURCE_DIR}/ThirdParty/NRD/Include
+        ${CMAKE_SOURCE_DIR}/ThirdParty/NRD/Integration)
+    # Match the static-lib linkage NRD.h selects on NRD_STATIC_LIBRARY (else it
+    # declares the API extern "C" and the mangled static symbols go unresolved).
+    target_compile_definitions(LumaTests PRIVATE LUMA_WITH_RT_SDKS=1 NRD_STATIC_LIBRARY)
+endif()
+if(TARGET Rtxdi)
+    target_link_libraries(LumaTests PRIVATE Rtxdi)
+endif()
