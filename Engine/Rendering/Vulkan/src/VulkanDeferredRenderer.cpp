@@ -30,6 +30,7 @@
 #include "Vulkan/Materials/VulkanMaterialSystem.h"
 #include "Vulkan/Meshes/VulkanMeshCache.h"
 #include "Vulkan/RayTracing/VulkanLumeniteHardware.h"
+#include "Vulkan/Denoise/LuminiteDenoiseInputs.h"
 #include "Vulkan/Selection/VulkanSelectionOutlinePass.h"
 #include "Vulkan/Textures/VulkanTextureCache.h"
 #include "Vulkan/Overlay/VulkanOverlayLinePass.h"
@@ -150,6 +151,8 @@ VulkanDeferredRenderer::VulkanDeferredRenderer(
             LUMA_LOG_WARN("Lumenite", "Hardware backend unavailable: {}",
                           m_lumeniteHardware->Status());
         }
+        m_denoiseInputs = std::make_unique<LuminiteDenoiseInputs>(physicalDevice, device, shaderDir);
+        if (!m_denoiseInputs->IsValid()) m_denoiseInputs.reset();
     }
     m_materialLayout = std::make_unique<VulkanMaterialLayout>(physicalDevice, device, m_textures->Layout());
     m_materialPipelines = std::make_unique<VulkanMaterialPipelines>(device, m_materialLayout->PipelineLayout());
@@ -819,6 +822,7 @@ void VulkanDeferredRenderer::Cleanup() {
         vkDeviceWaitIdle(m_device);
     }
 
+    m_denoiseInputs.reset();
     m_lumeniteHardware.reset();
     m_gridPass.reset();
     m_overlayPass.reset();
@@ -916,6 +920,7 @@ void VulkanDeferredRenderer::DestroyGBufferTargets() {
     DestroyAttachment(m_gBuffer.custom);
     DestroyAttachment(m_gBuffer.sceneColor);
     DestroyAttachment(m_gBuffer.ppInput);
+    if (m_denoiseInputs) m_denoiseInputs->Release();
 
     m_gBufferInitialized = false;
 }
@@ -979,6 +984,13 @@ bool VulkanDeferredRenderer::CreateGBuffer(int32_t width, int32_t height) {
     if (!m_gBuffer.lightingRenderPass && !CreateLightingRenderPass()) return false;
     if (!CreateLightingFramebuffer()) return false;
     if (!m_gBuffer.sampler && !CreateSampler()) return false;
+    // NRD inputs follow the render resolution. Failure only disables the
+    // per-pixel RT layer (Record skips without targets), not the viewport.
+    if (m_denoiseInputs &&
+        !m_denoiseInputs->Resize(static_cast<u32>(width), static_cast<u32>(height),
+                                 {m_gBuffer.depth.view, m_gBuffer.normal.view, m_gBuffer.sampler})) {
+        LUMA_LOG_WARN("Luminite", "NRD input targets unavailable at {}x{}", width, height);
+    }
 
     return true;
 }
@@ -3523,6 +3535,18 @@ void VulkanDeferredRenderer::RenderScene(const Renderer2::DeferredSceneView& sce
         !BypassesPostProcess(source.viewMode)) {
         GpuScope gpu(m_gpuTimer.get(), m_commandBuffer, "SSAO");
         RecordSsao(scene);
+    }
+    if (m_denoiseInputs && m_lumeniteHardware && m_lumeniteHardware->IsActive()) {
+        // GBuffer normals are SHADER_READ_ONLY and depth DEPTH_STENCIL_READ_ONLY
+        // after the pass; make their writes visible to compute.
+        VkMemoryBarrier gbufferWrites{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+        gbufferWrites.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+        gbufferWrites.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        vkCmdPipelineBarrier(m_commandBuffer,
+                             VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+                             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &gbufferWrites, 0, nullptr, 0, nullptr);
+        GpuScope gpu(m_gpuTimer.get(), m_commandBuffer, "Luminite Denoise Inputs");
+        m_denoiseInputs->Record(m_commandBuffer, Math::Inverse(scene.projectionMatrix));
     }
     if (m_lumeniteHardware && m_lumeniteHardware->IsActive()) {
         GpuScope gpu(m_gpuTimer.get(), m_commandBuffer, "Lumenite Hardware DDGI");

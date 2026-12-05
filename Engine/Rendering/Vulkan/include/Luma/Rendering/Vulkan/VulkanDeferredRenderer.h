@@ -34,6 +34,7 @@ class VulkanGpuTimer;
 struct GpuMesh;
 namespace Rendering {
 class VulkanLumeniteHardware;
+class LuminiteDenoiseInputs;
 
 /**
  * Vulkan deferred renderer for the editor viewport (and asset thumbnails).
@@ -308,6 +309,9 @@ private:
     std::unique_ptr<VulkanTextureCache> m_textures;
     std::unique_ptr<VulkanMeshCache> m_meshes;
     std::unique_ptr<VulkanLumeniteHardware> m_lumeniteHardware;
+    // NRD guide buffers (viewZ, normal-roughness, motion) for the per-pixel
+    // Luminite RT passes; only with hardware ray tracing.
+    std::unique_ptr<LuminiteDenoiseInputs> m_denoiseInputs;
     std::unique_ptr<VulkanMaterialLayout> m_materialLayout;
     std::unique_ptr<VulkanMaterialPipelines> m_materialPipelines;
     std::unique_ptr<VulkanMaterialSystem> m_materials;  // references the two above

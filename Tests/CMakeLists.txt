@@ -171,6 +171,7 @@ XGraph/XGraphPinNameContractTests.cpp
     Rendering/PostProcessGraphTests.cpp
     Rendering/TemporalJitterTests.cpp
     Rendering/VelocityTests.cpp
+    Rendering/LuminiteDenoiseInputsTests.cpp
     Rendering/TaaResolveTests.cpp
     Rendering/ColorGradeTests.cpp
     Rendering/SsaoTests.cpp

@@ -13,6 +13,7 @@ add_library(LumaRenderVulkan ${LUMA_LIBRARY_TYPE}
     src/Vulkan/Meshes/VulkanMeshCache.cpp
     src/Vulkan/RayTracing/VulkanAccelerationStructures.cpp
     src/Vulkan/RayTracing/VulkanLumeniteHardware.cpp
+    src/Vulkan/Denoise/LuminiteDenoiseInputs.cpp
     src/Vulkan/Materials/VulkanMaterialLayout.cpp
     src/Vulkan/Materials/VulkanMaterialPipelines.cpp
     src/Vulkan/Materials/VulkanMaterialSystem.cpp
@@ -63,6 +64,7 @@ set(_luma_spv_outputs)
 foreach(shader ui.vert ui.frag
                lumenite_gi.rgen lumenite_gi.rmiss lumenite_gi.rchit
                lumenite_ddgi_extract.comp
+               luminite_denoise_inputs.comp
                grid.vert grid.frag
                deferred_lighting.vert deferred_lighting.frag deferred_lighting_rt.frag
                fxaa.frag
