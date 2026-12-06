@@ -783,12 +783,30 @@ plugins, and document the whole platform.
 **Depends on:** all prior phases. **Definition of phase done:** a project packages to a
 standalone runnable build; profiler + crash reporting work; plugins load; docs exist.
 
-### 8.1 Packaging / Build Tooling  ·  🔲 TODO
-- [ ] Cook/package a project into a standalone Shipping build (assets + runtime)
+### 8.1 Packaging / Build Tooling  ·  🟡 PARTIAL
+- [x] Cook/package a project into a standalone build (`Engine/Packaging`,
+      `Luma::Packaging`): stages `LumaEngine.exe` + runtime DLLs, compiled
+      `shaders/`, engine `Content/` + `Config/`, enabled-plugin Content/Config
+      (policy from `Plugins::PlanGamePackage`), and the project's `.luma` +
+      `Assets/` + `Config/` into an output folder, and writes a boot manifest
+      (`LumaBoot.json`) pointing at the cooked project + startup scene
+- [x] Trigger: CLI tool `Tools/LumaPackage` + editor **File ▸ Package Project**
+      (output-dir + Development/Shipping choice)
+- [x] Runtime honors the baked manifest: launched with no `--project`, it pins
+      the engine root to the exe dir and mounts the cooked project directly
+      (`Runtime/Sandbox/main.cpp`)
+- [x] Smoke test (`Tests/Packaging/PackagingTests.cpp`): verifies the produced
+      folder layout, manifest round-trip, and the source-tree clean guard
+- [ ] Exe-relative shader/`Content` resolution in the Vulkan renderer (today
+      `LUMA_SHADER_DIR`/`LUMA_CONTENT_DIR` are compile-time absolute paths with
+      no fallback) so the staged package renders on another machine — pairs with
+      the standalone world-rendering work
 - [ ] Editor/Development/Debug/Shipping separation; incremental build; dependency tracking
 - [ ] Build progress/logs/cancellation surfaced in-editor
 - **DoD:** "Package" produces a runnable game folder that launches without the editor.
-- **Log:** _(pending)_
+- **Log:** _2026-12-05 — cook/package pipeline + CLI + editor action + boot
+  manifest + runtime honoring + smoke test landed. Remaining: renderer
+  exe-relative asset resolution, build-config separation, in-editor progress._
 
 ### 8.2 Optimization  ·  🔲 TODO
 - [ ] Evidence-driven: profile first, optimize measured bottlenecks
