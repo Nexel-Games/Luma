@@ -30,6 +30,7 @@
 #include "Luma/Editor/Panels/GraphicsPages.h"
 #include "Luma/Graphics/GraphicsSettings.h"
 #include "Luma/Editor/Panels/ProjectSettingsStore.h"
+#include "Luma/Editor/Panels/SettingsPages.h"
 #include "Luma/Editor/Panels/Viewport.h"
 #include "Luma/Editor/Panels/Preferences.h"
 #include "Luma/Editor/Panels/MeshPlacement.h"
@@ -398,6 +399,16 @@ private:
     // window (Edit -> Project Settings).
     Editor::Panels::MapsAndModesSettings m_mapsAndModes;
     Graphics::GraphicsSettings m_graphics;
+    // Project-wide settings data models edited by their Project Settings pages
+    // and persisted to the project's Config/*.json (see Luma::Settings).
+    Settings::GeneralSettings m_general;
+    Settings::PhysicsSettings m_physics;
+    Settings::TimeSettings m_time;
+    Settings::NavigationSettings m_navigation;
+    Settings::AudioSettings m_audio;
+    Settings::LayerSettings m_layers;
+    Settings::InputSettings m_input;
+    Settings::PackagingSettings m_packaging;
     std::function<std::string()> m_activePresentMode;
     std::unique_ptr<Editor::Panels::ProjectSettingsStore> m_settingsStore;
     Editor::Panels::ProjectSettingsPanel m_projectSettings{Editor::SettingsPages()};

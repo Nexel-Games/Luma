@@ -208,6 +208,33 @@ CMake ≥3.28, Ninja Multi-Config, 4 configs, presets, PowerShell scripts, Vulka
 - **DoD:** a project can override engine defaults; editor prefs persist to `Saved/`.
 - **Log:** _engine config done; layering + save pending._
 
+#### Project Settings system  ·  🟡 PARTIAL  *(AAA-style, extensible)*
+Per-project settings as an extensible registry of pages (`SettingsPageRegistry`,
+`ProjectSettingsStore`), each owning one section of a `Config/*.json` file; the
+Project Settings window (Edit ▸ Project Settings) shows them grouped by category
+in a left nav with editable fields on the right (Unreal-style). Plugin-extendable.
+- [x] Backend-agnostic data models `Luma::ProjectSettings` (`Engine/ProjectSettings`):
+      General, Physics, Audio, Time, Tags & Layers, Navigation, Input, Packaging —
+      each tolerant `Save/Load/Sanitize` to a `Config/*.json` section, runtime-readable
+- [x] Editor pages (`Editor/panels/ProjectSettings`) for every category above, plus the
+      existing Display/Rendering (`Graphics::GraphicsSettings`), Simulation, Maps & Modes;
+      shared `RowLayout` styling, tooltips, dynamic-height list editors (buses, tags,
+      32 layer slots, action/axis bindings, included scenes)
+- [x] Graphics (Display/Rendering) apply **live** (renderer reads the settings each frame)
+- [ ] Physics → copy into `PhysicsSettingsGlobal()` at play start (waits on Engine/CRXSH
+      on main; data model mirrors it, seam marked in `EditorScreen::BeginPlay`)
+- [ ] Packaging → cook reads `Config/Packaging.json` (waits on Engine/Packaging on main;
+      JSON key contract agreed with the packaging work)
+- [ ] Input → bind tokens to a runtime `Luma::Input::ActionMap` (waits on the input module)
+- [ ] Audio → consumed by a mixer when one exists (persisted today)
+- **DoD:** every category persists to the project's `Config/` and reloads on open; graphics
+      applies live; others persist with a defined consumer contract. _(persistence ✅,
+      graphics-live ✅, remaining runtime handoffs gated on sibling modules)_
+- **Log:** _2026-12-06 — Project Settings data models + editor pages landed on
+      `claude/project-settings-6da75a`; `LumaProjectSettings` lib + 24 settings test cases
+      (165 assertions) green, editor builds. Physics/Packaging field+JSON contracts
+      coordinated with the CRXSH and packaging sessions._
+
 ### 1.9 Serialization  ·  🟡 PARTIAL  *(foundational — unblocks Scene/Asset save)*
 `Luma::Serialization` module now exists (`Engine/Serialization`): `SerialValue`
 value tree + JSON reader/writer + a reflection/property registry. Fully TDD'd.
