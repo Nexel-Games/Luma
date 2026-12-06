@@ -1899,6 +1899,16 @@ void EditorScreen::BeginPlay() {
         return;
     }
     std::string error;
+    // TODO(physics): once Engine/CRXSH lands on main, push m_physics into the
+    // runtime here before play starts (after EnsureCrxshPhysics(), which already
+    // runs when host.sceneSystems is set):
+    //   #include "Luma/CRXSH/PhysicsSystem.h"
+    //   auto& g = Luma::PhysicsSettingsGlobal();
+    //   g.gravity = m_physics.gravity; g.velocityIterations = m_physics.velocityIterations;
+    //   g.baumgarte = m_physics.baumgarte; g.penetrationSlop = m_physics.penetrationSlop;
+    //   g.enableSleeping = m_physics.enableSleeping;
+    // The settings persist to Config/Physics.json today; only the runtime handoff
+    // waits on the CRXSH module.
     if (!m_runner.Begin(m_authoringScene, m_simulation, &error)) {
         LUMA_USER_ERROR("Scene", "Cannot start Play in Editor: {}", error);
         return;
@@ -2091,11 +2101,20 @@ void EditorScreen::RegisterEditorUi() {
     auto stop = entry("Tools.Stop", "Tools", "Simulation", "Stop", "Stop", 3, [this] { StopPlay(); });
     stop.isEnabled = [this] { return m_runner.PlayScene() != nullptr; };
     reg.Add(menus.RegisterEntry(std::move(stop)));
+    reg.Add(Editor::Panels::RegisterGeneralPage(
+        Editor::SettingsPages(), m_general,
+        [this] { return m_project ? m_project->Name() : std::string{}; },
+        [this] { return m_project ? m_project->EngineVersion() : std::string{}; }));
     reg.Add(Editor::Panels::RegisterSimulationPage(Editor::SettingsPages(), m_simulation));
     reg.Add(Editor::Panels::RegisterDisplayPage(Editor::SettingsPages(), m_graphics.display, [this] {
         return m_activePresentMode ? m_activePresentMode() : std::string{};
     }));
     reg.Add(Editor::Panels::RegisterRenderingPage(Editor::SettingsPages(), m_graphics.rendering));
+    reg.Add(Editor::Panels::RegisterPhysicsPage(Editor::SettingsPages(), m_physics));
+    reg.Add(Editor::Panels::RegisterAudioPage(Editor::SettingsPages(), m_audio));
+    reg.Add(Editor::Panels::RegisterInputPage(Editor::SettingsPages(), m_input));
+    reg.Add(Editor::Panels::RegisterTimePage(Editor::SettingsPages(), m_time));
+    reg.Add(Editor::Panels::RegisterNavigationPage(Editor::SettingsPages(), m_navigation));
     EditorPlugins::RegisterPluginsWindow(reg, menus, [this] { OpenPluginsWindow(); });
     CodeEditor::RegisterCodeEditorWindow(reg, menus, [this] { OpenCodeEditor(); });
     m_pluginsWindow.openUrl = [](std::string_view url) { OpenExternal(std::string(url)); };
@@ -2116,6 +2135,21 @@ void EditorScreen::RegisterEditorUi() {
             std::sort(scenes.begin(), scenes.end());
             return scenes;
         }));
+    reg.Add(Editor::Panels::RegisterTagsAndLayersPage(Editor::SettingsPages(), m_layers));
+    reg.Add(Editor::Panels::RegisterPackagingPage(Editor::SettingsPages(), m_packaging, [this] {
+        std::vector<std::string> scenes;
+        if (!m_project) return scenes;
+        std::error_code ec;
+        for (auto it = std::filesystem::recursive_directory_iterator(m_project->AssetsDir(), ec);
+             !ec && it != std::filesystem::recursive_directory_iterator(); it.increment(ec)) {
+            if (it->is_regular_file(ec) && it->path().extension() == Project::kSceneExtension) {
+                scenes.push_back(
+                    std::filesystem::relative(it->path(), m_project->RootDir(), ec).generic_string());
+            }
+        }
+        std::sort(scenes.begin(), scenes.end());
+        return scenes;
+    }));
     {
         Editor::MenuSectionDesc s;
         s.id = "Window.Panels";
