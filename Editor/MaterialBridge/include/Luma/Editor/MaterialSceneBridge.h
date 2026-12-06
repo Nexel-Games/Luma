@@ -127,6 +127,9 @@ public:
     // Loads `meshPath` now if it is not resident (e.g. for a drag preview).
     void EnsureMesh(std::string_view meshPath, SceneRenderer& renderer,
                     const AssetPathResolver& paths, const AssetRegistry* assets = nullptr);
+    MeshHandle MeshHandleFor(std::string_view meshPath) const;
+    void EnsureMaterial(std::string_view materialPath, SceneRenderer& renderer,
+                        Material::MaterialLibrary& library);
 
     // A transient mesh drawn as if placed (the viewport's drag-and-drop
     // preview): synced with its own materials, appended to BuildInstances as a
@@ -137,6 +140,13 @@ public:
     // Material sections of a Mesh Renderer's mesh (1 for primitives and for
     // mesh assets not loaded yet).
     u32 SectionCount(const MeshRendererComponent& mesh) const;
+
+    // A texture asset (virtual path) resident for direct sampling outside the
+    // material system (e.g. particle sprite sheets). Uploads once and follows
+    // OnTextureFileChanged. kInvalidHandle when it cannot be loaded; `srgb`
+    // receives the texture's colour space.
+    GpuTextureHandle EnsureTexture(const std::string& path, SceneRenderer& renderer,
+                                   const AssetPathResolver& paths, bool* srgb = nullptr);
 
     // Renderer handle for a material slot path ("" = Default Material).
     MaterialHandle HandleFor(std::string_view materialPath) const;

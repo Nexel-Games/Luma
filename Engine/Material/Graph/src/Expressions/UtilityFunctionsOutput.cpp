@@ -186,6 +186,11 @@ void RegisterOutput(ExpressionRegistry& r) {
                            "CustomUV5", "CustomUV6", "CustomUV7"}) {
         e.In(uv, VT::Float2, F(0.0), "Computed in the vertex shader; read via Texture Coordinate.");
     }
+    // Saved graphs link to output pins by index: new pins go after every
+    // existing one so older materials keep their connections.
+    e.In("Density", VT::Float1, F(1.0), "Volume domain density multiplier.")
+        .In("Absorption", VT::Float1, F(1.0), "Volume domain absorption coefficient.")
+        .In("Scattering", VT::Float1, F(1.0), "Volume domain scattering coefficient.");
     r.Add(e.Hidden().Build());
 }
 

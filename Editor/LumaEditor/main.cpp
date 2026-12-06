@@ -7,6 +7,8 @@
 
 #include "Luma/Core/EngineLoop.h"
 #include "Luma/Core/Events.h"
+#include "Luma/Input/Devices/KeyCodes.h"
+#include "Luma/Input/Runtime/InputState.h"
 #include "Luma/Core/Log.h"
 #include "Luma/Core/LogBuffer.h"
 #include "Luma/Core/Types.h"
@@ -25,6 +27,8 @@
 #include "Luma/Rendering/Vulkan/VulkanDeferredRenderer.h"
 #include "Luma/Renderer/DeferredSceneView.h"
 #include "Luma/Renderer/SceneViewFingerprint.h"
+#include <algorithm>
+#include <cctype>
 #include <charconv>
 #include <optional>
 #include "Luma/Slate/Context.h"
@@ -80,20 +84,28 @@ void FeedEvent(Slate::Context& ui, Event& e, bool& running, EditorScreen* editor
         }
         return true;
     });
+    // While a game is playing, mirror raw input into the runtime input state so
+    // gameplay (the controller, plugin systems) can read it. The editor UI still
+    // receives every event too, so Stop / menus keep working during Play.
+    const bool toGame = editor != nullptr && editor->IsPlaying();
     d.Dispatch<MouseMovedEvent>([&](MouseMovedEvent& m) {
         ui.OnMouseMove(m.X(), m.Y());
+        if (toGame) Input::Runtime().OnMouseMove(m.X(), m.Y());
         return false;
     });
     d.Dispatch<MouseButtonPressedEvent>([&](MouseButtonPressedEvent& m) {
         ui.OnMouseButton(m.Button(), true);
+        if (toGame) Input::Runtime().OnMouseButton(m.Button(), true);
         return false;
     });
     d.Dispatch<MouseButtonReleasedEvent>([&](MouseButtonReleasedEvent& m) {
         ui.OnMouseButton(m.Button(), false);
+        if (toGame) Input::Runtime().OnMouseButton(m.Button(), false);
         return false;
     });
     d.Dispatch<MouseScrolledEvent>([&](MouseScrolledEvent& m) {
         ui.OnScroll(m.OffsetY());
+        if (toGame) Input::Runtime().OnScroll(m.OffsetY());
         return false;
     });
     d.Dispatch<KeyTypedEvent>([&](KeyTypedEvent& k) {
@@ -102,14 +114,17 @@ void FeedEvent(Slate::Context& ui, Event& e, bool& running, EditorScreen* editor
     });
     d.Dispatch<KeyPressedEvent>([&](KeyPressedEvent& k) {
         ui.OnKey(k.Keycode(), true);
+        if (toGame) Input::Runtime().OnKey(k.Keycode(), true);
         return false;
     });
     d.Dispatch<KeyReleasedEvent>([&](KeyReleasedEvent& k) {
         ui.OnKey(k.Keycode(), false);
+        if (toGame) Input::Runtime().OnKey(k.Keycode(), false);
         return false;
     });
     d.Dispatch<WindowLostFocusEvent>([&](WindowLostFocusEvent&) {
         ui.ReleaseAllKeys();
+        Input::Runtime().Reset();  // drop held keys so nothing sticks on refocus
         return false;
     });
 }
@@ -162,6 +177,12 @@ int main(int argc, char** argv) {
     std::filesystem::path projectFile;
     std::string screenshotPath;
     std::string selectName;  // --select <EntityName>: preselect for captures
+    // --play: start Play in Editor on load; --play-hold W,LeftShift: hold those
+    // keys (default bindings) every frame; --capture-frame N: capture frame.
+    // Lets an unattended run prove gameplay (camera/controller) with a capture.
+    bool playOnLoad = false;
+    std::vector<Input::Key> playHoldKeys;
+    int captureFrame = 30;
     std::vector<std::string> menuCommands;  // --menu <EntryId>: run menu entries (captures)
     // --preview-capture <material virtual path> <png>: material preview capture
     std::string previewMaterial;
@@ -183,6 +204,42 @@ int main(int argc, char** argv) {
             editorMode = false;
         } else if (arg == "--screenshot" && i + 1 < argc) {
             screenshotPath = argv[++i];
+        } else if (arg == "--play") {
+            playOnLoad = true;
+        } else if (arg == "--play-hold" && i + 1 < argc) {
+            std::string list = argv[++i];
+            usize start = 0;
+            while (start <= list.size()) {
+                const usize comma = std::min(list.find(',', start), list.size());
+                const std::string name = list.substr(start, comma - start);
+                // Control-path tokens: w, space, leftShift, ... (case-insensitive).
+                Input::Key key = Input::Key::Unknown;
+                for (i32 code = 0; code < Input::InputState::kKeyCount; ++code) {
+                    const std::string_view token = Input::KeyControlToken(static_cast<Input::Key>(code));
+                    if (!token.empty() && token.size() == name.size() &&
+                        std::equal(token.begin(), token.end(), name.begin(), [](char a, char b) {
+                            return std::tolower(static_cast<unsigned char>(a)) ==
+                                   std::tolower(static_cast<unsigned char>(b));
+                        })) {
+                        key = static_cast<Input::Key>(code);
+                        break;
+                    }
+                }
+                if (key == Input::Key::Unknown) {
+                    LUMA_LOG_ERROR("Editor", "--play-hold: unknown key '{}'", name);
+                    return 2;
+                }
+                playHoldKeys.push_back(key);
+                start = comma + 1;
+            }
+        } else if (arg == "--capture-frame") {
+            const std::string_view input = i + 1 < argc ? argv[++i] : "";
+            const auto end = input.data() + input.size();
+            const auto parsed = std::from_chars(input.data(), end, captureFrame);
+            if (parsed.ec != std::errc{} || parsed.ptr != end || captureFrame < 1) {
+                LUMA_LOG_ERROR("Editor", "--capture-frame requires a frame count >= 1");
+                return 2;
+            }
         } else if (arg == "--select" && i + 1 < argc) {
             selectName = argv[++i];
         } else if (arg == "--menu" && i + 1 < argc) {
@@ -542,7 +599,7 @@ int main(int argc, char** argv) {
     // For a screenshot, skip the splash and capture after the UI settles.
     if (!screenshotPath.empty() || benchmarkFrames > 0) splashTime = kSplashDuration;
     int frameCount = 0;
-    const int kCaptureFrame = 30;
+    const int kCaptureFrame = captureFrame;
 
     LUMA_LOG_INFO("Editor", "starting in {} mode",
                   editorMode ? "editor" : "project-browser");
@@ -622,15 +679,16 @@ int main(int argc, char** argv) {
         // Render the 3D scene into the editor viewport (using last frame's rect),
         // before opening the swapchain frame.
         if (editorMode && editor && splashTime >= kSplashDuration) {
-            constexpr int kKeyW = 87, kKeyA = 65, kKeyS = 83, kKeyD = 68;
-            constexpr int kKeyLeft = 263, kKeyRight = 262, kKeyUp = 265, kKeyDown = 264;
-            const f32 forward = (ui.keyHeld(kKeyW) || ui.keyHeld(kKeyUp) ? 1.0f : 0.0f) -
-                                (ui.keyHeld(kKeyS) || ui.keyHeld(kKeyDown) ? 1.0f : 0.0f);
-            const f32 right = (ui.keyHeld(kKeyD) || ui.keyHeld(kKeyRight) ? 1.0f : 0.0f) -
-                              (ui.keyHeld(kKeyA) || ui.keyHeld(kKeyLeft) ? 1.0f : 0.0f);
-            editor->SetPlayMovementInput(forward, right);
             {
                 LUMA_PROFILE_SCOPE("Simulation");
+                // --play: start once the editor has settled (camera restored);
+                // --play-hold: keep the requested keys held for automation.
+                if (playOnLoad && frameCount >= 5) {
+                    playOnLoad = false;
+                    editor->StartPlay();
+                }
+                for (const Input::Key key : playHoldKeys)
+                    if (editor->IsPlaying()) Input::Runtime().OnKey(static_cast<i32>(key), true);
                 editor->TickSimulation(dt.Seconds());
             }
             Slate::Rect vp = editor->ViewportRect();

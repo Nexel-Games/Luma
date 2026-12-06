@@ -1,8 +1,13 @@
 #include "Luma/LumeX/Runtime/LumeXService.h"
 
+#include "Luma/LumeX/Assets/LumeXParameterBindings.h"
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <string_view>
+
+#include "Luma/Math/Noise.h"
 
 namespace Luma::LumeX {
 
@@ -17,6 +22,35 @@ f32 QualitySpawnScale(QualityLevel q) {
         case QualityLevel::Ultra: return 1.25f;
     }
     return 1.0f;
+}
+
+// Standard runtime parameters the editor's Parameters panel exposes. Reading
+// them here makes the parameters real gameplay inputs instead of stored
+// metadata; absent parameters keep their neutral defaults.
+f32 ParamFloat(const std::unordered_map<std::string, ParameterValue>& params,
+               std::string_view name, f32 fallback) {
+    const auto it = params.find(std::string(name));
+    if (it == params.end()) return fallback;
+    if (const auto* v = std::get_if<f32>(&it->second)) return *v;
+    if (const auto* v = std::get_if<i32>(&it->second)) return static_cast<f32>(*v);
+    if (const auto* v = std::get_if<bool>(&it->second)) return *v ? 1.0f : 0.0f;
+    return fallback;
+}
+
+Math::Vec3 ParamVec3(const std::unordered_map<std::string, ParameterValue>& params,
+                     std::string_view name, Math::Vec3 fallback) {
+    const auto it = params.find(std::string(name));
+    if (it == params.end()) return fallback;
+    if (const auto* v = std::get_if<Math::Vec3>(&it->second)) return *v;
+    return fallback;
+}
+
+Math::Vec4 ParamVec4(const std::unordered_map<std::string, ParameterValue>& params,
+                     std::string_view name, Math::Vec4 fallback) {
+    const auto it = params.find(std::string(name));
+    if (it == params.end()) return fallback;
+    if (const auto* v = std::get_if<Math::Vec4>(&it->second)) return *v;
+    return fallback;
 }
 
 Math::Vec3 SampleShapeOffset(const LumeXEmitterAsset& cfg, ParticleCore::ParticleRandom& rng) {
@@ -89,6 +123,29 @@ const LumeXService::SystemInstance* LumeXService::Resolve(InstanceHandle handle)
     return (inst.alive && inst.generation == handle.generation) ? &inst : nullptr;
 }
 
+f32 LumeXUniformScale(const Math::Vec3& scale) {
+    const f32 s = (std::fabs(scale.x) + std::fabs(scale.y) + std::fabs(scale.z)) / 3.0f;
+    return std::max(s, 0.001f);
+}
+
+void ScaleLumeXEmitter(LumeXEmitterAsset& e, f32 s) {
+    if (s == 1.0f) return;
+    // Lengths, speeds and accelerations scale with the effect; times do not,
+    // so a scaled-up effect has the same timing, just bigger.
+    e.shapeExtents = e.shapeExtents * s;
+    e.shapeRadius *= s;
+    e.shapeInnerRadius *= s;
+    e.velocityMin = e.velocityMin * s;
+    e.velocityMax = e.velocityMax * s;
+    e.spriteSizeMin = e.spriteSizeMin * s;
+    e.spriteSizeMax = e.spriteSizeMax * s;
+    e.gravity = e.gravity * s;
+    e.wind = e.wind * s;
+    e.curlNoiseAmplitude *= s;
+    e.curlNoiseFrequency /= s;  // same eddies relative to the effect's size
+    e.radialForceStrength *= s;  // vortex is already proportional to distance
+}
+
 void LumeXService::InitEmitterRuntime(EmitterRuntime& em, const LumeXEmitterAsset& cfg, u32 seed) {
     em.config = cfg;
     em.runtimeEnabled = cfg.enabled;
@@ -106,7 +163,14 @@ void LumeXService::InitEmitterRuntime(EmitterRuntime& em, const LumeXEmitterAsse
     em.attrLife = em.layout.AddAttribute("Particles.Lifetime", ParticleCore::AttributeType::Float);
     em.attrColor = em.layout.AddAttribute("Particles.Color", ParticleCore::AttributeType::Vec4);
     em.attrSize = em.layout.AddAttribute("Particles.SpriteSize", ParticleCore::AttributeType::Vec2);
+    em.attrBaseSize = em.layout.AddAttribute("Particles.BaseSpriteSize", ParticleCore::AttributeType::Vec2);
     em.attrRot = em.layout.AddAttribute("Particles.Rotation", ParticleCore::AttributeType::Float);
+    em.attrRot3D = em.layout.AddAttribute("Particles.Rotation3D", ParticleCore::AttributeType::Vec3);
+    em.attrAngVel = em.layout.AddAttribute("Particles.AngularVelocity", ParticleCore::AttributeType::Vec3);
+    em.attrDensity = em.layout.AddAttribute("Particles.Density", ParticleCore::AttributeType::Float);
+    em.attrEmission = em.layout.AddAttribute("Particles.Emission", ParticleCore::AttributeType::Float);
+    em.attrTemperature = em.layout.AddAttribute("Particles.Temperature", ParticleCore::AttributeType::Float);
+    em.attrFlipbookPhase = em.layout.AddAttribute("Particles.FlipbookPhase", ParticleCore::AttributeType::Float);
 
     em.storage.Initialize(em.layout, std::max(1u, cfg.maxParticles));
 }
@@ -140,10 +204,26 @@ InstanceHandle LumeXService::CreateInstance(const SpawnDesc& desc) {
     inst.events.Clear();
     inst.state = desc.autoActivate ? InstanceState::Running : InstanceState::Inactive;
 
+    inst.vectorFields = desc.resolvedVectorFields;
+
     const u32 baseSeed = desc.randomSeed != 0 ? desc.randomSeed : desc.systemAsset.randomSeed;
-    inst.emitters.resize(desc.systemAsset.emitters.size());
-    for (usize i = 0; i < desc.systemAsset.emitters.size(); ++i) {
-        InitEmitterRuntime(inst.emitters[i], desc.systemAsset.emitters[i], baseSeed + static_cast<u32>(i) * 977u);
+    // Apply the system's user-parameter bindings (defaults at this point) so
+    // each emitter starts from its effective, parameter-driven config.
+    std::vector<LumeXEmitterAsset> resolved = ResolveLumeXEmitters(desc.systemAsset, inst.parameters);
+    const f32 effectScale = LumeXUniformScale(inst.worldScale);
+    for (auto& e : resolved) ScaleLumeXEmitter(e, effectScale);
+    inst.emitters.resize(resolved.size());
+    for (usize i = 0; i < resolved.size(); ++i) {
+        InitEmitterRuntime(inst.emitters[i], resolved[i], baseSeed + static_cast<u32>(i) * 977u);
+        // Resolve the emitter's vector field (if any) to a stable pointer into
+        // this instance's field map.
+        const auto& cfg = desc.systemAsset.emitters[i];
+        if (!cfg.vectorFieldPath.empty() && cfg.vectorFieldIntensity != 0.0f) {
+            auto it = inst.vectorFields.find(cfg.vectorFieldPath);
+            if (it != inst.vectorFields.end() && it->second.IsValid()) {
+                inst.emitters[i].vectorField = &it->second;
+            }
+        }
     }
 
     if (desc.autoActivate) {
@@ -152,7 +232,11 @@ InstanceHandle LumeXService::CreateInstance(const SpawnDesc& desc) {
             const f32 dt = std::max(0.005f, desc.systemAsset.fixedTimestep);
             const u32 steps = std::min(120u, static_cast<u32>(desc.systemAsset.warmupTime / dt));
             for (u32 s = 0; s < steps; ++s) {
-                for (auto& em : inst.emitters) StepEmitter(inst, em, dt, inst.quality);
+                inst.frameEvents.clear();
+                for (u32 ei = 0; ei < inst.emitters.size(); ++ei) {
+                    StepEmitter(inst, inst.emitters[ei], ei, dt, inst.quality);
+                }
+                if (!inst.frameEvents.empty()) ProcessEventHandlers(inst);
             }
         }
     }
@@ -229,7 +313,9 @@ bool LumeXService::SetWorldTransform(InstanceHandle handle, const Math::Vec3& po
     if (!inst) return false;
     inst->worldPos = pos;
     inst->worldRot = rotEuler;
+    const bool rescaled = LumeXUniformScale(scale) != LumeXUniformScale(inst->worldScale);
     inst->worldScale = scale;
+    if (rescaled) ReapplyParameterBindings(*inst);  // re-derive scaled emitter configs
     return true;
 }
 
@@ -282,7 +368,7 @@ bool LumeXService::TriggerBurst(InstanceHandle handle, u32 emitterIndex, u32 cou
     SystemInstance* inst = Resolve(handle);
     if (!inst || emitterIndex >= inst->emitters.size()) return false;
     auto& em = inst->emitters[emitterIndex];
-    for (u32 i = 0; i < count; ++i) SpawnParticle(*inst, em);
+    for (u32 i = 0; i < count; ++i) SpawnParticle(*inst, em, emitterIndex);
     return true;
 }
 
@@ -303,8 +389,53 @@ bool LumeXService::SetVisibility(InstanceHandle handle, bool visible) {
 bool LumeXService::SetParameter(InstanceHandle handle, const std::string& name, const ParameterValue& value) {
     SystemInstance* inst = Resolve(handle);
     if (!inst) return false;
+    auto it = inst->parameters.find(name);
+    if (it != inst->parameters.end() && LumeXParameterValuesEqual(it->second, value)) return true;
     inst->parameters[name] = value;
+    if (LumeXParameterIsBound(inst->asset, name)) ReapplyParameterBindings(*inst);
     return true;
+}
+
+bool LumeXService::SyncParameterOverrides(
+    InstanceHandle handle, const std::unordered_map<std::string, ParameterValue>& overrides) {
+    SystemInstance* inst = Resolve(handle);
+    if (!inst) return false;
+    bool rebind = false;
+    auto assign = [&](const std::string& name, const ParameterValue& value) {
+        auto it = inst->parameters.find(name);
+        if (it != inst->parameters.end() && LumeXParameterValuesEqual(it->second, value)) return;
+        inst->parameters[name] = value;
+        rebind = rebind || LumeXParameterIsBound(inst->asset, name);
+    };
+    for (const auto& [name, def] : inst->asset.userParameters) {
+        auto ov = overrides.find(name);
+        assign(name, ov != overrides.end() && ov->second.index() == def.index() ? ov->second : def);
+    }
+    for (const auto& [name, value] : overrides)
+        if (!inst->asset.userParameters.contains(name)) assign(name, value);
+    if (rebind) ReapplyParameterBindings(*inst);
+    return true;
+}
+
+void LumeXService::ReapplyParameterBindings(SystemInstance& inst) {
+    // Live re-resolve (Niagara: changing a User parameter updates every linked
+    // module input next tick). Particles already alive keep their state; only
+    // the emitter configs that drive spawning/update/rendering change. Storage
+    // capacity is fixed at creation, so maxParticles is preserved.
+    std::vector<LumeXEmitterAsset> resolved = ResolveLumeXEmitters(inst.asset, inst.parameters);
+    const f32 effectScale = LumeXUniformScale(inst.worldScale);
+    for (auto& e : resolved) ScaleLumeXEmitter(e, effectScale);
+    const usize n = std::min(resolved.size(), inst.emitters.size());
+    for (usize i = 0; i < n; ++i) {
+        EmitterRuntime& em = inst.emitters[i];
+        const u32 capacity = em.config.maxParticles;
+        const bool enabled = em.config.enabled;
+        em.config = resolved[i];
+        em.config.maxParticles = capacity;
+        em.config.enabled = enabled;
+        if (em.burstFiredCounts.size() != em.config.bursts.size())
+            em.burstFiredCounts.resize(em.config.bursts.size(), 0u);
+    }
 }
 
 bool LumeXService::TryGetParameter(InstanceHandle handle, const std::string& name, ParameterValue& out) const {
@@ -341,6 +472,8 @@ LumeXStatistics LumeXService::GetStatistics(InstanceHandle handle) const {
         if (em.runtimeEnabled) ++stats.activeEmitters;
         const auto ps = em.storage.Stats();
         stats.activeParticles += ps.activeCount;
+        if (em.config.renderer == RendererKind::Volumetric) stats.volumetricParticles += ps.activeCount;
+        else if (em.config.renderer == RendererKind::Mesh) stats.meshParticles += ps.activeCount;
         stats.allocatedParticleCapacity += ps.capacity;
         stats.droppedSpawns += ps.droppedSpawns;
         stats.cpuMemoryBytes += ps.memoryBytes;
@@ -369,7 +502,9 @@ f32 LumeXService::GetSystemAge(InstanceHandle handle) const {
     return inst ? inst->systemAge : 0.0f;
 }
 
-void LumeXService::SpawnParticle(SystemInstance& sys, EmitterRuntime& em) {
+void LumeXService::SpawnParticle(SystemInstance& sys, EmitterRuntime& em, u32 emitterIndex,
+                                 const Math::Vec3* posOverride, const Math::Vec3* velSeed,
+                                 f32 posJitter) {
     if (em.rng.NextFloat() > em.config.spawnProbability) return;
     ParticleCore::ParticleID pid = em.storage.Allocate();
     if (!pid.IsValid()) {
@@ -378,29 +513,72 @@ void LumeXService::SpawnParticle(SystemInstance& sys, EmitterRuntime& em) {
     }
 
     const u32 s = pid.index;
-    const Math::Vec3 offset = SampleShapeOffset(em.config, em.rng);
-    const Math::Vec3 origin = (em.config.simSpace == SimulationSpace::World) ? sys.worldPos : Math::Vec3{0, 0, 0};
-    const Math::Vec3 pos = origin + offset;
+    Math::Vec3 pos;
+    if (posOverride) {
+        pos = *posOverride;
+        if (posJitter > 0.0f) pos = pos + em.rng.InUnitSphere() * posJitter;
+    } else {
+        const Math::Vec3 offset = SampleShapeOffset(em.config, em.rng);
+        const Math::Vec3 origin = (em.config.simSpace == SimulationSpace::World) ? sys.worldPos : Math::Vec3{0, 0, 0};
+        pos = origin + offset;
+    }
 
-    em.storage.Vec3Data(em.attrPos)[s] = pos;
-    em.storage.Vec3Data(em.attrPrevPos)[s] = pos;
-    em.storage.Vec3Data(em.attrVel)[s] = {
+    Math::Vec3 vel{
         em.rng.Range(em.config.velocityMin.x, em.config.velocityMax.x),
         em.rng.Range(em.config.velocityMin.y, em.config.velocityMax.y),
         em.rng.Range(em.config.velocityMin.z, em.config.velocityMax.z),
     };
+    if (velSeed) vel = vel + *velSeed;
+
+    em.storage.Vec3Data(em.attrPos)[s] = pos;
+    em.storage.Vec3Data(em.attrPrevPos)[s] = pos;
+    em.storage.Vec3Data(em.attrVel)[s] = vel;
     em.storage.FloatData(em.attrAge)[s] = 0.0f;
+
+    // Primary (shape-sampled) spawns can generate spawn events; event-driven
+    // spawns (posOverride set) never do, which bounds secondary cascades.
+    if (!posOverride && em.config.generateSpawnEvents) {
+        sys.frameEvents.push_back(
+            {LumeXEventType::ParticleSpawned, "OnSpawn", emitterIndex, s, pos, {0.0f, 1.0f, 0.0f}, vel});
+    }
+    const f32 lifetimeScale = ParamFloat(sys.parameters, "LifetimeScale", 1.0f);
     em.storage.FloatData(em.attrLife)[s] =
-        std::max(0.01f, em.rng.Range(em.config.lifetimeMin, em.config.lifetimeMax));
+        std::max(0.01f, em.rng.Range(em.config.lifetimeMin, em.config.lifetimeMax) *
+                            std::max(0.01f, lifetimeScale));
     em.storage.Vec4Data(em.attrColor)[s] = em.config.colorStart;
-    em.storage.Vec2Data(em.attrSize)[s] = {
+    const Math::Vec2 baseSize{
         em.rng.Range(em.config.spriteSizeMin.x, em.config.spriteSizeMax.x),
         em.rng.Range(em.config.spriteSizeMin.y, em.config.spriteSizeMax.y),
     };
-    em.storage.FloatData(em.attrRot)[s] = em.rng.Range(0.0f, kTwoPi);
+    em.storage.Vec2Data(em.attrBaseSize)[s] = baseSize;
+    em.storage.Vec2Data(em.attrSize)[s] = baseSize;
+    // Sprite spawn rotation: a full random turn by default; a smaller range
+    // centres on upright (flames, flipbooks that must not tip over).
+    {
+        const f32 range = std::clamp(em.config.spriteRotationRangeDeg, 0.0f, 360.0f);
+        const f32 u = em.rng.Range(0.0f, kTwoPi);
+        em.storage.FloatData(em.attrRot)[s] = range >= 360.0f ? u : (u / kTwoPi - 0.5f) * range * (kTwoPi / 360.0f);
+    }
+    constexpr f32 kDegToRad = 0.017453292519943295f;
+    em.storage.Vec3Data(em.attrRot3D)[s] = {
+        em.rng.Range(em.config.rotation3DMinDeg.x, em.config.rotation3DMaxDeg.x) * kDegToRad,
+        em.rng.Range(em.config.rotation3DMinDeg.y, em.config.rotation3DMaxDeg.y) * kDegToRad,
+        em.rng.Range(em.config.rotation3DMinDeg.z, em.config.rotation3DMaxDeg.z) * kDegToRad,
+    };
+    em.storage.Vec3Data(em.attrAngVel)[s] = {
+        em.rng.Range(em.config.angularVelocityMinDeg.x, em.config.angularVelocityMaxDeg.x) * kDegToRad,
+        em.rng.Range(em.config.angularVelocityMinDeg.y, em.config.angularVelocityMaxDeg.y) * kDegToRad,
+        em.rng.Range(em.config.angularVelocityMinDeg.z, em.config.angularVelocityMaxDeg.z) * kDegToRad,
+    };
+    em.storage.FloatData(em.attrDensity)[s] = em.config.volumetricDensityMultiplier;
+    em.storage.FloatData(em.attrEmission)[s] = em.config.volumetricEmissionMultiplier;
+    em.storage.FloatData(em.attrTemperature)[s] = em.config.volumetricTemperatureScale;
+    // Only draws from the RNG when enabled, so existing effects keep their exact sequence.
+    em.storage.FloatData(em.attrFlipbookPhase)[s] = em.config.flipbookRandomStart ? em.rng.Range(0.0f, 1.0f) : 0.0f;
 }
 
-void LumeXService::StepEmitter(SystemInstance& sys, EmitterRuntime& em, f32 dt, QualityLevel quality) {
+void LumeXService::StepEmitter(SystemInstance& sys, EmitterRuntime& em, u32 emitterIndex, f32 dt,
+                               QualityLevel quality) {
     if (!em.runtimeEnabled) return;
     em.age += dt;
 
@@ -408,18 +586,19 @@ void LumeXService::StepEmitter(SystemInstance& sys, EmitterRuntime& em, f32 dt, 
     const bool withinDelay = em.age >= em.config.startDelay;
     const bool withinDuration = em.config.looping || (em.age - em.config.startDelay) <= em.config.duration;
     if (em.emissionEnabled && withinDelay && withinDuration && sys.state == InstanceState::Running) {
-        const f32 effectiveRate = em.config.spawnRate * QualitySpawnScale(quality);
+        const f32 effectiveRate = em.config.spawnRate * QualitySpawnScale(quality) *
+                                  std::max(0.0f, ParamFloat(sys.parameters, "SpawnRateScale", 1.0f));
         em.spawnAccumulator += effectiveRate * dt;
         const u32 toSpawn = static_cast<u32>(em.spawnAccumulator);
         em.spawnAccumulator -= static_cast<f32>(toSpawn);
-        for (u32 i = 0; i < toSpawn; ++i) SpawnParticle(sys, em);
+        for (u32 i = 0; i < toSpawn; ++i) SpawnParticle(sys, em, emitterIndex);
 
         for (usize b = 0; b < em.config.bursts.size(); ++b) {
             const auto& burst = em.config.bursts[b];
             const f32 localT = em.age - em.config.startDelay;
             while (em.burstFiredCounts[b] < burst.repeatCount &&
                    localT >= burst.timeSeconds + static_cast<f32>(em.burstFiredCounts[b]) * burst.repeatInterval) {
-                for (u32 i = 0; i < burst.count; ++i) SpawnParticle(sys, em);
+                for (u32 i = 0; i < burst.count; ++i) SpawnParticle(sys, em, emitterIndex);
                 ++em.burstFiredCounts[b];
             }
         }
@@ -432,40 +611,92 @@ void LumeXService::StepEmitter(SystemInstance& sys, EmitterRuntime& em, f32 dt, 
     auto* ageArr = em.storage.FloatData(em.attrAge);
     auto* lifeArr = em.storage.FloatData(em.attrLife);
     auto* colArr = em.storage.Vec4Data(em.attrColor);
+    auto* sizeArr = em.storage.Vec2Data(em.attrSize);
+    const auto* baseSizeArr = em.storage.Vec2Data(em.attrBaseSize);
+    auto* rotArr = em.storage.FloatData(em.attrRot);
+    auto* rot3DArr = em.storage.Vec3Data(em.attrRot3D);
+    auto* angVelArr = em.storage.Vec3Data(em.attrAngVel);
+    auto* densityArr = em.storage.FloatData(em.attrDensity);
+    auto* emissionArr = em.storage.FloatData(em.attrEmission);
+    auto* tempArr = em.storage.FloatData(em.attrTemperature);
+
+    const f32 gravityScale = ParamFloat(sys.parameters, "GravityScale", 1.0f);
+    const Math::Vec3 windParam = ParamVec3(sys.parameters, "Wind", Math::Vec3{0.0f, 0.0f, 0.0f});
+    const f32 dragScale = std::max(0.0f, ParamFloat(sys.parameters, "DragScale", 1.0f));
+    const f32 sizeScale = std::max(0.0f, ParamFloat(sys.parameters, "SizeScale", 1.0f));
+    const Math::Vec4 tint = ParamVec4(sys.parameters, "ColorTint", Math::Vec4{1, 1, 1, 1});
 
     std::vector<ParticleCore::ParticleID> toKill;
     const auto& alive = em.storage.AliveSlots();
     for (u32 slot : alive) {
         ageArr[slot] += dt;
         if (ageArr[slot] >= lifeArr[slot]) {
+            if (em.config.generateDeathEvents) {
+                sys.frameEvents.push_back({LumeXEventType::ParticleDeath, "OnDeath", emitterIndex, slot,
+                                           posArr[slot], {0.0f, 1.0f, 0.0f}, velArr[slot]});
+            }
             toKill.push_back({slot, em.storage.GenerationOf(slot)});
             continue;
         }
 
         prevArr[slot] = posArr[slot];
-        Math::Vec3 accel = em.config.gravity + em.config.wind;
+        Math::Vec3 accel = em.config.gravity * gravityScale + em.config.wind + windParam;
         if (em.config.curlNoiseAmplitude > 0.0f) {
-            const Math::Vec3 p = posArr[slot] * em.config.curlNoiseFrequency;
-            accel = accel + Math::Vec3{
-                                std::sin(p.y * 1.7f + p.z * 1.3f),
-                                std::cos(p.z * 1.5f - p.x * 1.2f),
-                                std::sin(p.x * 1.6f + p.y * 1.1f),
-                            } * em.config.curlNoiseAmplitude;
+            // Divergence-free fractal curl noise: incompressible turbulence that
+            // makes smoke/fire swirl and fold instead of collapsing to sinks.
+            // The field scrolls through noise space over the system's age, so
+            // the turbulence keeps re-forming instead of bending every
+            // particle the same way forever.
+            const f32 flow = em.config.curlNoiseSpeed * sys.systemAge;
+            const Math::Vec3 sample = posArr[slot] * em.config.curlNoiseFrequency +
+                                      Math::Vec3{0.43f, 0.71f, -0.56f} * flow;
+            accel = accel +
+                    Math::CurlNoiseFbm3(sample, em.config.curlNoiseOctaves) * em.config.curlNoiseAmplitude;
         }
         if (em.config.vortexStrength != 0.0f) {
             const Math::Vec3 rel = posArr[slot] - sys.worldPos;
             accel = accel + Math::Vec3{-rel.z, 0.0f, rel.x} * em.config.vortexStrength;
         }
+        if (em.config.radialForceStrength != 0.0f) {
+            const Math::Vec3 rel = posArr[slot] - sys.worldPos;
+            const f32 len = std::max(0.001f, std::sqrt(rel.x * rel.x + rel.y * rel.y + rel.z * rel.z));
+            accel = accel + rel * (em.config.radialForceStrength / len);
+        }
+
+        // Vector field (flow field): force contribution now, velocity-match after.
+        Math::Vec3 vfVec{0.0f, 0.0f, 0.0f};
+        f32 vfTight = 0.0f;
+        if (em.vectorField) {
+            const Math::Vec3 vfOrigin =
+                (em.config.simSpace == SimulationSpace::World) ? sys.worldPos : Math::Vec3{0.0f, 0.0f, 0.0f};
+            vfVec = em.vectorField->Sample(posArr[slot] - vfOrigin) * em.config.vectorFieldIntensity;
+            vfTight = std::clamp(em.config.vectorFieldTightness, 0.0f, 1.0f);
+            accel = accel + vfVec * (1.0f - vfTight);
+        }
 
         velArr[slot] = velArr[slot] + accel * dt;
-        const f32 dragMul = std::max(0.0f, 1.0f - em.config.drag * dt);
+        const f32 dragMul = std::max(0.0f, 1.0f - em.config.drag * dragScale * dt);
         velArr[slot] = velArr[slot] * dragMul;
+        if (vfTight > 0.0f) {
+            // Drive velocity toward the field value; tightness 1 matches exactly.
+            velArr[slot] = velArr[slot] + (vfVec - velArr[slot]) * vfTight;
+        }
         posArr[slot] = posArr[slot] + velArr[slot] * dt;
+        rot3DArr[slot] = rot3DArr[slot] + angVelArr[slot] * dt;
+        rotArr[slot] += angVelArr[slot].z * dt;
 
         // Plane collision
         if (em.config.enablePlaneCollision && posArr[slot].y < em.config.collisionPlaneY) {
             posArr[slot].y = em.config.collisionPlaneY;
+            if (em.config.generateCollisionEvents) {
+                sys.frameEvents.push_back({LumeXEventType::ParticleCollision, "OnCollision", emitterIndex, slot,
+                                           posArr[slot], {0.0f, 1.0f, 0.0f}, velArr[slot]});
+            }
             if (em.config.killOnCollision) {
+                if (em.config.generateDeathEvents) {
+                    sys.frameEvents.push_back({LumeXEventType::ParticleDeath, "OnDeath", emitterIndex, slot,
+                                               posArr[slot], {0.0f, 1.0f, 0.0f}, velArr[slot]});
+                }
                 toKill.push_back({slot, em.storage.GenerationOf(slot)});
                 continue;
             }
@@ -477,11 +708,61 @@ void LumeXService::StepEmitter(SystemInstance& sys, EmitterRuntime& em, f32 dt, 
         }
 
         const f32 t = std::clamp(ageArr[slot] / lifeArr[slot], 0.0f, 1.0f);
-        colArr[slot] = em.config.colorStart + (em.config.colorEnd - em.config.colorStart) * t;
+        Math::Vec4 col = em.config.colorGradient.IsEmpty()
+                             ? em.config.colorStart + (em.config.colorEnd - em.config.colorStart) * t
+                             : em.config.colorGradient.Evaluate(t);
+        if (!em.config.alphaCurve.IsEmpty()) {
+            col.w *= std::max(0.0f, em.config.alphaCurve.Evaluate(t));
+        }
+        colArr[slot] = {col.x * tint.x, col.y * tint.y, col.z * tint.z, col.w * tint.w};
+
+        const f32 sizeCurve = em.config.sizeCurve.IsEmpty() ? 1.0f : em.config.sizeCurve.Evaluate(t);
+        sizeArr[slot] = baseSizeArr[slot] * (sizeCurve * sizeScale);
+        const f32 dCurve = em.config.densityCurve.IsEmpty()
+                               ? (em.config.alphaCurve.IsEmpty() ? (1.0f - t) : std::max(0.0f, em.config.alphaCurve.Evaluate(t)))
+                               : std::max(0.0f, em.config.densityCurve.Evaluate(t));
+        densityArr[slot] = em.config.volumetricDensityMultiplier * dCurve;
+        const f32 eCurve = em.config.emissionCurve.IsEmpty() ? (1.0f - t) : std::max(0.0f, em.config.emissionCurve.Evaluate(t));
+        emissionArr[slot] = em.config.volumetricEmissionMultiplier * eCurve;
+        const f32 tCurve = em.config.temperatureCurve.IsEmpty() ? (1.0f - t * 0.7f) : std::max(0.0f, em.config.temperatureCurve.Evaluate(t));
+        tempArr[slot] = em.config.volumetricTemperatureScale * tCurve;
     }
 
     for (const auto& pid : toKill) {
         em.storage.Free(pid);
+    }
+}
+
+void LumeXService::ProcessEventHandlers(SystemInstance& sys) {
+    for (u32 ei = 0; ei < sys.emitters.size(); ++ei) {
+        EmitterRuntime& em = sys.emitters[ei];
+        if (!em.runtimeEnabled || em.config.eventHandlers.empty()) continue;
+        for (const auto& h : em.config.eventHandlers) {
+            if (!h.enabled) continue;
+            u32 handled = 0;
+            for (const auto& ev : sys.frameEvents) {
+                if (ev.type != h.eventType) continue;
+                if (!h.sourceEmitterId.empty()) {
+                    if (ev.emitterIndex >= sys.emitters.size() ||
+                        sys.emitters[ev.emitterIndex].config.id != h.sourceEmitterId) {
+                        continue;
+                    }
+                }
+                if (handled >= h.maxEventsPerFrame) break;
+                ++handled;
+
+                const u32 lo = h.spawnCountMin;
+                const u32 hi = std::max(h.spawnCountMin, h.spawnCountMax);
+                const u32 count = (hi > lo) ? std::min(hi, lo + static_cast<u32>(em.rng.NextFloat() *
+                                                                     static_cast<f32>(hi - lo + 1)))
+                                            : lo;
+                const Math::Vec3 seed = ev.velocity * h.inheritVelocity;
+                const Math::Vec3* velSeed = (h.inheritVelocity != 0.0f) ? &seed : nullptr;
+                for (u32 i = 0; i < count; ++i) {
+                    SpawnParticle(sys, em, ei, &ev.position, velSeed, h.inheritPositionJitter);
+                }
+            }
+        }
     }
 }
 
@@ -495,13 +776,38 @@ void LumeXService::Tick(f32 deltaTime) {
             continue;
         }
 
-        const f32 dt = clampedDt * inst.playbackRate;
-        inst.systemAge += dt;
-        ++inst.tickCount;
+        // Simulated time this frame: the instance's playback speed (component /
+        // gameplay) times the asset's own simulation speed. It is split into
+        // equal substeps no longer than the asset's fixed timestep, so 4x
+        // playback runs four normal steps instead of one 4x-long step (which
+        // would overshoot drag, curl noise and collisions). The substep count
+        // is bounded by Max Substeps, scaled with the speed-up.
+        const f32 rate = std::max(0.0f, inst.playbackRate * inst.asset.playbackRate);
+        const f32 simDt = clampedDt * rate;
+        if (simDt > 0.0f) {
+            const f32 fixedStep = std::max(0.001f, inst.asset.fixedTimestep);
+            const u32 maxSteps = std::min(
+                256u, std::max(1u, inst.asset.maxSubsteps) *
+                          std::max(1u, static_cast<u32>(std::ceil(rate))));
+            const u32 steps = std::clamp(
+                static_cast<u32>(std::ceil(simDt / fixedStep - 1e-4f)), 1u, maxSteps);
+            const f32 dt = simDt / static_cast<f32>(steps);
+            for (u32 step = 0; step < steps; ++step) {
+                inst.systemAge += dt;
+                ++inst.tickCount;
+
+                // Pass 1: step every emitter, generating this step's events.
+                inst.frameEvents.clear();
+                for (u32 ei = 0; ei < inst.emitters.size(); ++ei) {
+                    StepEmitter(inst, inst.emitters[ei], ei, dt, inst.quality);
+                }
+                // Pass 2: handlers spawn secondary particles from those events.
+                if (!inst.frameEvents.empty()) ProcessEventHandlers(inst);
+            }
+        }
 
         u32 totalAlive = 0;
         for (auto& em : inst.emitters) {
-            StepEmitter(inst, em, dt, inst.quality);
             totalAlive += em.storage.ActiveCount();
         }
 
@@ -519,21 +825,45 @@ void LumeXService::CollectRenderSprites(InstanceHandle handle,
                                         std::vector<RenderParticleSprite>& outSprites) const {
     const SystemInstance* inst = Resolve(handle);
     if (!inst || !inst->visible) return;
-    for (const auto& em : inst->emitters) {
+    for (u32 emitterIndex = 0; emitterIndex < inst->emitters.size(); ++emitterIndex) {
+        const auto& em = inst->emitters[emitterIndex];
         if (!em.runtimeEnabled) continue;
         const auto* posArr = em.storage.Vec3Data(em.attrPos);
+        const auto* prevPosArr = em.storage.Vec3Data(em.attrPrevPos);
+        const auto* velArr = em.storage.Vec3Data(em.attrVel);
         const auto* colArr = em.storage.Vec4Data(em.attrColor);
         const auto* szArr = em.storage.Vec2Data(em.attrSize);
         const auto* rotArr = em.storage.FloatData(em.attrRot);
+        const auto* rot3DArr = em.storage.Vec3Data(em.attrRot3D);
+        const auto* angVelArr = em.storage.Vec3Data(em.attrAngVel);
+        const auto* densityArr = em.storage.FloatData(em.attrDensity);
+        const auto* emissionArr = em.storage.FloatData(em.attrEmission);
+        const auto* tempArr = em.storage.FloatData(em.attrTemperature);
         const auto* ageArr = em.storage.FloatData(em.attrAge);
         const auto* lifeArr = em.storage.FloatData(em.attrLife);
+        const auto* phaseArr = em.storage.FloatData(em.attrFlipbookPhase);
         for (u32 s : em.storage.AliveSlots()) {
             RenderParticleSprite sp;
             sp.position = posArr[s];
             sp.color = colArr[s];
             sp.size = szArr[s];
             sp.rotation = rotArr[s];
+            sp.rotation3D = rot3DArr[s];
+            sp.angularVelocity = angVelArr[s];
+            sp.anisotropicScale = em.config.volumetricAnisotropicScale;
+            sp.density = densityArr[s];
+            sp.emission = emissionArr[s];
+            sp.temperature = tempArr[s];
             sp.normalizedAge = std::clamp(ageArr[s] / std::max(0.001f, lifeArr[s]), 0.0f, 1.0f);
+            sp.subImageIndex = FlipbookSubImageIndex(ageArr[s], lifeArr[s], em.config.flipbookCols,
+                                                     em.config.flipbookRows, em.config.flipbookFps, phaseArr[s]);
+            sp.renderer = em.config.renderer;
+            sp.emitterIndex = emitterIndex;
+            sp.instanceIndex = handle.index;
+            sp.emitterOrigin = inst->worldPos;
+            sp.previousPosition = prevPosArr[s];
+            sp.velocity = velArr[s];
+            sp.emitterConfig = &em.config;
             outSprites.push_back(sp);
         }
     }

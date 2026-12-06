@@ -53,6 +53,15 @@ bool PinUsed(const Material::MaterialSettings& s, std::string_view pin, std::str
         why = "the Post Process domain";
         return pin == "EmissiveColor";
     }
+    if (s.domain == Material::MaterialDomain::Volume) {
+        why = "the Volume domain";
+        return pin == "BaseColor" || pin == "EmissiveColor" || pin == "Anisotropy" ||
+               pin == "Density" || pin == "Absorption" || pin == "Scattering";
+    }
+    if (pin == "Density" || pin == "Absorption" || pin == "Scattering") {
+        why = "a non-Volume domain";
+        return false;
+    }
     if (pin == "EmissiveColor" || pin == "WorldPositionOffset" || pin == "PixelDepthOffset" ||
         pin.starts_with("CustomUV")) {
         return true;

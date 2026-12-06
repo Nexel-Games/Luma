@@ -74,7 +74,9 @@ TEST_CASE("Material Output inputs and unconnected defaults", "[graph][registry]"
         "Opacity", "OpacityMask", "Normal", "Tangent", "WorldPositionOffset", "SubsurfaceColor",
         "CustomData0", "CustomData1", "AmbientOcclusion", "Refraction", "PixelDepthOffset",
         "CustomUV0", "CustomUV1", "CustomUV2", "CustomUV3", "CustomUV4", "CustomUV5",
-        "CustomUV6", "CustomUV7"};
+        "CustomUV6", "CustomUV7",
+        // Appended (links are saved by pin index: new pins never shift old ones).
+        "Density", "Absorption", "Scattering"};
     REQUIRE(d->inputs.size() == names.size());
     for (usize i = 0; i < names.size(); ++i) CHECK(d->inputs[i].name == names[i]);
     auto def = [&](const char* n) {
@@ -92,6 +94,9 @@ TEST_CASE("Material Output inputs and unconnected defaults", "[graph][registry]"
     CHECK(def("AmbientOcclusion").x == 1.0f);
     CHECK(d->inputs[0].type == ValueType::Float3);
     CHECK(d->inputs[17].type == ValueType::Float2);
+    CHECK(def("Density").x == 1.0f);
+    CHECK(def("Absorption").x == 1.0f);
+    CHECK(def("Scattering").x == 1.0f);
     CHECK(d->hiddenInPalette);
 }
 

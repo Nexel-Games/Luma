@@ -170,7 +170,14 @@ TEST_CASE("XGraph bindings: rotator <-> quaternion round-trip preserves orientat
                               {{"Value", quat["Quat"]}});
     const Luma::Math::Quat q = quat["Quat"].AsQuat();
     const Luma::Math::Quat inv = inverse["Result"].AsQuat();
-    REQUIRE(Luma::Math::Dot(q, inv) == Catch::Approx(1.0f).margin(1e-4));
+    // q * q^-1 is the identity rotation (|w| = 1, no axis part).
+    const Luma::Math::Quat identity = q * inv;
+    REQUIRE(std::abs(identity.w) == Catch::Approx(1.0f).margin(1e-4));
+    REQUIRE(identity.x == Catch::Approx(0.0f).margin(1e-4));
+    REQUIRE(identity.y == Catch::Approx(0.0f).margin(1e-4));
+    REQUIRE(identity.z == Catch::Approx(0.0f).margin(1e-4));
+    // And it is a genuine inverse, not the same rotation.
+    REQUIRE(std::abs(Luma::Math::Dot(q, inv)) < 0.999f);
 }
 
 TEST_CASE("XGraph bindings: actor rotation round-trips through its Quat pins",

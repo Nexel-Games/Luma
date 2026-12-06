@@ -1,9 +1,13 @@
+#include <algorithm>
+#include <cmath>
+
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
 #include "Luma/Math/Geometry.h"
 #include "Luma/Math/Math.h"
 #include "Luma/Math/MathUtils.h"
+#include "Luma/Math/Noise.h"
 #include "Luma/Math/Quat.h"
 
 using Catch::Approx;
@@ -155,4 +159,67 @@ TEST_CASE("Frustum from ortho clip accepts inside and rejects outside boxes",
     REQUIRE_FALSE(f.Intersects(boxAt(Vec3(5, 0, -1))));  // off to the side
     REQUIRE_FALSE(f.Intersects(boxAt(Vec3(0, 0, -50)))); // beyond far plane
     REQUIRE_FALSE(f.Intersects(boxAt(Vec3(0, 0, 1))));   // behind the camera
+}
+
+TEST_CASE("Perlin noise is deterministic, zero on the lattice, and bounded", "[math][noise]") {
+    // Deterministic.
+    REQUIRE(PerlinNoise3(Vec3(1.3f, -2.7f, 0.4f)) == PerlinNoise3(Vec3(1.3f, -2.7f, 0.4f)));
+    // Improved Perlin evaluates to 0 at integer lattice points.
+    REQUIRE(PerlinNoise3(Vec3(3.0f, 5.0f, -2.0f)) == Approx(0.0f).margin(1e-5f));
+    REQUIRE(PerlinNoise3(Vec3(0.0f, 0.0f, 0.0f)) == Approx(0.0f).margin(1e-5f));
+    // Roughly within [-1, 1].
+    for (int i = -8; i <= 8; ++i) {
+        const f32 t = static_cast<f32>(i) * 0.37f;
+        const f32 n = PerlinNoise3(Vec3(t, t * 0.5f + 1.1f, 2.3f - t));
+        REQUIRE(n <= 1.0001f);
+        REQUIRE(n >= -1.0001f);
+    }
+}
+
+TEST_CASE("Curl noise is deterministic, non-trivial, and approximately divergence-free",
+          "[math][noise][curl]") {
+    REQUIRE(Near(CurlNoise3(Vec3(0.7f, 1.2f, -0.5f)), CurlNoise3(Vec3(0.7f, 1.2f, -0.5f))));
+
+    // Sample a 3D grid; measure field magnitude and numeric divergence.
+    const f32 h = 0.05f;
+    const f32 invH = 1.0f / (2.0f * h);
+    f64 sumCurl = 0.0;
+    f64 sumDiv = 0.0;
+    f32 maxCurl = 0.0f;
+    int samples = 0;
+    for (int xi = 0; xi < 6; ++xi)
+        for (int yi = 0; yi < 6; ++yi)
+            for (int zi = 0; zi < 6; ++zi) {
+                const Vec3 p(0.3f + 0.9f * xi, -1.1f + 0.8f * yi, 0.2f + 1.3f * zi);
+                const Vec3 c = CurlNoise3(p);
+                const f32 mag = std::sqrt(c.x * c.x + c.y * c.y + c.z * c.z);
+                sumCurl += mag;
+                maxCurl = std::max(maxCurl, mag);
+
+                // div = d(cx)/dx + d(cy)/dy + d(cz)/dz via central differences.
+                const f32 dcx = (CurlNoise3(Vec3(p.x + h, p.y, p.z)).x -
+                                 CurlNoise3(Vec3(p.x - h, p.y, p.z)).x) * invH;
+                const f32 dcy = (CurlNoise3(Vec3(p.x, p.y + h, p.z)).y -
+                                 CurlNoise3(Vec3(p.x, p.y - h, p.z)).y) * invH;
+                const f32 dcz = (CurlNoise3(Vec3(p.x, p.y, p.z + h)).z -
+                                 CurlNoise3(Vec3(p.x, p.y, p.z - h)).z) * invH;
+                sumDiv += std::fabs(dcx + dcy + dcz);
+                ++samples;
+            }
+
+    const f64 meanCurl = sumCurl / samples;
+    const f64 meanDiv = sumDiv / samples;
+    // The field actually produces motion...
+    REQUIRE(maxCurl > 0.1f);
+    REQUIRE(meanCurl > 0.05);
+    // ...and is incompressible: mean |divergence| is far below the field scale.
+    REQUIRE(meanDiv < meanCurl * 0.25);
+
+    // Fractal variant layers octaves and stays finite.
+    const Vec3 f1 = CurlNoiseFbm3(Vec3(1.0f, 2.0f, 3.0f), 1);
+    const Vec3 f3 = CurlNoiseFbm3(Vec3(1.0f, 2.0f, 3.0f), 3);
+    REQUIRE(Near(f1, CurlNoise3(Vec3(1.0f, 2.0f, 3.0f))));  // 1 octave == base
+    REQUIRE(std::isfinite(f3.x));
+    REQUIRE(std::isfinite(f3.y));
+    REQUIRE(std::isfinite(f3.z));
 }

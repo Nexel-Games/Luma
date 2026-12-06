@@ -1,0 +1,144 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+#include "ParticleVolumeCommon.glsl"
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform sampler3D uDensityAlbedoTex;
+layout(set = 0, binding = 1) uniform sampler3D uEmissiveLightTex;
+layout(r32ui, set = 0, binding = 2) readonly uniform uimage3D uOccupancy;
+layout(set = 0, binding = 3) uniform sampler2D uDepthTex;
+layout(set = 0, binding = 4) uniform sampler2D uHistoryTex;
+layout(rgba16f, set = 0, binding = 5) writeonly uniform image2D uOutHalfTex;
+
+layout(std140, set = 0, binding = 6) uniform RaymarchUBO {
+    mat4 invViewProj;
+    mat4 prevViewProj;
+    vec4 cameraPosNear;     // xyz = cameraPos, w = nearZ
+    vec4 boundsMin;         // xyz = min, w = maxRayDistance
+    vec4 boundsMax;         // xyz = max, w = anisotropy
+    vec4 sunDirIntensity;   // xyz = sunDir, w = sunIntensity
+    vec4 skyAmbientScatter; // xyz = ambient, w = scatteringStrength
+    vec4 absorbStepsTemp;   // x = absorptionStrength, y = rayMarchSteps, z = temporalWeight, w = frameIndex
+    uvec4 outDims;          // x = outW, y = outH, z = gridRes, w = 0
+} ubo;
+
+vec2 IntersectAABB(vec3 ro, vec3 rd, vec3 bmin, vec3 bmax) {
+    vec3 invD = 1.0 / (rd + sign(rd) * 1e-6 + vec3(1e-7));
+    vec3 t0 = (bmin - ro) * invD;
+    vec3 t1 = (bmax - ro) * invD;
+    vec3 tmin = min(t0, t1);
+    vec3 tmax = max(t0, t1);
+    float tEnter = max(max(tmin.x, tmin.y), tmin.z);
+    float tExit = min(min(tmax.x, tmax.y), tmax.z);
+    return vec2(tEnter, tExit);
+}
+
+float InterleavedGradientNoise(vec2 p) {
+    return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
+}
+
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    if (px.x >= int(ubo.outDims.x) || px.y >= int(ubo.outDims.y)) return;
+
+    vec2 uv = (vec2(px) + 0.5) / vec2(ubo.outDims.xy);
+    vec3 ro = ubo.cameraPosNear.xyz;
+
+    // Reconstruct world-space ray direction
+    vec4 farH = ubo.invViewProj * vec4(uv * 2.0 - 1.0, 1.0, 1.0);
+    vec3 farW = farH.xyz / max(abs(farH.w), 1e-6);
+    vec3 rd = normalize(farW - ro);
+
+    // Depth-aware scene termination
+    float depthSample = textureLod(uDepthTex, uv, 0.0).r;
+    vec4 sceneH = ubo.invViewProj * vec4(uv * 2.0 - 1.0, depthSample, 1.0);
+    vec3 sceneW = sceneH.xyz / max(abs(sceneH.w), 1e-6);
+    float sceneDist = length(sceneW - ro);
+    float maxDist = min(sceneDist, ubo.boundsMin.w);
+
+    vec2 hit = IntersectAABB(ro, rd, ubo.boundsMin.xyz, ubo.boundsMax.xyz);
+    float tStart = max(0.0, hit.x);
+    float tEnd = min(maxDist, hit.y);
+
+    vec3 accumLight = vec3(0.0);
+    float transmittance = 1.0;
+
+    if (tEnd > tStart) {
+        int steps = max(8, int(ubo.absorbStepsTemp.y + 0.5));
+        float span = tEnd - tStart;
+        float baseStep = span / float(steps);
+        float jitter = InterleavedGradientNoise(vec2(px) + fract(ubo.absorbStepsTemp.w * 0.6180339) * 16.0);
+        float t = tStart + baseStep * jitter;
+
+        vec3 boundsSize = max(ubo.boundsMax.xyz - ubo.boundsMin.xyz, vec3(0.001));
+        vec3 invBoundsSize = 1.0 / boundsSize;
+        ivec3 blockDims = max(ivec3(1), ivec3(ubo.outDims.z) / 4);
+
+        vec3 sunDir = normalize(ubo.sunDirIntensity.xyz);
+        float sunInt = ubo.sunDirIntensity.w;
+        float cosTheta = dot(rd, sunDir);
+        float phase = VolHenyeyGreenstein(cosTheta, clamp(ubo.boundsMax.w, -0.9, 0.9));
+        vec3 sunColor = vec3(1.0, 0.94, 0.85) * sunInt;
+
+        float tHitPos = 0.0;
+        float weightSum = 0.0;
+
+        for (int i = 0; i < steps && t < tEnd; ++i) {
+            vec3 pos = ro + rd * t;
+            vec3 uvw = (pos - ubo.boundsMin.xyz) * invBoundsSize;
+
+            // Empty-space skipping via 4x4x4 macro-block occupancy grid
+            ivec3 blockIdx = clamp(ivec3(uvw * vec3(blockDims)), ivec3(0), blockDims - 1);
+            if (imageLoad(uOccupancy, blockIdx).r == 0u) {
+                // Skip faster through empty macro-blocks
+                t += baseStep * 1.5;
+                continue;
+            }
+
+            vec4 densAlb = textureLod(uDensityAlbedoTex, uvw, 0.0);
+            float dens = densAlb.a;
+            float stepSize = dens < 0.01 ? baseStep * 1.35 : baseStep;
+
+            if (dens > 0.001) {
+                vec4 emitShadow = textureLod(uEmissiveLightTex, uvw, 0.0);
+                float sigmaT = dens * ubo.absorbStepsTemp.x;
+                float stepTrans = exp(-sigmaT * stepSize);
+
+                vec3 directLight = sunColor * emitShadow.a * (phase * 3.14159 * 0.75 + 0.25);
+                vec3 scatterLight = densAlb.rgb * (directLight + ubo.skyAmbientScatter.xyz);
+                vec3 stepRadiance = (scatterLight * dens + emitShadow.rgb) * stepSize;
+
+                accumLight += transmittance * stepRadiance;
+                tHitPos += t * (transmittance * (1.0 - stepTrans));
+                weightSum += transmittance * (1.0 - stepTrans);
+                transmittance *= stepTrans;
+
+                if (transmittance < 0.015) {
+                    transmittance = 0.0;
+                    break;
+                }
+            }
+            t += stepSize;
+        }
+
+        // Temporal accumulation using average volume hit position
+        float tempWeight = ubo.absorbStepsTemp.z;
+        if (tempWeight > 0.01 && weightSum > 0.001) {
+            float avgT = tHitPos / weightSum;
+            vec3 hitWorld = ro + rd * avgT;
+            vec4 prevClip = ubo.prevViewProj * vec4(hitWorld, 1.0);
+            if (prevClip.w > 0.001) {
+                vec2 prevUv = (prevClip.xy / prevClip.w) * 0.5 + 0.5;
+                if (all(greaterThanEqual(prevUv, vec2(0.0))) && all(lessThanEqual(prevUv, vec2(1.0)))) {
+                    vec4 hist = textureLod(uHistoryTex, prevUv, 0.0);
+                    accumLight = mix(accumLight, hist.rgb, tempWeight);
+                    transmittance = mix(transmittance, hist.a, tempWeight);
+                }
+            }
+        }
+    }
+
+    imageStore(uOutHalfTex, px, vec4(accumLight, transmittance));
+}

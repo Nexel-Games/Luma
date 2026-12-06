@@ -18,8 +18,24 @@ enum class WaterBodyKind : u8 {
     Volume,
 };
 
+// How this body's water is simulated. Mirrors Fluid::FluidSimulationMode so the
+// Waterscape component, the Fluid particle service, and the editor UI share one
+// vocabulary (see Engine/Fluid/.../FluidTypes.h).
+//   Surface       — analytic Gerstner swell + live shallow-water ripple field
+//                   (fast; the default; the visible surface is a displaced mesh).
+//   ParticleFluid — the surface mesh is suppressed and the visible water comes
+//                   from the simulated particle fluid (volumetric splashes/pour).
+//   Hybrid        — surface mesh for the bulk volume plus localized particle
+//                   simulation for strong physical interactions.
+enum class WaterSimulationMode : u8 {
+    Surface = 0,
+    ParticleFluid = 1,
+    Hybrid = 2,
+};
+
 struct WaterBodyComponent {
     WaterBodyKind kind = WaterBodyKind::Lake;
+    WaterSimulationMode simulationMode = WaterSimulationMode::Surface;
     bool infiniteExtent = false;
     Math::Vec3 boundsHalfExtents{50.0f, 10.0f, 50.0f};
 

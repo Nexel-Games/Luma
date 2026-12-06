@@ -1,6 +1,7 @@
 #pragma once
 
 #include <functional>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -105,6 +106,27 @@ private:
     bool m_hasSection = false;
 };
 
+// Optional per-menu colour overrides. Each unset field falls back to the
+// theme's menu colours, so a caller can restyle a single picker (e.g. the
+// high-contrast black Add Component menu) without touching the global theme.
+struct MenuPalette {
+    std::optional<Color> background;     // panel fill
+    std::optional<Color> outline;        // 1px panel border
+    std::optional<Color> separator;      // section hairline
+    std::optional<Color> headingText;    // section heading text
+    std::optional<Color> text;           // entry label (enabled, not highlighted)
+    std::optional<Color> textDisabled;   // disabled entry label / icon
+    std::optional<Color> iconTint;       // resting monochrome icon tint
+    std::optional<Color> hoverFill;      // open-submenu parent row fill
+    std::optional<Color> highlightFill;  // hovered / focused row fill
+    std::optional<Color> highlightText;  // hovered / focused row text + icon
+    std::optional<Color> shortcutText;   // right-aligned key hint
+    bool Any() const {
+        return background || outline || separator || headingText || text || textDisabled ||
+               iconTint || hoverFill || highlightFill || highlightText || shortcutText;
+    }
+};
+
 struct MenuOptions {
     // Adds a search box on top. Typing flattens the whole tree (submenus
     // included) into a filtered result list grouped by where each entry
@@ -123,6 +145,8 @@ struct MenuOptions {
     // Tallest the list may be (px); 0 = as tall as the window allows. Longer
     // lists scroll.
     f32 maxHeight = 0.0f;
+    // Optional colour overrides for this menu only (unset fields use the theme).
+    MenuPalette palette;
 };
 
 // One search result: the matching action and the path of the submenus /
@@ -196,6 +220,8 @@ private:
     void PlaceChild(Context& ctx, const Level& parent, Level& child) const;
     int RowAt(const Level& level, Vec2 p) const;
     Rect RowRect(const Level& level, int row) const;
+    // Height of the pinned search header (0 when the level has none).
+    f32 PinnedHeaderHeight(const Level& level) const;
     bool Selectable(const Row& row) const;
     int StepFocus(const Level& level, int from, int dir) const;
     void OpenChild(Context& ctx, int level, int row, bool focusFirst);

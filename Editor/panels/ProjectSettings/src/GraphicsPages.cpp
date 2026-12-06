@@ -5,6 +5,7 @@
 #include <cstdio>
 
 #include "Luma/Editor/Panels/SettingsRow.h"
+#include "Luma/LumeX/Settings/LumeXProjectSettings.h"
 
 namespace Luma::Editor::Panels {
 
@@ -311,6 +312,76 @@ RegistrationToken RegisterRenderingPage(SettingsPageRegistry& pages, Graphics::R
     page.load = [s](const SerialValue& section) { *s = Graphics::LoadRendering(section); };
     page.save = [s] { return Graphics::SaveRendering(*s); };
     page.draw = [s](Slate::Context& ui, const Rect& r) { return DrawRenderingPage(ui, r, *s); };
+    return pages.Register(std::move(page));
+}
+
+static bool DrawLumeXPage(Slate::Context& ui, const Rect& area) {
+    auto& s = LumeX::LumeXProjectSettings::Global();
+    RowLayout rows(ui, area, "lumex");
+    bool changed = false;
+
+    rows.Heading("LumeX Particles");
+    changed |= rows.Check("enable", "Enable LumeX", "Master toggle for LumeX particle simulation and rendering.", s.enableLumeX);
+    changed |= rows.Check("indirect", "Indirect Rendering", "Use GPU indirect draw commands for 3D mesh particles.", s.enableIndirectRendering);
+    {
+        int maxGpu = static_cast<int>(s.maxGpuParticles);
+        if (rows.Integer("maxgpu", "Max GPU Particles", "Maximum GPU particle capacity.", maxGpu,
+                         {.min = 4096, .max = 8000000, .speed = 1024})) {
+            s.maxGpuParticles = static_cast<u32>(maxGpu);
+            changed = true;
+        }
+        int memMb = static_cast<int>(s.gpuParticleMemoryBudgetMB);
+        if (rows.Integer("gpumem", "GPU Memory Budget (MB)", "GPU particle buffer memory budget.", memMb,
+                         {.min = 16, .max = 4096, .speed = 8})) {
+            s.gpuParticleMemoryBudgetMB = static_cast<u32>(memMb);
+            changed = true;
+        }
+        changed |= rows.Number("gpubudget", "GPU Frame Budget (ms)", "Target frame time budget for LumeX.", s.gpuFrameBudgetMs,
+                               {.min = 0.5, .max = 33.3, .speed = 0.05});
+    }
+
+    rows.Heading("Volumetric Particle Budgets");
+    changed |= rows.Check("vol.enable", "Enable Volumetric Effects", "Enable GPU 3D volumetric particle ray marching.", s.enableVolumetricEffects);
+    changed |= rows.Check("vol.temp", "Temporal Accumulation", "Use temporal reprojection for volumetric ray marching.", s.enableVolumetricTemporal);
+    {
+        int vMem = static_cast<int>(s.volumetricMemoryBudgetMB);
+        if (rows.Integer("vol.mem", "Volume Memory Budget (MB)", "Maximum 3D voxel grid memory budget.", vMem,
+                         {.min = 8, .max = 512, .speed = 4})) {
+            s.volumetricMemoryBudgetMB = static_cast<u32>(vMem);
+            changed = true;
+        }
+        int vRes = static_cast<int>(s.volumetricMaxResolution);
+        if (rows.Integer("vol.maxres", "Max Volume Resolution", "Maximum 3D grid resolution per axis.", vRes,
+                         {.min = 16, .max = 160, .speed = 4})) {
+            s.volumetricMaxResolution = static_cast<u32>(vRes);
+            changed = true;
+        }
+    }
+    changed |= rows.Number("vol.gpubudget", "Volumetric GPU Budget (ms)", "Target GPU frame time budget for volumetric rendering.", s.volumetricGpuBudgetMs,
+                           {.min = 0.25, .max = 16.0, .speed = 0.05});
+    changed |= rows.Number("vol.resscale", "Raymarch Resolution Scale", "Reduced-resolution factor for volumetric ray marching.", s.volumetricResolutionScale,
+                           {.min = 0.25, .max = 1.0, .speed = 0.02});
+    changed |= rows.Number("vol.lod", "Volumetric LOD Distance", "Distance beyond which volumetric raymarch steps are reduced.", s.volumetricLodDistance,
+                           {.min = 5.0, .max = 500.0, .speed = 0.5});
+
+    if (changed) s.Sanitize();
+    return changed;
+}
+
+RegistrationToken RegisterLumeXPage(SettingsPageRegistry& pages) {
+    SettingsPageDesc page;
+    page.id = "Engine.LumeX";
+    page.category = "Engine";
+    page.contentHeight = 520;
+    page.title = "LumeX & Volumetrics";
+    page.tooltip = "Global LumeX particle simulation, GPU memory, and volumetric rendering budgets.";
+    page.owner = "Engine";
+    page.configFile = "LumeX.json";
+    page.load = [](const SerialValue& section) {
+        LumeX::LumeXProjectSettings::Global() = LumeX::LumeXProjectSettings::Deserialize(section);
+    };
+    page.save = [] { return LumeX::LumeXProjectSettings::Global().Serialize(); };
+    page.draw = [](Slate::Context& ui, const Rect& r) { return DrawLumeXPage(ui, r); };
     return pages.Register(std::move(page));
 }
 

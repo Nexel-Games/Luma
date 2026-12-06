@@ -102,9 +102,9 @@ RegistrationSet RegisterWaterActorTemplates(EntityTemplateRegistry& registry) {
         EntityTemplate t;
         t.id = std::move(id);
         t.displayName = std::move(display);
-        t.category = "Waterscape";
+        t.category = "Water System";
         t.icon = "Water";
-        t.owner = "Waterscape";
+        t.owner = "WaterSystem";
         t.create = std::move(fn);
         set.Add(registry.Register(std::move(t)));
     };

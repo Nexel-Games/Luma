@@ -42,7 +42,15 @@ struct LumeXProjectSettings {
     bool enableParticleShadows = true;
     bool enableParticleLights = true;
     u32 maxParticleLights = 32;
-    bool enableVolumetricEffects = false;
+    bool enableVolumetricEffects = true;
+
+    // Volumetric Budgets
+    u32 volumetricMemoryBudgetMB = 64;
+    f32 volumetricGpuBudgetMs = 2.0f;
+    u32 volumetricMaxResolution = 96;
+    f32 volumetricResolutionScale = 0.5f;
+    bool enableVolumetricTemporal = true;
+    f32 volumetricLodDistance = 60.0f;
 
     // Events
     u32 maxEventsPerFrame = 65536;

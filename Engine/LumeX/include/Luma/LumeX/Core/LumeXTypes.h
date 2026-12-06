@@ -15,6 +15,8 @@ enum class SimulationSpace : u8 { Local = 0, World = 1, Custom = 2 };
 enum class InstanceState : u8 { Inactive = 0, Running = 1, Paused = 2, Completing = 3, Completed = 4, Failed = 5 };
 enum class QualityLevel : u8 { Low = 0, Medium = 1, High = 2, Ultra = 3 };
 enum class OverflowPolicy : u8 { DropSpawns = 0, RecycleOldest = 1 };
+enum class DensityFalloff : u8 { Gaussian = 0, Smooth = 1, Linear = 2 };
+enum class ShadowQuality : u8 { Off = 0, Low = 1, Medium = 2, High = 3 };
 
 enum class ExecutionStage : u8 {
     SystemSpawn = 0,
@@ -53,6 +55,21 @@ enum class RendererKind : u8 {
     Decal = 6,
     Light = 7,
     Volumetric = 8,
+};
+
+// How a sprite particle is shaded. Unlit = colour x texture (fire, sparks,
+// glows). Lit = sun + sky lighting through the sprite's normal map (or a
+// rounded billboard normal) with back-lit translucency (smoke, dust, debris).
+enum class SpriteLighting : u8 {
+    Unlit = 0,
+    Lit = 1,
+};
+
+// How a sprite combines with what is behind it. Alpha = covers (smoke, dust).
+// Additive = adds light, overlaps build a hot core (fire, sparks, glows).
+enum class SpriteBlend : u8 {
+    Alpha = 0,
+    Additive = 1,
 };
 
 enum class LumeXEventType : u8 {
@@ -100,6 +117,10 @@ struct LumeXStatistics {
     f32 cpuTimeMs = 0.0f;
     f32 gpuSimulationTimeMs = 0.0f;
     f32 gpuRenderTimeMs = 0.0f;
+    f32 volumetricGpuTimeMs = 0.0f;
+    u32 volumetricParticles = 0;
+    u32 meshParticles = 0;
+    u32 volumetricVoxels = 0;
     u64 sampleTick = 0;
     bool statsFromPreviousGpuTick = false;
 };

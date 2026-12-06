@@ -4,9 +4,14 @@
 #include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <map>
+#include <sstream>
 #include <string>
 #include <type_traits>
+#include <unordered_map>
+#include <variant>
 #include <vector>
 
 #include "Luma/Asset/AssetRegistry.h"
@@ -20,6 +25,9 @@
 #include "Luma/Serialization/Json.h"
 #include "Luma/Slate/Icons.h"
 #include "Luma/Scene/Components.h"
+#include "Luma/LumeX/Assets/LumeXAssets.h"
+#include "Luma/LumeX/Assets/LumeXAssetLoader.h"
+#include "Luma/LumeX/Assets/LumeXParameterBindings.h"
 #include "Luma/LumeX/Components/LumeXComponents.h"
 #include "Luma/Slate/Menu.h"
 
@@ -165,6 +173,96 @@ void DrawCanvas(InspectorRows& rows) {
         DrawReflectedComponent(rows, *descriptor, "asset", "targetCamera");
 }
 
+// The system asset a LumeX component spawns (same resolution as the LumeX
+// scene system: an existing .lumex file, else the template preset), cached so
+// the Details panel can read its user parameters every frame without I/O.
+const LumeX::LumeXSystemAsset* ResolveLumeXSystemForDetails(const LumeX::LumeXComponent& comp) {
+    struct Entry {
+        std::filesystem::file_time_type stamp{};
+        LumeX::LumeXSystemAsset asset;
+    };
+    static std::unordered_map<std::string, Entry> cache;
+    std::error_code ec;
+    if (const auto file = LumeX::ResolveLumeXAssetFile(comp.systemAsset)) {
+        const std::string cacheKey = "file:" + file->string();
+        const auto stamp = std::filesystem::last_write_time(*file, ec);
+        auto it = cache.find(cacheKey);
+        if (it != cache.end() && it->second.stamp == stamp) return &it->second.asset;
+        Entry entry;
+        entry.stamp = stamp;
+        if (LumeX::LoadLumeXSystemAssetFile(*file, entry.asset)) {
+            auto& slot = cache[cacheKey];
+            slot = std::move(entry);
+            return &slot.asset;
+        }
+    }
+    const std::string preset = comp.templatePreset.empty() ? std::string("FX_Fire") : comp.templatePreset;
+    auto it = cache.find("preset:" + preset);
+    if (it == cache.end())
+        it = cache.emplace("preset:" + preset, Entry{{}, LumeX::LumeXSystemAsset::MakeTemplate(preset)}).first;
+    return &it->second.asset;
+}
+
+// Details "User Parameters" (Niagara component Override Parameters): the
+// system's exposed controls as ranged sliders. Editing one stores a
+// per-instance override that the LumeX scene system pushes live into the
+// running effect; Reset drops the overrides back to the asset defaults.
+void DrawLumeXUserParameters(InspectorRows& rows, LumeX::LumeXComponent& comp) {
+    const LumeX::LumeXSystemAsset* sys = ResolveLumeXSystemForDetails(comp);
+    if (!sys || sys->userParameterInfo.empty()) return;
+    Slate::Context& ui = rows.ui;
+    rows.SubHeading("User Parameters");
+    for (const auto& info : sys->userParameterInfo) {
+        const auto def = sys->userParameters.find(info.name);
+        if (def == sys->userParameters.end()) continue;
+        const std::string label = info.displayName.empty() ? info.name : info.displayName;
+        const std::string key = "lumex.user." + info.name;
+        const auto ov = comp.userParameters.values.find(info.name);
+        const bool overridden = ov != comp.userParameters.values.end() && ov->second.index() == def->second.index();
+        const LumeX::ParameterValue& current = overridden ? ov->second : def->second;
+        const Slate::Rect labelRect{rows.x, rows.y, rows.NameColumn(), InspectorRows::kRowHeight};
+        if (const auto* f = std::get_if<f32>(&current)) {
+            f32 v = *f;
+            Slate::SpinBoxOptions opt;
+            opt.sliderMin = info.uiMin;
+            opt.sliderMax = info.uiMax;
+            opt.speed = std::max(0.001, static_cast<f64>(info.uiMax - info.uiMin) / 300.0);
+            opt.maxFractionalDigits = 2;
+            if (rows.Float(label, key, v, opt)) comp.userParameters.values[info.name] = v;
+        } else if (const auto* i = std::get_if<i32>(&current)) {
+            i32 v = *i;
+            Slate::SpinBoxOptions opt;
+            opt.sliderMin = info.uiMin;
+            opt.sliderMax = info.uiMax;
+            if (rows.Int(label, key, v, opt)) comp.userParameters.values[info.name] = v;
+        } else if (const auto* b = std::get_if<bool>(&current)) {
+            bool v = *b;
+            if (rows.Check(label, key, v)) comp.userParameters.values[info.name] = v;
+        } else if (const auto* v3 = std::get_if<Math::Vec3>(&current)) {
+            Math::Vec3 v = *v3;
+            if (info.isColor) {
+                Scene* scene = &rows.scene;
+                const Entity e = rows.entity;
+                const std::string name = info.name;
+                rows.Color(label, key, v, [scene, e, name](const Math::Vec3& c) {
+                    if (auto* lc = scene->Registry().try_get<LumeX::LumeXComponent>(e))
+                        lc->userParameters.values[name] = c;
+                });
+            } else if (rows.Vec3(label, key, v)) {
+                comp.userParameters.values[info.name] = v;
+            }
+        } else {
+            rows.ReadOnly(label, "(edit in the LumeX editor)");
+        }
+        if (!info.tooltip.empty()) ui.Tooltip(Slate::Context::ID(key + ".tip"), labelRect, info.tooltip);
+    }
+    if (!comp.userParameters.values.empty()) {
+        const Slate::Rect btn{rows.x + rows.NameColumn(), rows.y + 2.0f, 132.0f, 20.0f};
+        if (ui.Button(rows.Id("lumex.user.reset"), btn, "Reset to Defaults")) comp.userParameters.values.clear();
+        rows.Space(28.0f);
+    }
+}
+
 void DrawLumeX(InspectorRows& rows) {
     auto& comp = rows.scene.Registry().get<LumeX::LumeXComponent>(rows.entity);
     Slate::Context& ui = rows.ui;
@@ -227,6 +325,7 @@ void DrawLumeX(InspectorRows& rows) {
         if (!scene || !scene->IsValid(e)) return;
         if (auto* c = scene->Registry().try_get<LumeX::LumeXComponent>(e)) {
             c->systemAsset = path;
+            c->userParameters.values.clear();  // new asset: overrides no longer apply
             c->runtimeHandle = {};
         }
     };
@@ -256,24 +355,36 @@ void DrawLumeX(InspectorRows& rows) {
     if (ui.Button(Slate::Context::ID(key + ".browse"), browseBtn, "Browse") && hasAsset && ctx.onBrowseToAsset) {
         ctx.onBrowseToAsset(comp.systemAsset);
     }
-    if (ui.Button(Slate::Context::ID(key + ".clear"), clearBtn, "Reset")) {
-        comp.systemAsset.clear();
-        comp.runtimeHandle = {};
+    if (ui.Button(Slate::Context::ID(key + ".clear"), clearBtn, "Reset")) assign({});
+
+    // Drop target: a LumeX Effect dragged from the Content Browser (Niagara:
+    // dropping a system on the component's Asset slot).
+    if (const Slate::DragPayload* drop = ui.AcceptDrop(row, "asset/lumex")) {
+        assign(drop->data);
+        LUMA_USER_INFO("LumeX", "Assigned '{}'", drop->data);
     }
     rows.Space(kThumb + 10.0f);
 
     static const std::vector<std::string> kPresets{
-        "FX_Fire", "FX_Explosion", "FX_Smoke", "FX_Sparks", "FX_Rain",
+        "FX_FireVolumetric", "FX_FireComposite", "FX_Fire", "FX_ExplosionComposite", "FX_Explosion",
+        "FX_Smoke", "FX_Sparks", "FX_Rain",
         "FX_Snow", "FX_MagicOrb", "FX_SwordTrail", "FX_Debris", "FX_Lightning", "FX_Fireflies"
     };
     int presetIdx = 0;
     for (int i = 0; i < static_cast<int>(kPresets.size()); ++i) {
         if (comp.templatePreset == kPresets[i]) { presetIdx = i; break; }
     }
-    if (rows.Combo("Template Preset", "lumex.preset", kPresets, presetIdx)) {
+    // An assigned System Asset overrides the preset, so the preset is only
+    // offered while no asset is set.
+    if (comp.systemAsset.empty() &&
+        rows.Combo("Template Preset", "lumex.preset", kPresets, presetIdx)) {
         comp.templatePreset = kPresets[presetIdx];
+        comp.userParameters.values.clear();  // new template: overrides no longer apply
         comp.runtimeHandle = {};
     }
+
+    DrawLumeXUserParameters(rows, comp);
+    rows.SubHeading("Playback");
 
     rows.Check("Enabled", "lumex.enabled", comp.enabled);
     rows.Check("Auto Activate", "lumex.autoActivate", comp.autoActivate);
@@ -1332,7 +1443,7 @@ std::vector<Slate::MenuEntry> InspectorPanel::BuildAddComponentMenu(
                 Slate::MenuEntryOptions o;
                 o.enabled = blocked.empty();
                 o.tooltip = blocked.empty() ? tooltip : blocked;
-                b.AddEntry(label, IconByName(icon),
+                b.AddEntry(label, MenuIconByName(icon),
                            [scene, e, id, variant, onAdd] {
                                const ComponentDesc* desc = Components().Find(id);
                                if (!desc || !scene->IsValid(e) || desc->has(*scene, e)) return;
@@ -1495,6 +1606,18 @@ void InspectorPanel::Draw(Slate::Context& ui, const Slate::Rect& body, PanelCont
         opts.searchable = true;
         opts.searchHint = "Search components";
         opts.minWidth = 240.0f;
+        opts.maxHeight = 460.0f;  // keep the picker compact; longer lists scroll
+        // High-contrast dark-black picker (Unreal's "Add Component" look).
+        // Full-colour pack icons keep their colours; labels/headings are near-white.
+        using Slate::Color;
+        opts.palette.background = Color::RGB(8, 8, 9);
+        opts.palette.outline = Color::RGB(70, 70, 74);
+        opts.palette.separator = Color::RGBA(255, 255, 255, 30);
+        opts.palette.headingText = Color::RGBA(255, 255, 255, 160);
+        opts.palette.text = Color::RGB(244, 244, 246);
+        opts.palette.textDisabled = Color::RGBA(255, 255, 255, 85);
+        opts.palette.iconTint = Color::RGB(232, 232, 236);
+        opts.palette.hoverFill = Color::RGB(34, 34, 38);
         ui.OpenMenuBelow(addId, addBtn,
                          BuildAddComponentMenu(ctx.scene, selected, ctx.onAddComponent), opts);
     }

@@ -34,7 +34,7 @@ RegistrationSet RegisterCrxshPhysics(ComponentRegistry& components, SceneSystemR
 
     set.Add(components.Register<RigidBodyComponent>(PhysicsComponent(
         "RigidBody", "Rigid Body",
-        "Simulates this entity as a static, dynamic or kinematic physics body.", "Cube")));
+        "Simulates this entity as a static, dynamic or kinematic physics body.", "RigidBody")));
     set.Add(components.Register<BoxColliderComponent>(PhysicsComponent(
         "BoxCollider", "Box Collider", "A box collision shape for physics.", "Cube")));
     set.Add(components.Register<SphereColliderComponent>(PhysicsComponent(
@@ -45,19 +45,19 @@ RegistrationSet RegisterCrxshPhysics(ComponentRegistry& components, SceneSystemR
     set.Add(components.Register<JointComponent>(PhysicsComponent(
         "Joint", "Physics Joint",
         "Constrains this body to another body or the world (distance, hinge, slider, ball-socket).",
-        "Cube")));
+        "PhysicsJoint")));
     set.Add(components.Register<PhysicsCharacterControllerComponent>(PhysicsComponent(
         "PhysicsCharacterController", "Physics Character Controller",
         "A kinematic capsule controller that walks, climbs steps and slides on slopes.",
-        "Cylinder")));
+        "CharacterController")));
     set.Add(components.Register<VehicleComponent>(PhysicsComponent(
         "Vehicle", "Vehicle",
         "A raycast vehicle (suspension, steering, drive) built on this entity's chassis body.",
-        "Cube")));
+        "Vehicle")));
     set.Add(components.Register<ClothComponent>(PhysicsComponent(
         "Cloth", "Cloth",
         "A simulated XPBD cloth sheet that drapes, folds and collides.",
-        "ActorPlane")));
+        "Cloth")));
     set.Add(components.Register<SoftBodyComponent>(PhysicsComponent(
         "SoftBody", "Soft Body",
         "A deformable volumetric soft body (XPBD tetrahedral jello).",

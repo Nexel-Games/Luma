@@ -84,3 +84,19 @@ LUMA_ICON(LandscapeHeightLayer, "Luma_Landscape/PNG/32x32/height_layer.png")
 LUMA_ICON(LandscapeHeightSlopeLayer, "Luma_Landscape/PNG/32x32/height_slope_layer.png")
 LUMA_ICON(LandscapeCellGrid, "Luma_Landscape/PNG/32x32/cell_grid.png")
 LUMA_ICON(LandscapeComponentGrid, "Luma_Landscape/PNG/32x32/component_grid.png")
+// Component / actor glyphs — full-colour Luma pack art for the Add Component
+// and Place Actors pickers (AI, navigation, character, animation).
+LUMA_ICON(Navigation, "Luma_Icons/PNG/32x32/09_AI_Navigation/132_navigation_mesh.png")
+LUMA_ICON(NavAgent, "Luma_Icons/PNG/32x32/09_AI_Navigation/138_navigation_agent.png")
+LUMA_ICON(Pathfinding, "Luma_Icons/PNG/32x32/09_AI_Navigation/133_pathfinding.png")
+LUMA_ICON(CharacterController, "Luma_Icons/PNG/32x32/06_Physics_Simulation/101_character_controller.png")
+LUMA_ICON(AnimationGraph, "Luma_Icons/PNG/32x32/07_Animation_Cinematics/113_animation_graph.png")
+LUMA_ICON(BoneRig, "Luma_Icons/PNG/32x32/07_Animation_Cinematics/116_bone_rig.png")
+// Physics components — dedicated Luma pack art so each reads distinctly.
+LUMA_ICON(RigidBody, "Luma_Icons/PNG/32x32/06_Physics_Simulation/096_rigid_body.png")
+LUMA_ICON(PhysicsJoint, "Luma_Icons/PNG/32x32/06_Physics_Simulation/100_joint_constraint.png")
+LUMA_ICON(Cloth, "Luma_Icons/PNG/32x32/06_Physics_Simulation/103_cloth_simulation.png")
+LUMA_ICON(Vehicle, "Luma_Icons/PNG/32x32/06_Physics_Simulation/104_vehicle_physics.png")
+// Water / fluid and input — tintable ionicons silhouettes (no pack art exists).
+LUMA_ICON(Water, "ionicons/src/svg/water-outline.svg")
+LUMA_ICON(Input, "ionicons/src/svg/game-controller-outline.svg")

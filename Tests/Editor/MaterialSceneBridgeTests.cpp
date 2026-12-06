@@ -370,16 +370,70 @@ TEST_CASE("Bridge uploads a material once per version", "[bridge]") {
     f.Build(lib);
     CHECK(f.renderer.materialUpdates == afterFirst);
 
-    // An instance edit that changes only parameter values is a parameter
-    // update: no shaders, no pipelines.
+    // An instance edit that changes only parameter values compiles nothing:
+    // same shader set and passes. A Base Color edit also changes the
+    // per-material ray-tracing albedo, so it goes through UpdateMaterial's
+    // same-shaders path (no pipelines) carrying the new block and albedo.
+    const auto instanceGpu = [&]() -> const CompiledMaterialGpu* {
+        for (const auto& [key, c] : f.renderer.compiled) {
+            if (key != kDefaultMaterialKey) return &c;
+        }
+        return nullptr;
+    };
+    REQUIRE(instanceGpu());
+    const u64 shaderKey = instanceGpu()->shaderKey;
     lib.SetGraphInstance(red, ColorInstance({0, 1, 0, 1}));
     f.Build(lib);
-    CHECK(f.renderer.materialUpdates == afterFirst);
-    REQUIRE(f.renderer.parameterUpdates == 1);
-    const MaterialParameterBlock& edited = f.renderer.parameterBlocks.begin()->second;
+    CHECK(f.renderer.materialUpdates == afterFirst + 1);
+    REQUIRE(instanceGpu());
+    CHECK(instanceGpu()->shaderKey == shaderKey);
+    CHECK(instanceGpu()->rayAlbedo.y == 1.0f);
+    CHECK(instanceGpu()->particleParams.baseColor.y == 1.0f);
     bool green = false;
-    for (const Math::Vec4& v : edited.values) green = green || (v.x == 0 && v.y == 1 && v.z == 0);
+    for (const auto& [key, block] : f.renderer.blocks) {
+        if (key == kDefaultMaterialKey) continue;
+        for (const Math::Vec4& v : block.values) green = green || (v.x == 0 && v.y == 1 && v.z == 0);
+    }
     CHECK(green);
+    f.Build(lib);  // unchanged: nothing to upload
+    CHECK(f.renderer.materialUpdates == afterFirst + 1);
+}
+
+TEST_CASE("Bridge delivers particle material parameters from an instance edit", "[bridge]") {
+    BridgeFixture f;
+    MaterialLibrary lib(f.paths);
+    const std::string path = "/Game/Materials/MI_Rough";
+    GraphMaterialInstance mi;
+    mi.parent = std::string(Luma::Material::kDefaultMaterialPath);
+    ParameterOverride o;
+    o.name = "Roughness";
+    o.kind = ParameterOverride::Kind::Scalar;
+    o.scalar = 0.9f;
+    mi.Set(o);
+    lib.SetGraphInstance(path, mi);
+    MeshRendererComponent mr;
+    mr.materials = {path};
+    f.Spawn(mr);
+    f.Build(lib);
+    const auto instanceGpu = [&]() -> const CompiledMaterialGpu* {
+        for (const auto& [key, c] : f.renderer.compiled) {
+            if (key != kDefaultMaterialKey) return &c;
+        }
+        return nullptr;
+    };
+    REQUIRE(instanceGpu());
+    REQUIRE(instanceGpu()->particleParams.roughness == 0.9f);
+
+    // Only the roughness changes: particles (which read particleParams, not
+    // the parameter block) must see it, still without new shaders.
+    o.scalar = 0.2f;
+    mi.Set(o);
+    lib.SetGraphInstance(path, mi);
+    const u64 shaderKey = instanceGpu()->shaderKey;
+    f.Build(lib);
+    REQUIRE(instanceGpu());
+    CHECK(instanceGpu()->shaderKey == shaderKey);
+    CHECK(instanceGpu()->particleParams.roughness == 0.2f);
 }
 
 TEST_CASE("Bridge uploads each mesh asset once", "[bridge]") {
@@ -392,6 +446,7 @@ TEST_CASE("Bridge uploads each mesh asset once", "[bridge]") {
     f.Build(lib);
     f.Build(lib);
     CHECK(f.renderer.meshUploads == 1);
+    CHECK(f.bridge.MeshHandleFor(mr.mesh) != kInvalidHandle);
     const auto* bounds = f.bridge.Bounds(mr.mesh);
     REQUIRE(bounds != nullptr);
     CHECK(bounds->max.x == 1.0f);

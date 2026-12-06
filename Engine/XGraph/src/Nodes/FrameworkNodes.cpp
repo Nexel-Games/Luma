@@ -129,22 +129,24 @@ void RegisterFrameworkBindings(NodeRegistry& reg) {
     });
 
     // --- Animation Runtime (via Luma::API::AnimationApi) ---
-    bind("xg.animation_runtime_and_skeleton.play_animation", [](ExecutionContext& ctx, const NodeInstance& node, const Inputs& in, Outputs&) {
+    bind("xg.animation_runtime_and_skeleton.play_animation", [](ExecutionContext& ctx, const NodeInstance& node, const Inputs& in, Outputs& out) {
         if (!ctx.Api()) return ctx.Fail(node, "Play Animation requires an ApiContext.", "XG_NO_SCENE");
         auto target = GetIn(in, "Mesh").AsEntity();
         if (target.IsNull()) target = ctx.OwnerEntity();
         std::string clip = GetIn(in, "Clip").AsString();
         auto res = API::AnimationApi::Play(*ctx.Api(), target, clip);
         if (!res) return ctx.Fail(node, res.GetError().message, "XG_ANIM_ERR");
+        out["Playing"] = RuntimeValue(true);
         return Ok("Then");
     });
 
-    bind("xg.animation_runtime_and_skeleton.stop_animation", [](ExecutionContext& ctx, const NodeInstance& node, const Inputs& in, Outputs&) {
+    bind("xg.animation_runtime_and_skeleton.stop_animation", [](ExecutionContext& ctx, const NodeInstance& node, const Inputs& in, Outputs& out) {
         if (!ctx.Api()) return ctx.Fail(node, "Stop Animation requires an ApiContext.", "XG_NO_SCENE");
         auto target = GetIn(in, "Mesh").AsEntity();
         if (target.IsNull()) target = ctx.OwnerEntity();
         auto res = API::AnimationApi::Stop(*ctx.Api(), target);
         if (!res) return ctx.Fail(node, res.GetError().message, "XG_ANIM_ERR");
+        out["Stopped"] = RuntimeValue(true);
         return Ok("Then");
     });
 
@@ -153,8 +155,11 @@ void RegisterFrameworkBindings(NodeRegistry& reg) {
         if (!ctx.Api()) return ctx.Fail(node, "Load Asset requires an ApiContext.", "XG_NO_SCENE");
         std::string path = GetIn(in, "Path").AsString();
         auto res = API::AssetApi::Resolve(*ctx.Api(), path);
+        const bool loaded = res.Ok() && res.Value().id.IsValid();
         out["Asset"] = RuntimeValue(res.Ok() ? res.Value().id : AssetId{});
-        out["Loaded"] = RuntimeValue(res.Ok() && res.Value().id.IsValid());
+        out["Object"] = RuntimeValue(res.Ok() ? res.Value().id : AssetId{});
+        out["Loaded"] = RuntimeValue(loaded);
+        out["Success"] = RuntimeValue(loaded);
         return Ok("Then");
     });
 }

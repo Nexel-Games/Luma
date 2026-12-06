@@ -108,7 +108,8 @@ void RegisterCoreExtendedBindings(NodeRegistry& reg) {
     });
 
     // --- Functions, Macros & Signals ---
-    bind("xg.functions_macros_and_signals.function_entry", [](ExecutionContext&, const NodeInstance&, const Inputs&, Outputs&) {
+    bind("xg.functions_macros_and_signals.function_entry", [](ExecutionContext&, const NodeInstance&, const Inputs&, Outputs& out) {
+        out["Parameters"] = RuntimeValue(RuntimeStruct{});
         return Ok("Then");
     });
     bind("xg.functions_macros_and_signals.function_return", [](ExecutionContext&, const NodeInstance&, const Inputs&, Outputs&) {
@@ -127,10 +128,16 @@ void RegisterCoreExtendedBindings(NodeRegistry& reg) {
             out["Called"] = RuntimeValue(true);
             out["Removed"] = RuntimeValue(true);
             out["Implemented"] = RuntimeValue(true);
+            // Return-value pins: no Blueprint function body has executed yet, so
+            // hand back an empty struct rather than leaving the pin null.
+            out["Returns"] = RuntimeValue(RuntimeStruct{});
+            out["Result"] = RuntimeValue(RuntimeStruct{});
+            out["Handle"] = RuntimeValue(i64{0});
             return Ok("Then");
         });
     }
-    bind("xg.functions_macros_and_signals.pure_function_call", [](ExecutionContext&, const NodeInstance&, const Inputs&, Outputs&) {
+    bind("xg.functions_macros_and_signals.pure_function_call", [](ExecutionContext&, const NodeInstance&, const Inputs&, Outputs& out) {
+        out["Result"] = RuntimeValue(RuntimeStruct{});
         return Ok("");
     });
     bind("xg.functions_macros_and_signals.make_delegate", [](ExecutionContext&, const NodeInstance&, const Inputs& in, Outputs& out) {
@@ -143,7 +150,8 @@ void RegisterCoreExtendedBindings(NodeRegistry& reg) {
         "xg.functions_macros_and_signals.call_macro",
         "xg.functions_macros_and_signals.collapsed_graph"
     }) {
-        bind(gid, [](ExecutionContext&, const NodeInstance&, const Inputs&, Outputs&) {
+        bind(gid, [](ExecutionContext&, const NodeInstance&, const Inputs&, Outputs& out) {
+            out["Ports"] = RuntimeValue(RuntimeStruct{});
             return Ok("");
         });
     }

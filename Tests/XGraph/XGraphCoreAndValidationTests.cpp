@@ -80,3 +80,32 @@ TEST_CASE("XGraph wildcard resolution and dynamic pins", "[xgraph][wildcard][dyn
     g.BreakPinLinks(eq->FindPinByName("A", PinDirection::Input)->pinId);
     REQUIRE(eq->FindPinByName("A", PinDirection::Input)->EffectiveTypeId() == "T");
 }
+
+#include "Luma/Serialization/SerialValue.h"
+#include "Luma/XGraph/Runtime/RuntimeValues.h"
+
+TEST_CASE("XGraph pin defaults: numeric arrays convert to vector runtime values", "[xgraph][runtime]") {
+    auto arr = [](std::initializer_list<double> xs) {
+        Luma::SerialValue a = Luma::SerialValue::MakeArray();
+        for (double x : xs) a.PushBack(Luma::SerialValue(x));
+        return a;
+    };
+    const Luma::Math::Vec3 v3 = RuntimeValue::FromSerialValue(arr({2.0, 5.0, -1.5}), "Vector3").AsVec3();
+    CHECK(v3.x == 2.0f);
+    CHECK(v3.y == 5.0f);
+    CHECK(v3.z == -1.5f);
+    const Luma::Math::Vec2 v2 = RuntimeValue::FromSerialValue(arr({0.25, 4.0}), "Vector2").AsVec2();
+    CHECK(v2.x == 0.25f);
+    CHECK(v2.y == 4.0f);
+    const Luma::Math::Vec4 v4 = RuntimeValue::FromSerialValue(arr({1, 2, 3, 4}), "Vector4").AsVec4();
+    CHECK(v4.w == 4.0f);
+    const Luma::Math::Quat q = RuntimeValue::FromSerialValue(arr({0, 0, 0.6, 0.8}), "Quat").AsQuat();
+    CHECK(q.z == 0.6f);
+    CHECK(q.w == 0.8f);
+    // Integer elements (as JSON writes whole numbers) are accepted too.
+    Luma::SerialValue ints = Luma::SerialValue::MakeArray();
+    for (Luma::i64 i : {1, 2, 3}) ints.PushBack(Luma::SerialValue(i));
+    CHECK(RuntimeValue::FromSerialValue(ints, "Vector3").AsVec3().z == 3.0f);
+    // Wrong arity or non-numeric elements are not silently coerced.
+    CHECK(RuntimeValue::FromSerialValue(arr({1, 2}), "Vector3").AsVec3({9, 9, 9}).x == 9.0f);
+}

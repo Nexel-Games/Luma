@@ -67,17 +67,19 @@ WaterscapeSystem* ActiveWaterscapeSystem(Scene& scene) {
     return it != m.end() ? it->second : nullptr;
 }
 
-void WaterscapeSystem::OnPlayBegin(Scene& scene) {
+WaterscapeSystem::Session& WaterscapeSystem::EnsureSession(Scene& scene) {
+    if (auto it = m_sessions.find(&scene); it != m_sessions.end()) return it->second;
+
     Session s;
     CRXSH::Water::ShallowWaterDesc sw;
-    sw.resolutionX = 96;
-    sw.resolutionZ = 96;
-    sw.domainSizeX = 128.0f;
-    sw.domainSizeZ = 128.0f;
+    sw.resolutionX = 160;
+    sw.resolutionZ = 160;
+    sw.domainSizeX = 200.0f;
+    sw.domainSizeZ = 200.0f;
 
     // Center the shallow-water ripple grid on the scene's interactive/buoyant
     // objects (or bounded water body) so wakes work anywhere in the world, not
-    // just within +-32m of world origin (0,0,0).
+    // just within +-100m of world origin (0,0,0).
     Math::Vec3 origin{0.0f, 0.0f, 0.0f};
     bool foundOrigin = false;
     for (Entity e : scene.Registry().view<const WaterInteractionComponent, const TransformComponent>()) {
@@ -104,13 +106,33 @@ void WaterscapeSystem::OnPlayBegin(Scene& scene) {
     sw.origin = {origin.x, 0.0f, origin.z};
 
     s.ripples = std::make_unique<CRXSH::Water::ShallowWaterSimulator>(sw);
-    m_sessions[&scene] = std::move(s);
+    return m_sessions.emplace(&scene, std::move(s)).first->second;
+}
+
+void WaterscapeSystem::OnPlayBegin(Scene& scene) {
+    EnsureSession(scene);
     ActiveMap()[&scene] = this;
 }
 
 void WaterscapeSystem::OnPlayEnd(Scene& scene) {
     m_sessions.erase(&scene);
-    ActiveMap().erase(&scene);
+    if (auto it = ActiveMap().find(&scene); it != ActiveMap().end() && it->second == this) {
+        ActiveMap().erase(it);
+    }
+}
+
+const CRXSH::Water::ShallowWaterSimulator* WaterscapeSystem::ActiveRipples(const Scene& scene) const {
+    auto it = m_sessions.find(&scene);
+    return (it != m_sessions.end() && it->second.ripples) ? it->second.ripples.get() : nullptr;
+}
+
+void WaterscapeSystem::StepAuthoring(Scene& scene, f64 seconds) {
+    // Make the live ripple session discoverable by the static SampleWaterHeight/
+    // Normal path used by the render bridge while editing.
+    ActiveMap()[&scene] = this;
+    Session& session = EnsureSession(scene);
+    session.time += seconds;
+    StepDynamics(scene, session, seconds, /*usePhysics=*/false);
 }
 
 f64 WaterscapeSystem::ElapsedTime(const Scene& scene) const {
@@ -587,59 +609,66 @@ BuoyancyStepResult WaterscapeSystem::ApplyBuoyancyToEntity(Scene& scene, Entity 
     return result;
 }
 
-void WaterscapeSystem::FixedUpdate(Scene& scene, f64 seconds) {
-    Session* session = nullptr;
-    if (auto it = m_sessions.find(&scene); it != m_sessions.end()) {
-        session = &it->second;
-        session->time += seconds;
-        if (session->ripples) {
-            session->ripples->step(static_cast<CRXSH::Real>(seconds));
+void WaterscapeSystem::StepDynamics(Scene& scene, Session& session, f64 seconds, bool usePhysics) {
+    if (session.ripples) {
+        session.ripples->step(static_cast<CRXSH::Real>(seconds));
+    } else {
+        return;
+    }
+
+    const f64 now = session.time;
+    PhysicsSceneSystem* phys = usePhysics ? ActivePhysicsSystem(scene) : nullptr;
+
+    // Inject dynamic wakes/ripples for moving entities near water. Velocity comes
+    // from the physics world during Play, or from frame-to-frame position deltas
+    // while editing (dragging an object across the water makes real ripples).
+    auto interView = scene.Registry().view<const WaterInteractionComponent, const TransformComponent>();
+    for (Entity e : interView) {
+        const auto& inter = interView.get<const WaterInteractionComponent>(e);
+        const auto& tr = interView.get<const TransformComponent>(e);
+        const u32 eid = static_cast<u32>(e);
+        auto [posIt, inserted] = session.prevInteractionPositions.try_emplace(eid, tr.position);
+        Math::Vec3 vel{0.0f, 0.0f, 0.0f};
+        if (!phys || !phys->GetLinearVelocity(scene, e, vel)) {
+            if (!inserted && seconds > 1e-5) {
+                vel = (tr.position - posIt->second) * static_cast<f32>(1.0 / seconds);
+            }
         }
+        posIt->second = tr.position;
+
+        if (!inter.enabled) continue;
+        const f32 speed = std::sqrt(Math::Dot(vel, vel));
+        if (speed < inter.minVelocityThreshold) continue;
+        if (IsPointExcluded(scene, tr.position)) continue;
+
+        Entity wb = FindWaterBody(scene, tr.position);
+        if (wb == kNullEntity) continue;
+        const f32 waterY = SampleWaterHeight(scene, wb, tr.position, now);
+        const f32 band = std::max(0.5f, inter.rippleRadius);
+        if (std::abs(tr.position.y - waterY) <= band) {
+            auto desc = session.ripples->getDesc();
+            if (std::abs(tr.position.x - desc.origin.x) > desc.domainSizeX * 0.45f ||
+                std::abs(tr.position.z - desc.origin.z) > desc.domainSizeZ * 0.45f) {
+                desc.origin = {tr.position.x, 0.0f, tr.position.z};
+                session.ripples->reset(desc);
+            }
+            session.ripples->injectWake(
+                {tr.position.x, waterY, tr.position.z},
+                {vel.x, vel.y, vel.z},
+                inter.rippleRadius,
+                inter.wakeStrength * 3.5f);
+        }
+    }
+}
+
+void WaterscapeSystem::FixedUpdate(Scene& scene, f64 seconds) {
+    if (auto it = m_sessions.find(&scene); it != m_sessions.end()) {
+        it->second.time += seconds;
+        StepDynamics(scene, it->second, seconds, /*usePhysics=*/true);
     }
 
     const f64 now = ElapsedTime(scene);
     PhysicsSceneSystem* phys = ActivePhysicsSystem(scene);
-
-    // Step WaterInteractionComponent: inject dynamic wakes/ripples for moving entities near water
-    if (session && session->ripples) {
-        auto interView = scene.Registry().view<const WaterInteractionComponent, const TransformComponent>();
-        for (Entity e : interView) {
-            const auto& inter = interView.get<const WaterInteractionComponent>(e);
-            const auto& tr = interView.get<const TransformComponent>(e);
-            const u32 eid = static_cast<u32>(e);
-            auto [posIt, inserted] = session->prevInteractionPositions.try_emplace(eid, tr.position);
-            Math::Vec3 vel{0.0f, 0.0f, 0.0f};
-            if (!phys || !phys->GetLinearVelocity(scene, e, vel)) {
-                if (!inserted && seconds > 1e-5) {
-                    vel = (tr.position - posIt->second) * static_cast<f32>(1.0 / seconds);
-                }
-            }
-            posIt->second = tr.position;
-
-            if (!inter.enabled) continue;
-            const f32 speed = std::sqrt(Math::Dot(vel, vel));
-            if (speed < inter.minVelocityThreshold) continue;
-            if (IsPointExcluded(scene, tr.position)) continue;
-
-            Entity wb = FindWaterBody(scene, tr.position);
-            if (wb == kNullEntity) continue;
-            const f32 waterY = SampleWaterHeight(scene, wb, tr.position, now);
-            const f32 band = std::max(0.5f, inter.rippleRadius);
-            if (std::abs(tr.position.y - waterY) <= band) {
-                auto desc = session->ripples->getDesc();
-                if (std::abs(tr.position.x - desc.origin.x) > desc.domainSizeX * 0.45f ||
-                    std::abs(tr.position.z - desc.origin.z) > desc.domainSizeZ * 0.45f) {
-                    desc.origin = {tr.position.x, 0.0f, tr.position.z};
-                    session->ripples->reset(desc);
-                }
-                session->ripples->injectWake(
-                    {tr.position.x, waterY, tr.position.z},
-                    {vel.x, vel.y, vel.z},
-                    inter.rippleRadius,
-                    inter.wakeStrength * 3.5f);
-            }
-        }
-    }
 
     // Step buoyancy for all BuoyancyComponent entities
     auto buoyView = scene.Registry().view<BuoyancyComponent, TransformComponent>();

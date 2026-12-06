@@ -1,0 +1,69 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "FluidCommon.glsl"
+layout(local_size_x = 64) in;
+
+// Running water (FluidCollider kinds Inlet = 3, Drain = 4): inside an inlet
+// box a particle is driven towards the inlet velocity (a pump); a particle that
+// reaches a drain box re-enters at a random point of an inlet with the inlet
+// velocity, so channels, rivers and waterfalls flow continuously with a fixed
+// particle budget.
+
+uint hashU(uint x) {
+    x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; x ^= x >> 16;
+    return x;
+}
+float hash01(inout uint state) {
+    state = hashU(state);
+    return float(state >> 8) * (1.0 / 16777216.0);
+}
+
+bool insideRegion(vec3 p, uint o, out vec3 local) {
+    vec4 ck = colliderData[o];
+    vec4 ax = colliderData[o + 1u], ay = colliderData[o + 2u], az = colliderData[o + 3u];
+    vec3 d = p - ck.xyz;
+    local = vec3(dot(d, ax.xyz), dot(d, ay.xyz), dot(d, az.xyz));
+    return all(lessThanEqual(abs(local), vec3(ax.w, ay.w, az.w)));
+}
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= fluid.counts.x) return;
+    vec3 p = particles[i].custom0.xyz;
+    vec3 v = (p-particles[i].positionAge.xyz)/max(fluid.gravityDt.w,1e-6);
+
+    uint base = uint(fluid.boundsMax.w);
+    uint inletCount = 0u;
+    bool drained = false;
+    for (uint c = 0u; c < fluid.counts.w; ++c) {
+        uint o = (base + c) * 5u;
+        uint kind = uint(colliderData[o].w + 0.5);
+        vec3 local;
+        if (kind == 3u) {
+            ++inletCount;
+            // Pump: blend towards the inlet velocity (keeps pressure response).
+            if (insideRegion(p, o, local)) v = mix(v, colliderData[o + 4u].xyz, 0.5);
+        } else if (kind == 4u && insideRegion(p, o, local)) {
+            drained = true;
+        }
+    }
+    if (drained && inletCount > 0u) {
+        uint state = hashU(i * 9781u + floatBitsToUint(p.x) ^ floatBitsToUint(p.z) * 6271u);
+        uint pick = uint(hash01(state) * float(inletCount)) % inletCount;
+        for (uint c = 0u, seen = 0u; c < fluid.counts.w; ++c) {
+            uint o = (base + c) * 5u;
+            if (uint(colliderData[o].w + 0.5) != 3u) continue;
+            if (seen++ != pick) continue;
+            vec4 ax = colliderData[o + 1u], ay = colliderData[o + 2u], az = colliderData[o + 3u];
+            vec3 r = vec3(hash01(state), hash01(state), hash01(state)) * 2.0 - 1.0;
+            p = colliderData[o].xyz + ax.xyz * (r.x * ax.w) + ay.xyz * (r.y * ay.w) + az.xyz * (r.z * az.w);
+            p = clamp(p, fluid.boundsMin.xyz, fluid.boundsMax.xyz);
+            v = colliderData[o + 4u].xyz;
+            particles[i].sizeRotSeed.z = length(v);  // no false plunge foam (FluidAnisotropy)
+            break;
+        }
+    }
+    float speed = length(v);
+    particles[i].velocityLife.xyz = speed > 50.0 ? v*50.0/speed : v;
+    particles[i].positionAge.xyz = p;
+}

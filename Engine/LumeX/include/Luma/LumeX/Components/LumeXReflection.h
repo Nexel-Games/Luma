@@ -6,6 +6,14 @@
 
 namespace Luma {
 
+// Component user-parameter overrides <-> {"Name": {"type": "...", "value": ...}}
+// (same per-value form as a .lumex asset's userParameters).
+template <>
+struct SerialTraits<LumeX::LumeXParameterOverrides> {
+    static SerialValue Write(const LumeX::LumeXParameterOverrides& v);
+    static void Read(const SerialValue& s, LumeX::LumeXParameterOverrides& v);
+};
+
 template <>
 const TypeInfo<LumeX::LumeXComponent>& GetTypeInfo<LumeX::LumeXComponent>();
 template <>

@@ -57,6 +57,15 @@ public:
 
     // Built-in shapes, uploaded when the backend starts.
     virtual MeshHandle PrimitiveMesh(MeshPrimitive primitive) const = 0;
+
+    // Latest GPU state of a shallow-water region (ShallowWaterView): nx*nz
+    // (h, hu, hv, foam), a few frames old. False when none is available yet.
+    virtual bool ReadShallowWater(u64 identity, std::vector<Math::Vec4>& state, u64& resetKey) {
+        (void)identity;
+        (void)state;
+        (void)resetKey;
+        return false;
+    }
 };
 
 }  // namespace Luma

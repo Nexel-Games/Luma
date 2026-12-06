@@ -2,6 +2,8 @@
 
 add_library(LumaLumeX ${LUMA_LIBRARY_TYPE}
     src/Assets/LumeXAssets.cpp
+    src/Assets/LumeXParameterBindings.cpp
+    src/Assets/LumeXAssetLoader.cpp
     src/Runtime/LumeXService.cpp
     src/Components/LumeXComponents.cpp
     src/Components/LumeXReflection.cpp

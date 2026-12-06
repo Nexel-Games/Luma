@@ -7,6 +7,7 @@
 #include "Luma/Core/Log.h"
 #include "Luma/Scene/Components.h"
 #include "Luma/Scene/NavigationSceneSystem.h"
+#include "Luma/Scene/BuiltinSystems.h"
 #include "Luma/Scene/SceneSerializer.h"
 
 namespace Luma {
@@ -176,6 +177,9 @@ SceneSystemRegistry& SceneSystems() {
         registry.Register(std::make_unique<NavigationSceneSystem>(), -10);
     static RegistrationToken pathFollowing =
         registry.Register(std::make_unique<PathFollowingSystem>(), 5);
+    // Built-in systems register on first access, like any other client, so both
+    // Play-in-Editor and the standalone runtime run them.
+    static RegistrationSet builtins = RegisterBuiltinSceneSystems(registry);
     return registry;
 }
 

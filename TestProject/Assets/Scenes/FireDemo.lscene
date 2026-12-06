@@ -1,0 +1,59 @@
+{
+  "version": 1,
+  "entities": [
+    {
+      "components": {
+        "Name": {
+          "name": "Environment"
+        },
+        "Transform": {
+          "position": [0, 0, 0],
+          "rotationEuler": [0, 0, 0],
+          "scale": [1, 1, 1]
+        },
+        "Environment": {
+          "skyEnabled": true,
+          "rayleighScattering": [5.80000005356851e-06, 1.359999987471383e-05, 3.310000101919286e-05],
+          "rayleighScaleHeight": 8000,
+          "mieScattering": 3.9960000322025735e-06,
+          "mieAbsorption": 4.399999852466863e-06,
+          "mieScaleHeight": 1200,
+          "mieAnisotropy": 0.800000011920929,
+          "ozoneScale": 1,
+          "skyIntensity": 0.35,
+          "saturation": 1.25,
+          "exposure": 1.6,
+          "skyTint": [0.6, 0.7, 1.0],
+          "groundColor": [0.04, 0.04, 0.05],
+          "iblIntensity": 0.4
+        }
+      }
+    },
+    {
+      "components": {
+        "Name": {
+          "name": "Campfire"
+        },
+        "Transform": {
+          "position": [0, 0, 0],
+          "rotationEuler": [0, 0, 0],
+          "scale": [1, 1, 1]
+        },
+        "LumeX": {
+          "templatePreset": "FX_FireVolumetric",
+          "enabled": true,
+          "autoActivate": true,
+          "autoDestroy": false,
+          "looping": true,
+          "playbackSpeed": 1.0,
+          "maxParticles": 4096,
+          "warmupSeconds": 0.6,
+          "randomSeed": 1337,
+          "qualityLevel": 2,
+          "enableDistanceCulling": false,
+          "visible": true
+        }
+      }
+    }
+  ]
+}

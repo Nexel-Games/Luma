@@ -15,9 +15,9 @@
 | 10 | Advanced renderers | In Progress (`ParticleRibbon`, `ParticleMesh` shaders compiled) |
 | 11 | Materials integration | Pending |
 | 12 | Graph compiler | Pending |
-| 13 | LumeX Editor | Pending |
+| 13 | LumeX Editor | In Progress (`LumeXEditor` module, native asset tab) |
 | 14 | Parameters and data interfaces | Pending |
-| 15 | Events and secondary emitters | Pending |
+| 15 | Events and secondary emitters | In Progress (CPU event generators + handlers / sub-emitters done + tested) |
 | 16 | XGraph integration | Pending |
 | 17 | Project Settings | Pending |
 | 18 | Editor Preferences | Pending |

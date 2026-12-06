@@ -56,6 +56,10 @@
 #include "Luma/RHI/SceneRenderer.h"
 #include "Luma/Audio/AudioPreview.h"
 #include "Luma/Core/Log.h"
+#include "Luma/Input/Runtime/InputState.h"
+#include "Luma/Input/Runtime/KeyActionMap.h"
+#include "Luma/Math/MathUtils.h"
+#include "Luma/CRXSH/Engine/PhysicsFluidColliders.h"
 #include "Luma/Platform/Process.h"
 #include "Luma/Plugins/PluginManager.h"
 #include "Luma/Editor/EditorIcons.h"
@@ -84,10 +88,17 @@
 #include "Luma/Waterscape/Actors/WaterActors.h"
 #include "Luma/Waterscape/Components/WaterReflection.h"
 #include "Luma/Waterscape/System/WaterscapeSystem.h"
+#include "Luma/Fluid/Components/FluidReflection.h"
+#include "Luma/Fluid/Actors/FluidActors.h"
+#include "Luma/Fluid/System/FluidSceneSystem.h"
+#include "Luma/Fluid/Plugin/WaterscapePlugin.h"
+#include "Luma/LumeX/Runtime/LumeXRenderGeometry.h"
 #include "Luma/Lumenite/Actors/LumeniteActors.h"
 #include "Luma/Lumenite/Components/LumeniteReflection.h"
 #include "Luma/LumeX/Actors/LumeXActors.h"
+#include "Luma/LumeX/Assets/LumeXAssetLoader.h"
 #include "Luma/LumeX/Components/LumeXReflection.h"
+#include "Luma/LumeX/Settings/LumeXProjectSettings.h"
 #include "Luma/LumeX/System/LumeXSceneSystem.h"
 #include "Luma/Scene/NavigationSceneSystem.h"
 #include "Luma/VFS/VFS.h"
@@ -123,6 +134,106 @@ using Slate::Rect;
 using Slate::Vec2;
 
 namespace {
+// Fluid emitters (inlets) and drains inside a domain, as flow-region
+// FluidColliders (kinds Inlet / Drain) for the GPU solver: running water.
+void AppendFluidFlowRegions(const Scene& scene, const Math::Vec3& lo, const Math::Vec3& hi,
+                            std::vector<FluidCollider>& out) {
+    const auto& reg = scene.Registry();
+    auto region = [&](Entity e, const Math::Vec3& half, FluidCollider::Kind kind,
+                      const Math::Vec3& velocity, f32 rate) {
+        const auto& tf = reg.get<const TransformComponent>(e);
+        const Math::Vec3& p = tf.position;
+        if (p.x < lo.x || p.y < lo.y || p.z < lo.z || p.x > hi.x || p.y > hi.y || p.z > hi.z) return;
+        const Math::Mat4 m = tf.Matrix();
+        auto axis = [&](int c) {
+            return Math::Normalize(Math::Vec3{m.m[c * 4 + 0], m.m[c * 4 + 1], m.m[c * 4 + 2]});
+        };
+        const Math::Vec3 ax = axis(0), ay = axis(1), az = axis(2);
+        FluidCollider c;
+        c.centerKind = {p.x, p.y, p.z, static_cast<f32>(kind)};
+        c.axisX = {ax.x, ax.y, ax.z, half.x * std::abs(tf.scale.x)};
+        c.axisY = {ay.x, ay.y, ay.z, half.y * std::abs(tf.scale.y)};
+        c.axisZ = {az.x, az.y, az.z, half.z * std::abs(tf.scale.z)};
+        // Inlet velocity is local to the source: it turns with the actor.
+        const Math::Vec3 v = ax * velocity.x + ay * velocity.y + az * velocity.z;
+        c.velocityRadius = {v.x, v.y, v.z, rate};  // inlet: w = particles/s added
+        out.push_back(c);
+    };
+    for (Entity e : reg.view<const Fluid::FluidEmitterComponent, const TransformComponent>()) {
+        const auto& em = reg.get<const Fluid::FluidEmitterComponent>(e);
+        if (em.enabled)
+            region(e, {em.radius, em.radius, em.radius}, FluidCollider::Inlet, em.initialVelocity,
+                   em.emissionRate);
+    }
+    for (Entity e : reg.view<const Fluid::FluidDrainComponent, const TransformComponent>()) {
+        const auto& dr = reg.get<const Fluid::FluidDrainComponent>(e);
+        if (dr.enabled) region(e, dr.halfExtents, FluidCollider::Drain, {}, 0.0f);
+    }
+}
+
+// A component's water-material path member (inspector asset slot).
+template <typename T>
+struct WaterMaterialMember {
+    using Component = T;
+    std::string T::*pointer;
+};
+
+struct WaterMaterialExtras {
+    f32 contactFoamWidth = 0.25f;
+    f32 contactFoamStrength = 0.35f;
+};
+
+FluidWaterOptics ReadFluidWaterOptics(Material::MaterialLibrary& library, std::string_view path,
+                                      WaterMaterialExtras* extras = nullptr) {
+    FluidWaterOptics optics;
+    if (path.empty()) return optics;
+    const Material::GraphMaterial* graph = library.GetGraphMaterial(path);
+    const Material::GraphMaterialInstance* instance = nullptr;
+    if (!graph) {
+        instance = library.GetGraphInstance(path);
+        if (instance) graph = library.GetGraphMaterial(instance->parent);
+    }
+    auto scalar = [&optics, extras](std::string_view name, f32 value) {
+        if (extras && name == "Contact Foam Width") extras->contactFoamWidth = std::max(value, 0.0f);
+        else if (extras && name == "Contact Foam Strength") extras->contactFoamStrength = std::max(value, 0.0f);
+        else if (name == "Shallow Opacity") optics.shallowColor.w = value;
+        else if (name == "Deep Opacity") optics.deepColor.w = value;
+        else if (name == "Index Of Refraction") optics.absorptionIOR.w = value;
+        else if (name == "Water Roughness") optics.scatteringRoughness.w = value;
+        else if (name == "Depth Fade Distance") optics.misc.x = value;
+        else if (name == "Specular") optics.misc.y = value;
+        else if (name == "Grazing Opacity") optics.misc.z = value;
+    };
+    auto vector = [&optics](std::string_view name, Math::Vec4 value) {
+        if (name == "Shallow Color") {
+            optics.shallowColor.x = value.x; optics.shallowColor.y = value.y; optics.shallowColor.z = value.z;
+        } else if (name == "Deep Color") {
+            optics.deepColor.x = value.x; optics.deepColor.y = value.y; optics.deepColor.z = value.z;
+        } else if (name == "Absorption") {  // 1/m per channel (Beer-Lambert)
+            optics.absorptionIOR.x = std::max(value.x, 0.0f);
+            optics.absorptionIOR.y = std::max(value.y, 0.0f);
+            optics.absorptionIOR.z = std::max(value.z, 0.0f);
+        }
+    };
+    if (graph) for (const auto& node : graph->graph.Nodes()) {
+        if (node.type != "ScalarParameter" && node.type != "VectorParameter") continue;
+        const auto name = node.properties.find("name");
+        const auto value = node.properties.find("default");
+        if (name == node.properties.end() || value == node.properties.end()) continue;
+        if (node.type == "ScalarParameter") scalar(name->second.AsString(), static_cast<f32>(value->second.AsFloat()));
+        else vector(name->second.AsString(), value->second.AsVec4());
+    }
+    if (instance) for (const auto& override : instance->overrides) {
+        if (override.kind == Material::ParameterOverride::Kind::Scalar) scalar(override.name, override.scalar);
+        else if (override.kind == Material::ParameterOverride::Kind::Vector) vector(override.name, override.vector);
+    }
+    optics.shallowColor.w = std::clamp(optics.shallowColor.w, 0.0f, 1.0f);
+    optics.deepColor.w = std::clamp(optics.deepColor.w, 0.0f, 1.0f);
+    optics.absorptionIOR.w = std::clamp(optics.absorptionIOR.w, 1.0f, 1.6f);
+    optics.scatteringRoughness.w = std::clamp(optics.scatteringRoughness.w, 0.02f, 1.0f);
+    return optics;
+}
+
 // Engine content (/Engine/...): the mounted Content root's Engine folder,
 // else the copy staged next to the executable.
 std::filesystem::path EngineContentRoot() {
@@ -202,7 +313,7 @@ EditorScreen::EditorScreen(const std::filesystem::path& projectFile)
         {
             Editor::InspectorDrawer waterDrawer;
             waterDrawer.componentId = "WaterBody";
-            waterDrawer.owner = "Waterscape";
+            waterDrawer.owner = "WaterSystem";
             waterDrawer.draw = [](Editor::InspectorRows& rows) {
                 auto* wb = rows.scene.Registry().try_get<Waterscape::WaterBodyComponent>(rows.entity);
                 if (!wb) return;
@@ -222,12 +333,109 @@ EditorScreen::EditorScreen(const std::filesystem::path& projectFile)
             m_waterscapeRegistrations.Add(Editor::InspectorDrawers().Register(std::move(waterDrawer)));
         }
         m_waterscapeRegistrations.Add(Waterscape::RegisterWaterscapeSystem(SceneSystems()));
+        // Waterscape (advanced water: fluid ocean, particle fluid, buoyancy,
+        // water interaction) is a compiled-in plugin, off by default; its
+        // components, actors, scene system and inspector drawers register
+        // when the project enables it (m_plugins.StartAll below).
+        Fluid::RegisterWaterscapePlugin([](Plugins::PluginContext& ctx) {
+        // Water material slots (asset picker) for the ocean and fluid domains.
+        auto waterMaterialDrawer = [](std::string componentId, auto member) {
+            Editor::InspectorDrawer drawer;
+            drawer.componentId = componentId;
+            drawer.owner = std::string(Fluid::kWaterscapePluginId);
+            drawer.draw = [componentId, member](Editor::InspectorRows& rows) {
+                using Component = typename decltype(member)::Component;
+                auto* c = rows.scene.Registry().try_get<Component>(rows.entity);
+                if (!c) return;
+                rows.SubHeading("Water");
+                Editor::Panels::DrawMaterialAssetSlot(
+                    rows, "Water Material", "insp." + componentId + ".mat", c->*(member.pointer),
+                    [scene = &rows.scene, entity = rows.entity, member](const std::string& path) {
+                        if (!scene->IsValid(entity)) return;
+                        if (auto* comp = scene->Registry().try_get<Component>(entity)) comp->*(member.pointer) = path;
+                    });
+                if (const auto* desc = Components().Find(componentId))
+                    Editor::DrawReflectedComponent(rows, *desc, "surfaceMaterial");
+            };
+            return drawer;
+        };
+        ctx.Track(Editor::InspectorDrawers().Register(waterMaterialDrawer(
+            "FluidOcean", WaterMaterialMember<Fluid::FluidOceanComponent>{&Fluid::FluidOceanComponent::surfaceMaterial})));
+        ctx.Track(Editor::InspectorDrawers().Register(waterMaterialDrawer(
+            "FluidDomain", WaterMaterialMember<Fluid::FluidDomainComponent>{&Fluid::FluidDomainComponent::surfaceMaterial})));
+        // Shallow water (river / lake): water material, the spline points
+        // (relative to the actor) and the reflected settings.
+        {
+            Editor::InspectorDrawer drawer;
+            drawer.componentId = "FluidShallowWater";
+            drawer.owner = std::string(Fluid::kWaterscapePluginId);
+            drawer.draw = [](Editor::InspectorRows& rows) {
+                using Fluid::FluidShallowWaterComponent;
+                auto* c = rows.scene.Registry().try_get<FluidShallowWaterComponent>(rows.entity);
+                if (!c) return;
+                rows.SubHeading("Water");
+                Editor::Panels::DrawMaterialAssetSlot(
+                    rows, "Water Material", "insp.FluidShallowWater.mat", c->surfaceMaterial,
+                    [scene = &rows.scene, entity = rows.entity](const std::string& path) {
+                        if (!scene->IsValid(entity)) return;
+                        if (auto* comp = scene->Registry().try_get<FluidShallowWaterComponent>(entity))
+                            comp->surfaceMaterial = path;
+                    });
+                if (const auto* desc = Components().Find("FluidShallowWater"))
+                    Editor::DrawReflectedComponent(rows, *desc, "surfaceMaterial", "splinePoints");
+                c = rows.scene.Registry().try_get<FluidShallowWaterComponent>(rows.entity);
+                if (!c || c->shape == static_cast<u32>(Fluid::ShallowWaterShape::Rectangle)) return;
+                rows.SubHeading(c->shape == static_cast<u32>(Fluid::ShallowWaterShape::Lake)
+                                    ? "Shoreline Spline (closed)" : "River Spline (upstream first)");
+                for (usize i = 0; i < c->splinePoints.size(); ++i)
+                    rows.Vec3("Point " + std::to_string(i), "insp.FluidShallowWater.pt" + std::to_string(i),
+                              c->splinePoints[i]);
+                bool changed = false;
+                const f32 bw = std::min(120.0f, (rows.w - 16.0f) / 3.0f);
+                const usize minPoints =
+                    c->shape == static_cast<u32>(Fluid::ShallowWaterShape::Lake) ? 3u : 2u;
+                if (c->splinePoints.size() > minPoints &&
+                    rows.ui.Button(rows.Id("insp.FluidShallowWater.delpt"),
+                                   {rows.x + 2.0f * (bw + 8.0f), rows.y + 2.0f, bw, 22.0f}, "Remove Last")) {
+                    c->splinePoints.pop_back();
+                    changed = true;
+                }
+                if (rows.ui.Button(rows.Id("insp.FluidShallowWater.addpt"), {rows.x, rows.y + 2.0f, bw, 22.0f},
+                                   "Add Point")) {
+                    // Continue the spline past its last point.
+                    const usize n = c->splinePoints.size();
+                    Math::Vec3 next{0.0f, 0.0f, 0.0f};
+                    if (n >= 2) next = c->splinePoints[n - 1] + (c->splinePoints[n - 1] - c->splinePoints[n - 2]);
+                    else if (n == 1) next = c->splinePoints[0] + Math::Vec3{4.0f, 0.0f, 0.0f};
+                    c->splinePoints.push_back(next);
+                    changed = true;
+                }
+                if (rows.ui.Button(rows.Id("insp.FluidShallowWater.reverse"),
+                                   {rows.x + bw + 8.0f, rows.y + 2.0f, bw, 22.0f}, "Reverse Flow")) {
+                    std::reverse(c->splinePoints.begin(), c->splinePoints.end());
+                    changed = true;
+                }
+                rows.Space(Editor::InspectorRows::kRowStep);
+                if (changed && rows.panel.propertyEdit) rows.panel.propertyEdit->changed = true;
+            };
+            ctx.Track(Editor::InspectorDrawers().Register(std::move(drawer)));
+        }
+        });
         m_lumeniteRegistrations = Lumenite::RegisterLumeniteComponents(Components());
         m_lumeniteActorRegistrations = Lumenite::RegisterLumeniteActorTemplates(EntityTemplates());
         m_lumeniteRegistrations.Add(Lumenite::RegisterLumeniteSystem(SceneSystems()));
         m_lumeXRegistrations = LumeX::RegisterLumeXComponents(Components());
         m_lumeXActorRegistrations = LumeX::RegisterLumeXActorTemplates(EntityTemplates());
         m_lumeXRegistrations.Add(LumeX::RegisterLumeXSystem(SceneSystems()));
+        // Components reference effects by virtual path ("/Game/VFX/FX_Fire.lumex").
+        LumeX::SetLumeXAssetResolver([this](std::string_view reference)
+                                         -> std::optional<std::filesystem::path> {
+            std::string_view v = reference;
+            for (std::string_view ext : {std::string_view{".lumex"}, std::string_view{".lmuex"}})
+                if (v.size() > ext.size() && v.substr(v.size() - ext.size()) == ext)
+                    v.remove_suffix(ext.size());
+            return m_assetPaths.ToFile(v, {"lumex", "lmuex"});
+        });
 
         // XGraph: play-mode host that loads, compiles and drives every actor's
         // XGraph Blueprint (BeginPlay / Tick / EndPlay entry points).
@@ -340,6 +548,7 @@ EditorScreen::EditorScreen(const std::filesystem::path& projectFile)
 }
 
 EditorScreen::~EditorScreen() {
+    LumeX::SetLumeXAssetResolver({});
     m_canvasFonts.reset();
     if (m_renderer)
         for (const auto& entry : m_canvasTextures)
@@ -1120,7 +1329,15 @@ bool EditorScreen::CreateCanvasAsset(const std::filesystem::path& folder, Entity
     return OpenCanvasEditor(file);
 }
 
-bool EditorScreen::CreateLumeXAsset(const std::filesystem::path& folder, std::string name) {
+bool EditorScreen::CreateLumeXAsset(const std::filesystem::path& requestedFolder, std::string name) {
+    // The Content Browser reports an empty folder while it shows the project
+    // root; new effects then go to the project's Assets folder.
+    std::filesystem::path folder = requestedFolder;
+    if (folder.empty() && m_project) folder = m_project->AssetsDir();
+    if (folder.empty()) {
+        LUMA_USER_ERROR("LumeX", "Open a project before creating a LumeX Effect");
+        return false;
+    }
     std::error_code ec;
     std::filesystem::create_directories(folder, ec);
     if (ec) {
@@ -1132,8 +1349,14 @@ bool EditorScreen::CreateLumeXAsset(const std::filesystem::path& folder, std::st
     for (int n = 1; std::filesystem::exists(file, ec); ++n) {
         file = folder / (name + std::to_string(n) + ".lumex");
     }
-    auto asset = LumeX::LumeXSystemAsset::MakeTemplate("FX_Fire");
+    // Niagara "Empty System": one default emitter, nothing pre-authored. The
+    // effect is built up in the LumeX editor from emitters and modules.
+    LumeX::LumeXSystemAsset asset;
     asset.name = file.stem().string();
+    LumeX::LumeXEmitterAsset emitter;
+    emitter.id = "Emitter_0";
+    emitter.name = "Emitter";
+    asset.emitters.push_back(std::move(emitter));
     const std::string json = WriteJson(asset.Serialize(), true);
     std::ofstream out(file, std::ios::binary | std::ios::trunc);
     if (!out) {
@@ -1148,11 +1371,86 @@ bool EditorScreen::CreateLumeXAsset(const std::filesystem::path& folder, std::st
 }
 
 bool EditorScreen::OpenLumeXEditor(const std::filesystem::path& file) {
-    if (file.empty() || !std::filesystem::exists(file)) return false;
-    m_contentBrowser.BrowseTo(file);
-    m_inspectAsset = true;
-    LUMA_USER_INFO("LumeX", "Opened LumeX Effect '{}'", ProjectRelative(file));
+    std::error_code canonicalError;
+    const auto canonical = std::filesystem::weakly_canonical(file, canonicalError);
+    if (canonicalError) {
+        LUMA_USER_ERROR("LumeX", "Cannot resolve '{}': {}", file.string(), canonicalError.message());
+        return false;
+    }
+    const std::string path = canonical.generic_string();
+    const std::string id = "lumex:" + path;
+    if (m_windows.Has(id)) {
+        m_windows.Focus(id);
+        return true;
+    }
+
+    LumeXEditorServices services;
+    services.contentRoot = m_project ? m_project->AssetsDir() : std::filesystem::path{};
+    services.listMaterials = [this] { return ListAssets(true); };
+    services.listTextures = [this] { return ListAssets(false); };
+    services.assetThumbnail = [this](const std::string& asset) { return AssetThumbnail(asset); };
+    services.renderPreviewFloor = [this](u32 width, u32 height, const Math::Vec3& eye,
+                                         const Math::Vec3& target) -> TextureHandle {
+        if (!m_preview) return 0;
+        // Same resolved GridBox material and GPU preview scene as the animation viewport.
+        constexpr u64 kLumeXPreviewFloorKey = 0x4C55'4D45'5846'4C4Full;
+        return m_preview->RenderFloor("/Engine/Materials/M_GridBox", 120.0f, eye, target, width, height,
+                                      kLumeXPreviewFloorKey);
+    };
+    services.renderPreviewScene = [this](std::span<const LumeX::RenderParticleSprite> particles,
+                                         u32 width, u32 height, const Math::Vec3& eye,
+                                         const Math::Vec3& target, bool showFloor) -> TextureHandle {
+        if (!m_preview) return 0;
+        constexpr u64 kLumeXPreviewSceneKey = 0x4C55'4D45'5853'434Eull;
+        return m_preview->RenderLumeXScene(particles, m_assetPaths, eye, target, width, height,
+                                           showFloor, kLumeXPreviewSceneKey);
+    };
+    services.openAsset = [this](const std::filesystem::path& asset) { OpenLumeXEditor(asset); };
+    services.log = [](std::string_view level, std::string_view message) {
+        if (level == "Error") LUMA_USER_ERROR("LumeX", "{}", message);
+        else if (level == "Warning") LUMA_USER_WARN("LumeX", "{}", message);
+        else LUMA_USER_INFO("LumeX", "{}", message);
+    };
+
+    auto editor = std::make_unique<LumeXEditor>(std::move(services));
+    if (!editor->OpenFile(canonical)) {
+        LUMA_USER_ERROR("LumeX", "Cannot open LumeX Effect '{}'", path);
+        return false;
+    }
+    auto* raw = editor.get();
+    m_lumexEditors.push_back(std::move(editor));
+
+    Editor::AssetWindowDesc desc;
+    desc.id = id;
+    desc.dragDropScope = Slate::Context::ID("asset-window-drag." + id);
+    desc.title = raw->Title();
+    desc.icon = m_icons.tabDetails;
+    desc.draw = [raw](Slate::Context& ui, const Rect& r) { raw->Draw(ui, r); };
+    desc.drawFloating = [raw](Slate::Context& ui) { raw->DrawFloating(ui); };
+    desc.liveTitle = [raw] { return raw->Title(); };
+    desc.requestClose = [this, path, id, raw] {
+        if (raw->IsDirty()) {
+            m_closingEditor = path;
+            m_closingWindow = id;
+            return false;
+        }
+        return true;
+    };
+    desc.onClosed = [this, path] { m_editorsToDelete.push_back("lumex:" + path); };
+    m_windows.Open(std::move(desc), m_windowWorkArea);
+    m_windows.Dock(id);
+    LUMA_USER_INFO("LumeX", "Opened '{}' in the LumeX Editor", path);
     return true;
+}
+
+LumeXEditor* EditorScreen::ActiveLumeXEditor() {
+    const std::string& tab = m_windows.ActiveTab();
+    if (tab.rfind("lumex:", 0) != 0) return nullptr;
+    const std::string path = tab.substr(6);
+    for (auto& editor : m_lumexEditors) {
+        if (editor->AssetPath().generic_string() == path) return editor.get();
+    }
+    return nullptr;
 }
 
 void EditorScreen::OpenCanvasActor(Entity entity) {
@@ -1360,6 +1658,12 @@ void EditorScreen::DrawMaterialEditorClosePrompt(Slate::Context& ui) {
             m_closingWindow.clear();
             return;
         }
+        if (m_closingWindow.rfind("lumex:", 0) == 0) {
+            m_windows.Close(m_closingWindow);
+            m_closingEditor.clear();
+            m_closingWindow.clear();
+            return;
+        }
         for (const auto& e : m_materialEditors) {
             if (e->AssetPath() == path) e->ClosePopups();
         }
@@ -1376,17 +1680,31 @@ void EditorScreen::DrawMaterialEditorClosePrompt(Slate::Context& ui) {
         std::string err;
         const bool inputEditor = m_closingWindow.rfind("input:", 0) == 0;
         const bool xgraphEditor = m_closingWindow == "xgraph";
-        const bool saved = inputEditor
-            ? SaveInputMappingEditor(m_closingEditor, &err)
-            : xgraphEditor
-                ? (m_xgraphEditor && m_xgraphEditor->SaveFile())
-                : IsGraphEditor(m_closingEditor) ? SaveGraphEditor(m_closingEditor, &err)
-                                                 : m_materials->Save(m_closingEditor, &err);
+        const bool lumeXEditor = m_closingWindow.rfind("lumex:", 0) == 0;
+        bool saved = false;
+        if (lumeXEditor) {
+            for (auto& editor : m_lumexEditors) {
+                if (editor->AssetPath().generic_string() == m_closingEditor) {
+                    saved = editor->SaveFile();
+                    break;
+                }
+            }
+            if (!saved) err = "the LumeX editor is not open";
+        } else if (inputEditor) {
+            saved = SaveInputMappingEditor(m_closingEditor, &err);
+        } else if (xgraphEditor) {
+            saved = m_xgraphEditor && m_xgraphEditor->SaveFile();
+        } else if (IsGraphEditor(m_closingEditor)) {
+            saved = SaveGraphEditor(m_closingEditor, &err);
+        } else {
+            saved = m_materials->Save(m_closingEditor, &err);
+        }
         if (saved) {
-            LUMA_USER_INFO(inputEditor ? "Input" : "Materials", "Saved '{}'", m_closingEditor);
+            LUMA_USER_INFO(lumeXEditor ? "LumeX" : (inputEditor ? "Input" : "Materials"),
+                           "Saved '{}'", m_closingEditor);
             close();
         } else {
-            LUMA_USER_ERROR(inputEditor ? "Input" : "Materials",
+            LUMA_USER_ERROR(lumeXEditor ? "LumeX" : (inputEditor ? "Input" : "Materials"),
                             "Failed to save '{}': {}", m_closingEditor,
                             err.empty() ? "no output path was set" : err);
             m_closingEditor.clear();
@@ -1397,6 +1715,7 @@ void EditorScreen::DrawMaterialEditorClosePrompt(Slate::Context& ui) {
         // Drop the in-memory edits: reload the asset from disk.
         if (m_closingWindow.rfind("labg:", 0) != 0 &&
             m_closingWindow.rfind("input:", 0) != 0 &&
+            m_closingWindow.rfind("lumex:", 0) != 0 &&
             m_closingWindow != "xgraph") m_materials->Revert(m_closingEditor);
         close();
         ui.CloseModal();
@@ -2740,6 +3059,74 @@ void EditorScreen::DropMaterial(const Math::Vec3& origin, const Math::Vec3& dir,
                    ActiveScene().Registry().get<NameComponent>(e).name);
 }
 
+// Niagara-style: a system dropped on an actor that plays an effect replaces
+// that actor's effect (its Asset slot); dropped anywhere else it is placed as a
+// new LumeX System actor on the surface under the cursor.
+void EditorScreen::DropLumeX(const Math::Vec3& origin, const Math::Vec3& dir,
+                             const std::string& effect) {
+    Scene& scene = ActiveScene();
+    const std::string effectName = Editor::Panels::AssetNameOf(effect);
+    Entity hit = PickEntity(origin, dir);
+    if (!scene.IsValid(hit) || !scene.Registry().all_of<LumeX::LumeXComponent>(hit)) {
+        // Effects are seen above their origin (flames, smoke), so a drop on the
+        // visible effect counts: the nearest effect actor whose upright capsule
+        // (origin to 2.5 m up, 0.8 m radius, scaled) the ray passes through.
+        f32 bestT = 1e30f;
+        auto view = scene.Registry().view<const LumeX::LumeXComponent, const TransformComponent>();
+        for (Entity e : view) {
+            const auto& tf = view.get<const TransformComponent>(e);
+            const f32 scale = std::max({tf.scale.x, tf.scale.y, tf.scale.z, 0.01f});
+            const Math::Vec3 a = tf.position;
+            const Math::Vec3 axis{0.0f, 2.5f * scale, 0.0f};
+            const f32 radius = 0.8f * scale;
+            // Closest points between the ray and the capsule's axis segment.
+            const Math::Vec3 w0 = origin - a;
+            const f32 aa = Math::Dot(dir, dir), bb = Math::Dot(dir, axis), cc = Math::Dot(axis, axis);
+            const f32 dd = Math::Dot(dir, w0), ee = Math::Dot(axis, w0);
+            const f32 den = aa * cc - bb * bb;
+            f32 sc = den > 1e-8f ? (bb * ee - cc * dd) / den : 0.0f;
+            f32 tc = den > 1e-8f ? (aa * ee - bb * dd) / den : ee / cc;
+            tc = std::clamp(tc, 0.0f, 1.0f);
+            sc = std::max(0.0f, (bb * tc - dd) / aa);
+            const Math::Vec3 diff = (origin + dir * sc) - (a + axis * tc);
+            if (Math::Dot(diff, diff) <= radius * radius && sc < bestT) {
+                bestT = sc;
+                hit = e;
+            }
+        }
+    }
+    if (scene.IsValid(hit)) {
+        if (auto* comp = scene.Registry().try_get<LumeX::LumeXComponent>(hit)) {
+            comp->systemAsset = effect;
+            comp->userParameters.values.clear();  // new asset: overrides no longer apply
+            SelectOnly(hit);
+            LUMA_USER_INFO("LumeX", "'{}' now plays '{}'",
+                           scene.Registry().get<NameComponent>(hit).name, effectName);
+            return;
+        }
+    }
+    if (m_runner.PlayScene()) {
+        LUMA_USER_WARN("LumeX", "Stop play before placing effects");
+        return;
+    }
+    Editor::Panels::MeshPlacementInput in;
+    in.rayOrigin = origin;
+    in.rayDir = dir;
+    in.hit = PickSurface(origin, dir);
+    in.boundsMin = {0.0f, 0.0f, 0.0f};
+    in.boundsMax = {0.0f, 0.0f, 0.0f};
+    in.snap = m_gizmo.Snap().translate;
+    in.snapStep = m_gizmo.Snap().translateStep;
+    const Math::Vec3 position = Editor::Panels::ComputeMeshPlacement(in);
+    const Entity e = LumeX::SpawnLumeXSystemActor(scene, UniqueEntityName(scene, effectName),
+                                                  "FX_Fire", position);
+    if (!scene.IsValid(e)) return;
+    scene.Registry().get<LumeX::LumeXComponent>(e).systemAsset = effect;
+    SelectOnly(e);
+    RecordCreatedEntities({e}, "Place " + effectName);
+    LUMA_USER_INFO("LumeX", "Placed '{}'", effectName);
+}
+
 TextureHandle EditorScreen::AssetThumbnail(const std::string& assetPath) {
     if (!m_renderer) return 0;
     auto file = m_assetPaths.ToFile(assetPath, {"png", "jpg", "jpeg", "tga", "bmp", "psd", "gif", "ltex", "webp",
@@ -3246,7 +3633,12 @@ void EditorScreen::ReportMissingComponentPlugins() {
     std::map<std::string, usize> byOwner;
     for (auto [e, kept] : ActiveScene().Registry().view<UnresolvedComponents>().each()) {
         for (const UnresolvedComponent& c : kept.payloads) {
-            ++byOwner[c.owner.empty() ? std::string("an unknown plugin") : c.owner];
+            std::string owner = c.owner.empty() ? std::string("an unknown plugin") : c.owner;
+            // Scenes saved before Waterscape became a plugin name the old
+            // module; point the user at the plugin to enable.
+            if (owner == "Engine.Fluid" || owner == Fluid::kWaterscapePluginId)
+                owner = "the Waterscape plugin (enable it in Edit > Plugins)";
+            ++byOwner[owner];
         }
     }
     for (const auto& [owner, count] : byOwner) {
@@ -3379,12 +3771,12 @@ Editor::Panels::PanelContext EditorScreen::BuildPanelContext() {
                                            bool showSky, bool showFloor,
                                            bool postProcessing, int lightingMode) -> TextureHandle {
         if (!m_preview) return 0;
-        const auto skeletonFile = m_assetPaths.ToFile(skeletonPath);
-        const AssetData* skeleton = skeletonFile ? m_assetRegistry.LookupByPath(*skeletonFile) : nullptr;
-        if (!skeleton) return 0;
-        if (!m_skeletonPreviewMeshIndexBuilt) RebuildSkeletonPreviewMeshIndex();
         std::string meshPath = previewMeshPath;
         if (meshPath.empty()) {
+            const auto skeletonFile = m_assetPaths.ToFile(skeletonPath);
+            const AssetData* skeleton = skeletonFile ? m_assetRegistry.LookupByPath(*skeletonFile) : nullptr;
+            if (!skeleton) return 0;
+            if (!m_skeletonPreviewMeshIndexBuilt) RebuildSkeletonPreviewMeshIndex();
             const auto found = m_skeletonPreviewMeshesByAsset.find(ToString(skeleton->id));
             if (found == m_skeletonPreviewMeshesByAsset.end() || found->second.empty()) return 0;
             meshPath = found->second.front();
@@ -3406,12 +3798,12 @@ Editor::Panels::PanelContext EditorScreen::BuildPanelContext() {
                                            bool showSky, bool showFloor,
                                            bool postProcessing, int lightingMode) -> TextureHandle {
         if (!m_preview || localPose.empty()) return 0;
-        const auto skeletonFile = m_assetPaths.ToFile(skeletonPath);
-        const AssetData* skeleton = skeletonFile ? m_assetRegistry.LookupByPath(*skeletonFile) : nullptr;
-        if (!skeleton) return 0;
-        if (!m_skeletonPreviewMeshIndexBuilt) RebuildSkeletonPreviewMeshIndex();
         std::string meshPath = previewMeshPath;
         if (meshPath.empty()) {
+            const auto skeletonFile = m_assetPaths.ToFile(skeletonPath);
+            const AssetData* skeleton = skeletonFile ? m_assetRegistry.LookupByPath(*skeletonFile) : nullptr;
+            if (!skeleton) return 0;
+            if (!m_skeletonPreviewMeshIndexBuilt) RebuildSkeletonPreviewMeshIndex();
             const auto found = m_skeletonPreviewMeshesByAsset.find(ToString(skeleton->id));
             if (found == m_skeletonPreviewMeshesByAsset.end() || found->second.empty()) return 0;
             meshPath = found->second.front();
@@ -3522,6 +3914,8 @@ Editor::Panels::PanelContext EditorScreen::BuildPanelContext() {
     };
     ctx.onDropMaterial = [this](const Math::Vec3& origin, const Math::Vec3& dir,
                                 const std::string& path) { DropMaterial(origin, dir, path); };
+    ctx.onDropLumeX = [this](const Math::Vec3& origin, const Math::Vec3& dir,
+                             const std::string& effect) { DropLumeX(origin, dir, effect); };
     ctx.onMeshDragPreview = [this](const Math::Vec3& origin, const Math::Vec3& dir,
                                    const std::string& mesh) { PreviewMeshDrop(origin, dir, mesh); };
     ctx.onDropMesh = [this](const Math::Vec3& origin, const Math::Vec3& dir,
@@ -3945,6 +4339,12 @@ SceneView EditorScreen::BuildSceneView() {
     }
     if (SceneRenderer* sr = m_renderer ? m_renderer->GetSceneRenderer() : nullptr) {
         m_waterTime += 1.0 / 60.0;
+        // Edit mode: advance the live shallow-water ripple simulation on the
+        // authoring scene so the surface is genuinely dynamic and reacts to
+        // moving objects in the viewport (Play drives it via FixedUpdate).
+        if (!m_runner.PlayScene()) {
+            m_waterscapePreviewSystem.StepAuthoring(ActiveScene(), 1.0 / 60.0);
+        }
         const f64 t = m_runner.PlayScene()
                           ? (Waterscape::ActiveWaterscapeSystem(ActiveScene())
                                  ? Waterscape::ActiveWaterscapeSystem(ActiveScene())->ElapsedTime(ActiveScene())
@@ -4286,15 +4686,283 @@ SceneView EditorScreen::BuildSceneView() {
     // LumeX Particles: step preview in authoring mode (Play steps via SceneRunner),
     // then collect all active sprite particles into SceneView.
     m_lumexScratchSprites.clear();
+    m_fluidScratchParticles.clear();
+    m_fluidDomainSnapshots.clear();
+    m_fluidDomainViews.clear();
     m_lumexRenderSprites.clear();
+    m_lumexSpriteMaterials.Clear();
+    m_lumexMeshParticles.clear();
+    m_lumexSegmentParticles.clear();
+    m_lumexVolumetricParticles.clear();
+    auto* fluidRenderer = m_renderer ? static_cast<Rendering::VulkanDeferredRenderer*>(
+        m_renderer->GetVulkanDeferredRenderer()) : nullptr;
+    const bool gpuFluid = fluidRenderer && fluidRenderer->FluidComputeAvailable();
     if (!m_runner.PlayScene()) {
         m_lumeXPreviewSystem.StepAuthoring(ActiveScene(), 1.0 / 60.0);
         m_lumeXPreviewSystem.CollectRenderSprites(ActiveScene(), m_lumexScratchSprites);
     } else {
         LumeX::LumeXSceneSystem::CollectActiveSceneSprites(ActiveScene(), m_lumexScratchSprites);
     }
+    if (!m_runner.PlayScene()) {
+        m_fluidPreviewSystem.SetComputeEnabled(ActiveScene(), gpuFluid);
+        m_fluidPreviewSystem.StepAuthoring(ActiveScene(), 1.0 / 60.0);
+        if (!gpuFluid)
+            m_fluidPreviewSystem.CollectRenderParticles(ActiveScene(), m_fluidScratchParticles);
+        m_fluidPreviewSystem.CollectDomainSnapshots(ActiveScene(), m_fluidDomainSnapshots);
+    } else if (auto* fluid = Fluid::ActiveFluidSystem(ActiveScene())) {
+        fluid->SetComputeEnabled(ActiveScene(), gpuFluid);
+        if (!gpuFluid)
+            fluid->CollectRenderParticles(ActiveScene(), m_fluidScratchParticles);
+        fluid->CollectDomainSnapshots(ActiveScene(), m_fluidDomainSnapshots);
+    }
+    if (m_fluidColliderScratch.size() < m_fluidDomainSnapshots.size())
+        m_fluidColliderScratch.resize(m_fluidDomainSnapshots.size());
+    for (usize d = 0; d < m_fluidDomainSnapshots.size(); ++d) {
+        const auto& domain = m_fluidDomainSnapshots[d];
+        auto& colliders = m_fluidColliderScratch[d];
+        colliders.clear();
+        CollectFluidColliders(ActiveScene(), domain.boundsMin, domain.boundsMax, colliders);
+        AppendFluidFlowRegions(ActiveScene(), domain.boundsMin, domain.boundsMax, colliders);
+        FluidDomainView view{domain.initialPositions, domain.count, domain.capacity,
+            domain.identity, domain.boundsMin, domain.boundsMax, domain.color, domain.radius,
+            domain.spacing, domain.smoothingRadius, domain.mass, domain.restDensity,
+            domain.iterations, domain.fixedStep,
+            m_materials ? ReadFluidWaterOptics(*m_materials, domain.surfaceMaterial) : FluidWaterOptics{}};
+        view.colliders = colliders.data();
+        view.colliderCount = static_cast<u32>(colliders.size());
+        m_fluidDomainViews.push_back(view);
+    }
+    // Fluid ocean: GPU spectral wave surface (first enabled FluidOcean).
+    // The ocean clock and wave spectrum are owned by the fluid system (shared
+    // with buoyancy); the renderer only draws them.
+    m_oceanView = OceanView{};
+    {
+        const Fluid::FluidSceneSystem* fluidSystem =
+            m_runner.PlayScene() ? Fluid::ActiveFluidSystem(ActiveScene()) : &m_fluidPreviewSystem;
+        const Fluid::FluidOceanService* service = fluidSystem ? fluidSystem->Ocean(ActiveScene()) : nullptr;
+        auto oceans = ActiveScene().Registry().view<const Fluid::FluidOceanComponent, const TransformComponent>();
+        for (Entity e : oceans) {
+            const auto& oc = oceans.get<const Fluid::FluidOceanComponent>(e);
+            if (!oc.enabled || !service || service->Spectrum().empty()) continue;
+            m_oceanView.enabled = true;
+            m_oceanView.waterLevel = service->WaterLevel();
+            m_oceanView.time = service->Time();
+            m_oceanView.initialSpectrum = service->Spectrum().data();
+            m_oceanView.spectrumKey = service->SpectrumKey();
+            m_oceanView.spectrumResolution = Fluid::kOceanResolution;
+            for (u32 c = 0; c < Fluid::kOceanCascades && c < 4; ++c)
+                m_oceanView.cascadeLengths[c] = Fluid::kOceanCascadeLengths[c];
+            m_oceanView.depth = std::max(oc.waterDepth, 0.0f);
+            m_oceanView.choppiness = std::clamp(oc.choppiness, 0.0f, 2.5f);
+            m_oceanView.foamAmount = std::max(oc.whitecaps, 0.0f);
+            m_oceanView.reflectionIntensity = oc.reflectionIntensity;
+            if (m_materials) {
+                WaterMaterialExtras extras;
+                m_oceanView.optics = ReadFluidWaterOptics(*m_materials, oc.surfaceMaterial, &extras);
+                m_oceanView.contactFoamWidth = extras.contactFoamWidth;
+                m_oceanView.contactFoamStrength = extras.contactFoamStrength;
+            }
+            // Water interaction: impacts (entry rings), then objects cutting
+            // the surface (ripples, waterline foam, wakes).
+            for (const Fluid::OceanImpact& hit : service->Impacts()) {
+                if (m_oceanView.interactorCount >= OceanView::kMaxInteractors) break;
+                auto& it = m_oceanView.interactors[m_oceanView.interactorCount++];
+                it.positionRadius = {hit.position.x, hit.position.y, hit.position.z, hit.radius};
+                it.velocityImmersion = {hit.strength, 0.0f, 0.0f, 0.0f};
+                it.params = {0.0f, 0.0f, 0.0f, hit.age};
+            }
+            for (const Fluid::OceanWakeSource& w : service->WakeSources()) {
+                if (m_oceanView.interactorCount >= OceanView::kMaxInteractors) break;
+                auto& it = m_oceanView.interactors[m_oceanView.interactorCount++];
+                it.positionRadius = {w.position.x, w.position.y, w.position.z, w.radius};
+                it.velocityImmersion = {w.velocity.x, w.velocity.y, w.velocity.z, w.immersion};
+                it.params = {w.ripple, w.wake, w.foam, -1.0f};
+            }
+            m_oceanView.foamThreshold = std::clamp(oc.foamThreshold, -1.0f, 1.0f);
+            m_oceanView.foamLifetime = std::clamp(oc.foamLifetime, 0.1f, 20.0f);
+            m_oceanView.foamColor = oc.foamColor;
+            m_oceanView.foamDetailScale = std::clamp(oc.foamDetailScale, 0.1f, 10.0f);
+            m_oceanView.sunGlitter = std::max(oc.sunGlitter, 0.0f);
+            m_oceanView.subsurface = std::max(oc.subsurfaceScattering, 0.0f);
+            m_oceanView.normalStrength = std::clamp(oc.normalStrength, 0.0f, 3.0f);
+            m_oceanView.horizonFogDistance = std::max(oc.horizonFogDistance, 100.0f);
+            break;
+        }
+    }
+    // Waterscape shallow-water regions: the fluid system prepares grid, bed,
+    // sources and clock; the renderer simulates them on the GPU and its
+    // read-back (a few frames old) feeds buoyancy / gameplay queries.
+    m_shallowWaterViews.clear();
+    {
+        Fluid::FluidSceneSystem* fluidSystem =
+            m_runner.PlayScene() ? Fluid::ActiveFluidSystem(ActiveScene()) : &m_fluidPreviewSystem;
+        Fluid::FluidOceanService* service = fluidSystem ? fluidSystem->Water(ActiveScene()) : nullptr;
+        SceneRenderer* waterRenderer = m_renderer ? m_renderer->GetSceneRenderer() : nullptr;
+        if (service && !service->Shallow().Empty()) {
+            for (const Fluid::ShallowWaterRegion& region : service->Shallow().Regions()) {
+                u64 readKey = 0;
+                if (waterRenderer && waterRenderer->ReadShallowWater(region.identity, m_shallowWaterReadback, readKey))
+                    service->Shallow().SetReadback(region.identity, readKey, m_shallowWaterReadback.data(),
+                                                   m_shallowWaterReadback.size());
+            }
+            for (const Fluid::ShallowWaterRegion& region : service->Shallow().Regions()) {
+                if (m_shallowWaterViews.size() >= 4) break;
+                if (region.grid.nx < 2 || region.grid.nz < 2 || region.bed.size() != region.grid.Cells() ||
+                    region.initialState.size() != region.grid.Cells())
+                    continue;
+                ShallowWaterView view;
+                view.identity = region.identity;
+                view.resetKey = region.resetKey;
+                view.bedKey = region.bedKey;
+                view.nx = region.grid.nx;
+                view.nz = region.grid.nz;
+                view.cellSize = region.grid.cellSize;
+                view.origin = region.grid.origin;
+                view.initialState = region.initialState.data();
+                view.bed = region.bed.data();
+                view.time = region.time;
+                view.maxWaveSpeed = region.maxWaveSpeed;
+                view.manning = region.params.manning;
+                view.openEdges = region.params.openEdges;
+                view.foamAmount = region.foamAmount;
+                view.foamColor = region.foamColor;
+                if (m_materials) {
+                    WaterMaterialExtras extras;
+                    view.optics = ReadFluidWaterOptics(*m_materials, region.surfaceMaterial, &extras);
+                    view.contactFoamWidth = extras.contactFoamWidth;
+                    view.contactFoamStrength = extras.contactFoamStrength;
+                }
+                for (const Fluid::ShallowWaterSource& s : region.sources) {
+                    if (view.sourceCount >= ShallowWaterView::kMaxSources) break;
+                    // The GPU covers the same cells as the CPU rule, so it
+                    // needs their count (exact inflow volume).
+                    bool nearest = false;
+                    Fluid::ShallowWaterSourceCells(region.grid, s, m_shallowSourceCells, &nearest);
+                    if (m_shallowSourceCells.empty()) continue;
+                    auto& out = view.sources[view.sourceCount++];
+                    out.centreHalf = {s.centre.x, s.centre.y, s.halfExtents.x, s.halfExtents.y};
+                    out.flow = {s.rate, s.velocity.x, s.velocity.y, s.drain ? 1.0f : 0.0f};
+                    out.axisCount = {s.axis.x, s.axis.y, static_cast<f32>(m_shallowSourceCells.size()),
+                                     nearest ? 1.0f : 0.0f};
+                }
+                const f32 minX = region.grid.origin.x - 0.5f * region.grid.cellSize;
+                const f32 minZ = region.grid.origin.y - 0.5f * region.grid.cellSize;
+                const f32 maxX = minX + region.grid.nx * region.grid.cellSize;
+                const f32 maxZ = minZ + region.grid.nz * region.grid.cellSize;
+                for (const Fluid::OceanWakeSource& w : service->WakeSources()) {
+                    if (view.moverCount >= ShallowWaterView::kMaxMovers) break;
+                    if (w.position.x + w.radius < minX || w.position.x - w.radius > maxX ||
+                        w.position.z + w.radius < minZ || w.position.z - w.radius > maxZ)
+                        continue;
+                    auto& out = view.movers[view.moverCount++];
+                    out.positionRadius = {w.position.x, w.position.y, w.position.z, w.radius};
+                    out.velocityImmersion = {w.velocity.x, w.velocity.y, w.velocity.z, w.immersion};
+                }
+                m_shallowWaterViews.push_back(view);
+            }
+        }
+    }
+    if (!m_fluidDomainViews.empty()) {
+        static bool reportedFluidScene = false;
+        if (!reportedFluidScene) {
+            LUMA_LOG_INFO("Editor", "Fluid viewport scene: {} domains, {} particles, GPU compute {}",
+                          m_fluidDomainViews.size(), m_fluidDomainViews.front().initialCount,
+                          gpuFluid ? "enabled" : "unavailable");
+            reportedFluidScene = true;
+        }
+    }
     m_lumexRenderSprites.reserve(m_lumexScratchSprites.size());
+    SceneRenderer* lumeXRenderer = m_renderer ? m_renderer->GetSceneRenderer() : nullptr;
+    const auto& lumexGlobal = LumeX::LumeXProjectSettings::Global();
+    LumeXVolumetricSettings volSettings;
+    volSettings.enabled = lumexGlobal.enableVolumetricEffects;
+    volSettings.volumeResolution = lumexGlobal.volumetricMaxResolution;
+    volSettings.resolutionScale = lumexGlobal.volumetricResolutionScale;
+    volSettings.temporalAccumulation = lumexGlobal.enableVolumetricTemporal;
+    volSettings.lodDistance = lumexGlobal.volumetricLodDistance;
+    volSettings.memoryBudgetMB = lumexGlobal.volumetricMemoryBudgetMB;
+    volSettings.gpuBudgetMs = lumexGlobal.volumetricGpuBudgetMs;
+    bool hasVolSettings = false;
+    std::map<const LumeX::LumeXEmitterAsset*, std::pair<MeshHandle, MaterialHandle>> meshEmitters;
+    u32 meshParticleCount = 0;
     for (const auto& sp : m_lumexScratchSprites) {
+        const auto* config = sp.emitterConfig;
+        auto resolveEmitter = [&](bool loadMesh) -> std::pair<MeshHandle, MaterialHandle> {
+            if (!lumeXRenderer || !config) return {kInvalidHandle, kDefaultMaterialHandle};
+            auto [it, inserted] = meshEmitters.try_emplace(config);
+            if (inserted) {
+                if (loadMesh && !config->meshPath.empty() && config->meshPath != "/Engine/BasicShapes/Cube.lumesh")
+                    m_bridge.EnsureMesh(config->meshPath, *lumeXRenderer, m_assetPaths, &m_assetRegistry);
+                if (!config->materialPath.empty())
+                    m_bridge.EnsureMaterial(config->materialPath, *lumeXRenderer, *m_materials);
+                it->second = {(!loadMesh || config->meshPath.empty() || config->meshPath == "/Engine/BasicShapes/Cube.lumesh")
+                                  ? kInvalidHandle : m_bridge.MeshHandleFor(config->meshPath),
+                              config->materialPath.empty() ? kDefaultMaterialHandle
+                                                           : m_bridge.HandleFor(config->materialPath)};
+            }
+            return it->second;
+        };
+        if (sp.renderer == LumeX::RendererKind::Mesh) {
+            if (!lumeXRenderer || !config || config->meshPath.empty() || meshParticleCount >= 2048)
+                continue;
+            const auto [mh, math] = resolveEmitter(true);
+            const bool builtinCube = config->meshPath == "/Engine/BasicShapes/Cube.lumesh";
+            if (!builtinCube && mh == kInvalidHandle) continue;
+            LumeXMeshParticle inst;
+            const Math::Vec3 scale{std::max(0.005f, sp.size.x),
+                                   std::max(0.005f, sp.size.y),
+                                   std::max(0.005f, sp.size.x)};
+            inst.model = Math::Translate(sp.position) *
+                         Math::RotateZ(sp.rotation3D.z) * Math::RotateY(sp.rotation3D.y) * Math::RotateX(sp.rotation3D.x) *
+                         Math::Scale(scale);
+            inst.mesh = mh;
+            inst.primitive = MeshPrimitive::Cube;
+            inst.material = math;
+            inst.color = sp.color;
+            inst.castShadows = config->meshCastShadows;
+            inst.receiveLighting = config->meshReceiveLighting;
+            m_lumexMeshParticles.push_back(inst);
+            ++meshParticleCount;
+            continue;
+        }
+        if (sp.renderer == LumeX::RendererKind::Volumetric && lumexGlobal.enableVolumetricEffects) {
+            const auto [mh, math] = resolveEmitter(false);
+            LumeXVolumetricParticle volP;
+            volP.position = sp.position;
+            volP.radius = std::max(0.05f, std::max(sp.size.x, sp.size.y) * 0.5f * (config ? config->volumetricRadiusMultiplier : 1.0f));
+            volP.anisotropicScale = sp.anisotropicScale;
+            volP.density = sp.density;
+            volP.color = sp.color;
+            volP.emission = sp.emission;
+            volP.temperature = sp.temperature;
+            volP.normalizedAge = sp.normalizedAge;
+            volP.falloffMode = config ? static_cast<u32>(config->volumetricDensityFalloff) : 0u;
+            volP.noiseStrength = config ? config->volumetricNoiseStrength : 0.35f;
+            volP.noiseFrequency = config ? config->volumetricNoiseFrequency : 1.5f;
+            volP.material = math;
+            m_lumexVolumetricParticles.push_back(volP);
+            if (config && !hasVolSettings) {
+                hasVolSettings = true;
+                volSettings.volumeResolution = std::min(lumexGlobal.volumetricMaxResolution, config->volumetricResolution);
+                volSettings.rayMarchSteps = config->volumetricRayMarchSteps;
+                volSettings.maxRayDistance = config->volumetricMaxRayDistance;
+                volSettings.scatteringStrength = config->volumetricScatteringStrength;
+                volSettings.absorptionStrength = config->volumetricAbsorptionStrength;
+                volSettings.emissionMultiplier = config->volumetricEmissionMultiplier;
+                volSettings.anisotropy = config->volumetricAnisotropy;
+                volSettings.shadowQuality = static_cast<u32>(config->volumetricShadowQuality);
+                volSettings.noiseStrength = config->volumetricNoiseStrength;
+                volSettings.noiseFrequency = config->volumetricNoiseFrequency;
+                volSettings.temporalAccumulation = config->volumetricTemporalAccumulation && lumexGlobal.enableVolumetricTemporal;
+                volSettings.distanceLod = config->volumetricDistanceLod;
+                volSettings.lodDistance = config->volumetricLodDistance;
+            }
+            continue;
+        }
+        if (sp.renderer == LumeX::RendererKind::Ribbon ||
+            sp.renderer == LumeX::RendererKind::Trail ||
+            sp.renderer == LumeX::RendererKind::Beam) continue;
+        const auto [mh, math] = resolveEmitter(false);
         LumeXSpriteParticle rp;
         rp.position = sp.position;
         rp.normalizedAge = sp.normalizedAge;
@@ -4302,10 +4970,56 @@ SceneView EditorScreen::BuildSceneView() {
         rp.size = sp.size;
         rp.rotation = sp.rotation;
         rp.seed = 0.0f;
+        rp.material = math;
+        rp.flipbookCols = config ? config->flipbookCols : 1u;
+        rp.flipbookRows = config ? config->flipbookRows : 1u;
+        rp.flipbookFps = config ? config->flipbookFps : 12.0f;
+        rp.subImageIndex = sp.subImageIndex;
+        if (config && lumeXRenderer)
+            rp.spriteMaterial = m_lumexSpriteMaterials.IndexFor(*config, math, m_bridge, *lumeXRenderer, m_assetPaths);
         m_lumexRenderSprites.push_back(rp);
+    }
+    m_lumexRenderSprites.reserve(m_lumexRenderSprites.size() + m_fluidScratchParticles.size());
+    for (const auto& particle : m_fluidScratchParticles) {
+        LumeXSpriteParticle sprite;
+        sprite.position = particle.position;
+        sprite.normalizedAge = 0.0f;
+        sprite.color = Math::Vec4{particle.color.x, particle.color.y, particle.color.z, 0.82f};
+        sprite.size = {particle.radius * 2.0f, particle.radius * 2.0f};
+        sprite.rotation = 0.0f;
+        sprite.seed = 0.0f;
+        sprite.material = kDefaultMaterialHandle;
+        sprite.flipbookCols = 1;
+        sprite.flipbookRows = 1;
+        sprite.flipbookFps = 0.0f;
+        m_lumexRenderSprites.push_back(sprite);
+    }
+    std::vector<LumeX::RenderParticleSegment> segs;
+    LumeX::BuildRenderSegments(m_lumexScratchSprites, segs);
+    for (const auto& s : segs) {
+        LumeXSegmentParticle lsp;
+        lsp.start = s.start;
+        lsp.end = s.end;
+        lsp.color = s.color;
+        lsp.width = s.width;
+        m_lumexSegmentParticles.push_back(lsp);
     }
     scene.particles = m_lumexRenderSprites.data();
     scene.particleCount = static_cast<u32>(m_lumexRenderSprites.size());
+    scene.spriteMaterials = m_lumexSpriteMaterials.Materials().data();
+    scene.spriteMaterialCount = static_cast<u32>(m_lumexSpriteMaterials.Materials().size());
+    scene.fluidDomains = m_fluidDomainViews.data();
+    scene.fluidDomainCount = static_cast<u32>(m_fluidDomainViews.size());
+    scene.ocean = m_oceanView;
+    scene.shallowWater = m_shallowWaterViews.empty() ? nullptr : m_shallowWaterViews.data();
+    scene.shallowWaterCount = static_cast<u32>(m_shallowWaterViews.size());
+    scene.meshParticles = m_lumexMeshParticles.data();
+    scene.meshParticleCount = static_cast<u32>(m_lumexMeshParticles.size());
+    scene.segmentParticles = m_lumexSegmentParticles.data();
+    scene.segmentParticleCount = static_cast<u32>(m_lumexSegmentParticles.size());
+    scene.volumetricParticles = m_lumexVolumetricParticles.data();
+    scene.volumetricParticleCount = static_cast<u32>(m_lumexVolumetricParticles.size());
+    scene.volumetricSettings = volSettings;
     if (!vp.showBloom) scene.postProcess.bloomEnabled = false;
     if (!vp.showEyeAdaptation) scene.postProcess.autoExposure = false;
 
@@ -4451,6 +5165,9 @@ SceneView EditorScreen::BuildSceneView() {
         m_navigationSurface.clear();
     }
 
+    // Ribbon, Trail, and Beam segments are now rendered via scene.segmentParticles
+    // on the GPU ParticleRibbon pipeline. Keep overlay surfaces for navmesh only.
+
     // Overlay lines: the gizmo plus DebugDraw overlay shapes; depth-tested
     // DebugDraw shapes go to SceneView::lines (editor tools and PIE systems).
     m_overlayLines.clear();
@@ -4583,6 +5300,38 @@ SceneView EditorScreen::BuildSceneView() {
             }
         }
     }
+    // Selected Waterscape river / lake: its spline (control points, centre
+    // line and river banks) so the shape can be edited from the Inspector.
+    if (!landscapeMode && !m_runner.PlayScene() && ActiveScene().IsValid(m_selected)) {
+        const auto* sw = ActiveScene().Registry().try_get<Fluid::FluidShallowWaterComponent>(m_selected);
+        const auto* stf = ActiveScene().Registry().try_get<TransformComponent>(m_selected);
+        if (sw && stf && sw->shape != static_cast<u32>(Fluid::ShallowWaterShape::Rectangle)) {
+            auto& dd = DebugDrawer();
+            const bool river = sw->shape == static_cast<u32>(Fluid::ShallowWaterShape::River);
+            const std::vector<Vec3> poly = Fluid::ShallowWaterSplinePolyline(*sw, stf->position);
+            const Vec3 lineColor{0.25f, 0.8f, 1.0f}, bankColor{0.15f, 0.45f, 0.7f};
+            const f32 hw = 0.5f * std::max(sw->width, 0.2f);
+            for (usize i = 0; i + 1 < poly.size(); ++i) {
+                dd.Line(poly[i], poly[i + 1], lineColor, DebugDraw::Mode::Overlay);
+                if (!river) continue;
+                Vec3 t = poly[i + 1] - poly[i];
+                t.y = 0.0f;
+                const f32 len = std::sqrt(t.x * t.x + t.z * t.z);
+                if (len < 1e-5f) continue;
+                const Vec3 side{-t.z / len * hw, 0.0f, t.x / len * hw};
+                dd.Line(poly[i] + side, poly[i + 1] + side, bankColor, DebugDraw::Mode::Overlay);
+                dd.Line(poly[i] - side, poly[i + 1] - side, bankColor, DebugDraw::Mode::Overlay);
+            }
+            for (usize i = 0; i < sw->splinePoints.size(); ++i) {
+                const Vec3 p = stf->position + sw->splinePoints[i];
+                const f32 s = 0.35f;
+                const Vec3 c = i == 0 && river ? Vec3{0.3f, 1.0f, 0.4f} : Vec3{1.0f, 0.85f, 0.2f};
+                dd.Line(p - Vec3{s, 0.0f, 0.0f}, p + Vec3{s, 0.0f, 0.0f}, c, DebugDraw::Mode::Overlay);
+                dd.Line(p - Vec3{0.0f, 0.0f, s}, p + Vec3{0.0f, 0.0f, s}, c, DebugDraw::Mode::Overlay);
+                dd.Line(p, p + Vec3{0.0f, 2.0f * s, 0.0f}, c, DebugDraw::Mode::Overlay);
+            }
+        }
+    }
     const auto& debugOverlay = DebugDrawer().Lines(DebugDraw::Mode::Overlay);
     m_overlayLines.insert(m_overlayLines.end(), debugOverlay.begin(), debugOverlay.end());
     if (!m_overlayLines.empty()) {
@@ -4616,6 +5365,19 @@ void EditorScreen::SetEditorIcons(const IconSet& icons) {
     }
 }
 
+void EditorScreen::TickSimulation(f64 seconds) {
+    if (!m_runner.PlayScene()) return;
+    // Roll the frame's input (this frame's platform events were already fed in
+    // FeedEvent) so gameplay sees fresh pressed-edges and mouse delta, then tick.
+    Input::Runtime().NewFrame();
+    // Player-controlled characters read the same default bindings as the
+    // built-in ControllerSystem (WASD / arrows).
+    const Input::KeyActionMap& map = Input::KeyActionMap::Default();
+    SetPlayMovementInput(map.Axis(Input::Runtime(), "MoveForward"),
+                         map.Axis(Input::Runtime(), "MoveRight"));
+    m_runner.Tick(seconds);
+}
+
 void EditorScreen::BeginPlay() {
     if (m_runner.PlayScene()) {
         m_runner.SetPaused(false);
@@ -4647,7 +5409,49 @@ void EditorScreen::BeginPlay() {
     m_outlinerPanel.ClearSelection();
     m_bridge.ClearPlacementPreview();
     m_bridge.ResetRootMotion();
+    SpawnDefaultPlayCamera();
+    m_warnedNoGameCamera = false;
+    Input::Runtime().Reset();  // no held keys/stale mouse delta leak into the run
     LUMA_LOG_INFO("Scene", "Started Play in Editor");
+}
+
+// A scene with no camera is still playable: like a default pawn, Play gets a
+// transient camera at the editor viewpoint (the play copy only; the authored
+// scene is untouched). It gets a fly controller unless a player-controlled
+// character already owns the movement keys.
+void EditorScreen::SpawnDefaultPlayCamera() {
+    using namespace Math;
+    Scene* play = m_runner.PlayScene();
+    if (play == nullptr) return;
+    auto& reg = play->Registry();
+    auto cameras = reg.view<const CameraComponent>();
+    if (cameras.begin() != cameras.end()) return;
+
+    const Entity e = play->CreateEntity("Play Camera");
+    // Pose of the editor's orbit camera (as BuildSceneView builds m_view).
+    // Transform = RotateY(yaw) * RotateX(pitch) looks down -Z, so
+    // forward = (-cos(p) sin(y), sin(p), -cos(p) cos(y)).
+    const Vec3 eye(m_camTarget.x + m_camDistance * std::cos(m_camPitch) * std::sin(m_camYaw),
+                   m_camTarget.y + m_camDistance * std::sin(m_camPitch),
+                   m_camTarget.z + m_camDistance * std::cos(m_camPitch) * std::cos(m_camYaw));
+    const Vec3 forward = Normalize(m_camTarget - eye);
+    TransformComponent tf;
+    tf.position = eye;
+    tf.rotationEuler = Vec3(Degrees(std::asin(std::clamp(forward.y, -1.0f, 1.0f))),
+                            Degrees(std::atan2(-forward.x, -forward.z)), 0.0f);
+    reg.emplace_or_replace<TransformComponent>(e, tf);
+    CameraComponent cam;
+    cam.fovYDegrees = Degrees(m_fovY);
+    cam.nearZ = m_nearZ;
+    cam.farZ = m_farZ;
+    cam.primary = true;
+    reg.emplace_or_replace<CameraComponent>(e, cam);
+
+    bool playerCharacter = false;
+    for (Entity c : reg.view<const CharacterControllerComponent>())
+        playerCharacter |= reg.get<const CharacterControllerComponent>(c).playerControlled;
+    if (!playerCharacter) reg.emplace_or_replace<ControllerComponent>(e);
+    LUMA_LOG_INFO("Scene", "Scene has no camera; Play uses a transient camera at the editor view");
 }
 
 void EditorScreen::StopPlay() {
@@ -4666,6 +5470,7 @@ void EditorScreen::StopPlay() {
     m_selected = m_authoringScene.IsValid(m_authoringSelected) ? m_authoringSelected : kNullEntity;
     m_clipboard = std::move(m_authoringClipboard);
     m_nextNumber = m_authoringNextNumber;
+    Input::Runtime().Reset();
     LUMA_LOG_INFO("Scene", "Stopped Play in Editor");
 }
 
@@ -4692,6 +5497,7 @@ void EditorScreen::RegisterEditorUi() {
     reg.Add(menus.RegisterMenu({"Edit", "Edit", 100, "Engine"}));
     reg.Add(menus.RegisterMenu({"Assets", "Assets", 200, "Engine"}));
     reg.Add(menus.RegisterMenu({"Tools", "Tools", 800, "Engine"}));  // plugin tools
+    reg.Add(menus.RegisterMenu({"LumeX", "LumeX", 850, "Engine"}));
     reg.Add(menus.RegisterMenu({"Window", "Window", 900, "Engine"}));
 
     auto entry = [](std::string id, std::string menu, std::string section, std::string label,
@@ -4947,12 +5753,81 @@ void EditorScreen::RegisterEditorUi() {
     reg.Add(Editor::Panels::RegisterInputPage(Editor::SettingsPages(), m_input));
     reg.Add(Editor::Panels::RegisterTimePage(Editor::SettingsPages(), m_time));
     reg.Add(Editor::Panels::RegisterNavigationPage(Editor::SettingsPages(), m_navigation));
+    reg.Add(Editor::Panels::RegisterLumeXPage(Editor::SettingsPages()));
     EditorPlugins::RegisterPluginsWindow(reg, menus, [this] { OpenPluginsWindow(); });
     CodeEditor::RegisterCodeEditorWindow(reg, menus, [this] { OpenCodeEditor(); });
     {
         MenuEntryDesc e = entry("Tools.XGraph", "Tools", "Programming", "XGraph", "Graph", 101,
                                 [this] { OpenXGraphEditor(); });
         e.tooltip = "Open the XGraph visual-scripting editor.";
+        reg.Add(menus.RegisterEntry(std::move(e)));
+    }
+    {
+        MenuEntryDesc e = entry("LumeX.NewEffect", "LumeX", "Create", "New LumeX Effect", "Plus", 0,
+                                [this] { CreateLumeXAsset(m_contentBrowser.CurrentFolder()); });
+        e.tooltip = "Create a .lumex particle system in the current Content Browser folder.";
+        e.isEnabled = hasProject;
+        reg.Add(menus.RegisterEntry(std::move(e)));
+    }
+    {
+        MenuEntryDesc e = entry("LumeX.OpenSelected", "LumeX", "Open", "Open Selected Effect", "Browse", 10,
+                                [this] {
+            if (const AssetData* data = m_assetRegistry.Lookup(m_contentBrowser.Selected())) {
+                if (data->extension == ".lumex" || data->extension == ".lmuex")
+                    OpenLumeXEditor(data->packagePath);
+            }
+        });
+        e.tooltip = "Open the Content Browser's selected .lumex asset in the LumeX Editor.";
+        e.isEnabled = [this] {
+            const AssetData* data = m_assetRegistry.Lookup(m_contentBrowser.Selected());
+            return data && (data->extension == ".lumex" || data->extension == ".lmuex");
+        };
+        reg.Add(menus.RegisterEntry(std::move(e)));
+    }
+    {
+        MenuEntryDesc e = entry("LumeX.SaveActive", "LumeX", "Open", "Save Active Effect", "Save", 20,
+                                [this] {
+            if (auto* editor = ActiveLumeXEditor()) editor->SaveFile();
+        });
+        e.shortcut = "Ctrl+S";
+        e.isEnabled = [this] { return ActiveLumeXEditor() != nullptr; };
+        reg.Add(menus.RegisterEntry(std::move(e)));
+    }
+    {
+        MenuEntryDesc e = entry("LumeX.CompileActive", "LumeX", "Open", "Compile Active Effect",
+                                "Refresh", 30, [this] {
+            if (auto* editor = ActiveLumeXEditor()) editor->CompileNow();
+        });
+        e.isEnabled = [this] { return ActiveLumeXEditor() != nullptr; };
+        reg.Add(menus.RegisterEntry(std::move(e)));
+    }
+    {
+        MenuEntryDesc e = entry("LumeX.PlayActive", "LumeX", "Preview", "Play / Pause Active Effect",
+                                "Play", 40, [this] {
+            if (auto* editor = ActiveLumeXEditor()) editor->PlayPause();
+        });
+        e.shortcut = "Space";
+        e.isEnabled = [this] { return ActiveLumeXEditor() != nullptr; };
+        reg.Add(menus.RegisterEntry(std::move(e)));
+    }
+    {
+        MenuEntryDesc e = entry("LumeX.ResetLayout", "LumeX", "Layout", "Reset Active Layout",
+                                "Reset", 50, [this] {
+            if (auto* editor = ActiveLumeXEditor()) editor->ResetLayout();
+        });
+        e.isEnabled = [this] { return ActiveLumeXEditor() != nullptr; };
+        reg.Add(menus.RegisterEntry(std::move(e)));
+    }
+    {
+        MenuEntryDesc e = entry("LumeX.OpenExplosion", "LumeX", "Samples", "Open FX_Explosion_LX",
+                                "Play", 60, [this] {
+            if (!m_project) return;
+            const auto sample = m_project->AssetsDir() / "Samples" / "FX_Explosion_LX.lumex";
+            if (std::filesystem::exists(sample)) OpenLumeXEditor(sample);
+            else LUMA_USER_ERROR("LumeX", "Sample not found: {}", sample.string());
+        });
+        e.tooltip = "Open the five-emitter reference explosion system.";
+        e.isEnabled = hasProject;
         reg.Add(menus.RegisterEntry(std::move(e)));
     }
     m_pluginsWindow.openUrl = [](std::string_view url) { OpenExternal(std::string(url)); };
@@ -5170,7 +6045,64 @@ Renderer2::DeferredSceneView EditorScreen::BuildDeferredSceneView(u32 width,
     deferredScene.sceneData = &rhiScene;
     deferredScene.lightingParams = &rhiScene.lighting;
 
+    // During Play, render through the scene's game camera so the viewport shows
+    // the actual game view (the editor fly camera returns on Stop). The camera
+    // transform animates as gameplay moves it.
+    if (m_runner.PlayScene() && m_viewGameCamera) {
+        ApplyGameCameraView(deferredScene, vpW, vpH);
+    }
+
     return deferredScene;
+}
+
+bool EditorScreen::ApplyGameCameraView(Renderer2::DeferredSceneView& view, u32 width,
+                                       u32 height) {
+    using namespace Math;
+    Scene* scene = m_runner.PlayScene();
+    if (scene == nullptr) return false;
+    auto& reg = scene->Registry();
+
+    // The primary camera (first flagged `primary`, else the first camera).
+    Entity camera = kNullEntity;
+    for (Entity e : reg.view<const CameraComponent, const TransformComponent>()) {
+        if (reg.get<const CameraComponent>(e).primary) {
+            camera = e;
+            break;
+        }
+        if (camera == kNullEntity) camera = e;
+    }
+    if (camera == kNullEntity) {
+        if (!m_warnedNoGameCamera) {
+            LUMA_USER_WARN("Scene",
+                           "Play has no camera to view through; showing the editor "
+                           "camera. Add a Camera to the scene for the game view.");
+            m_warnedNoGameCamera = true;
+        }
+        return false;
+    }
+
+    const auto& tf = reg.get<const TransformComponent>(camera);
+    const auto& cam = reg.get<const CameraComponent>(camera);
+    const u32 vpW = width > 0 ? width : 1;
+    const u32 vpH = height > 0 ? height : 1;
+    const f32 aspect = static_cast<f32>(vpW) / static_cast<f32>(vpH);
+    const Mat4 world = tf.Matrix();
+    const Mat4 viewMatrix = Inverse(world);
+
+    view.cameraPosition = tf.position;
+    view.cameraDirection = Normalize(Vec3(-world.m[8], -world.m[9], -world.m[10]));
+    view.viewMatrix = viewMatrix;
+    view.projectionMatrix = cam.ProjectionMatrix(aspect);
+    view.viewProjectionMatrix = view.projectionMatrix * viewMatrix;
+    view.fov = Radians(cam.fovYDegrees);
+    view.nearPlane = cam.nearZ;
+    view.farPlane = cam.farZ;
+
+    // A game view hides editor-only decoration: the grid and the camera gizmo
+    // meshes (appended after the real scene instances).
+    m_deferredSceneSource.instanceCount = m_sceneInstanceCount;
+    m_deferredSceneSource.grid.enabled = false;
+    return true;
 }
 
 void EditorScreen::EnsureCameraModel() {
@@ -5780,6 +6712,11 @@ void EditorScreen::Draw(Slate::Context& ui, f32 width, f32 height) {
         }
         if (kind == "canvas") {
             std::erase_if(m_canvasEditors, [&](const auto& editor) {
+                return editor->AssetPath().generic_string() == path;
+            });
+        }
+        if (kind == "lumex") {
+            std::erase_if(m_lumexEditors, [&](const auto& editor) {
                 return editor->AssetPath().generic_string() == path;
             });
         }

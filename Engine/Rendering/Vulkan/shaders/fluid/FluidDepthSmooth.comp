@@ -1,0 +1,83 @@
+#version 450
+
+// One 2-D pass of the narrow-range filter for screen-space fluid depth (Truong
+// & Yuksel 2018, "A Narrow-Range Filter for Screen-Space Fluid Rendering";
+// threshold logic after the MIT-licensed matsuoka-601/Splash implementation).
+// Depth is eye depth, >= 1e5 = no fluid. A separable (1-D H/V) version leaves
+// rectangular block artifacts wherever the range test cuts the kernel, so the
+// kernel here is a sparse 2-D Vogel spiral of mirrored tap pairs, visited from
+// the centre outwards and rotated per pass. Per tap pair:
+//   - a sample far in front of the centre belongs to another (nearer) surface:
+//     the pair is faded out, so the kernel stays symmetric;
+//   - a sample far behind (or background) is pulled to depth + mu (1.5r), which
+//     rounds silhouettes instead of blending into what lies behind.
+// Unlike the reference, the tests are smooth ramps (no hard per-tap
+// decisions), which removes pixel speckle in the 2-D sparse kernel.
+// Run by Vulkan/Fluid/FluidDepthSmoother.cpp (ping-pong, even pass count).
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0, r32f) uniform readonly image2D src;
+layout(set = 0, binding = 1, r32f) uniform writeonly image2D dst;
+
+layout(push_constant) uniform Params {
+    ivec2 dir;          // x: pass index (spiral rotation)
+    ivec2 size;
+    float radiusScale;  // filter radius in pixels at eye depth 1
+    float range;        // particle render radius (metres)
+    float pad0, pad1;
+} pc;
+
+const float kNone = 1.0e5;
+const int kPairs = 40;
+const float kGolden = 2.39996323;
+
+float fetchDepth(ivec2 q) {
+    if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, pc.size))) return 1.0e6;
+    return imageLoad(src, q).r;
+}
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(p, pc.size))) return;
+    float depth = imageLoad(src, p).r;
+    if (depth >= kNone) {
+        imageStore(dst, p, vec4(1.0e6));
+        return;
+    }
+    float radiusPx = clamp(pc.radiusScale / max(depth, 0.05), 1.0, 48.0);
+    float sigma = radiusPx * 0.5;
+    float invTwoSigma2 = 1.0 / (2.0 * sigma * sigma);
+    // Smaller than the reference (3r / 10r): less edge roll-off, so sheets and
+    // lips stay thin instead of rounding into thick gel-like rims.
+    float mu = 1.5 * pc.range;
+    float threshold = 6.0 * pc.range;
+    float upperClamp = depth + mu;
+    float rotation = float(pc.dir.x) * 0.7853982;  // 45 degrees per pass
+
+    // The range tests are smooth ramps rather than hard cuts: hard per-tap
+    // accept/reject decisions flip between neighbouring pixels and leave
+    // pixel-level speckle in the surface normals.
+    float frontLo = depth - 1.5 * threshold, frontHi = depth - threshold;
+    float backLo = depth + 0.5 * threshold, backHi = depth + threshold;
+    float sum = depth, weights = 1.0;
+    for (int k = 0; k < kPairs; ++k) {
+        float rr = radiusPx * sqrt((float(k) + 0.5) / float(kPairs));
+        float angle = float(k) * kGolden + rotation;
+        ivec2 offset = ivec2(round(vec2(cos(angle), sin(angle)) * rr));
+        if (offset == ivec2(0)) continue;
+        float g = exp(-dot(vec2(offset), vec2(offset)) * invTwoSigma2);
+        float a = fetchDepth(p + offset);
+        float b = fetchDepth(p - offset);
+        // A sample far in front belongs to another (nearer) surface: fade the
+        // pair out (both taps, keeping the kernel symmetric).
+        float keep = min(smoothstep(frontLo, frontHi, a), smoothstep(frontLo, frontHi, b));
+        // Far behind / background: pull towards depth + mu (rounded silhouette).
+        a = mix(a, upperClamp, smoothstep(backLo, backHi, a));
+        b = mix(b, upperClamp, smoothstep(backLo, backHi, b));
+        float w = g * keep;
+        sum += (a + b) * w;
+        weights += 2.0 * w;
+    }
+    imageStore(dst, p, vec4(sum / weights));
+}

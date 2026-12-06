@@ -4,6 +4,8 @@
 #include <cmath>
 #include <unordered_set>
 
+#include "Luma/CRXSH/Water/GerstnerWaveField.hpp"
+#include "Luma/CRXSH/Water/ShallowWaterSimulator.hpp"
 #include "Luma/RHI/MeshData.h"
 #include "Luma/RHI/SceneRenderer.h"
 #include "Luma/Scene/Components.h"
@@ -14,23 +16,85 @@ namespace Luma::Waterscape {
 
 namespace {
 
+// Highest per-axis tessellation we will build for one water body. 160 keeps the
+// densest body at ~26k verts while being fine enough (~1.25 m cells) to resolve
+// the live shallow-water ripple field (also a 1.25 m grid) instead of smoothing
+// it into a flat sheet.
+constexpr u32 kMaxSurfaceRes = 160u;
+
 std::uint64_t WaterMeshKey(std::uint32_t generation, std::uint32_t entity) {
     return 0x7A7E'0000'0000'0000ull | (static_cast<std::uint64_t>(generation) << 32) |
            static_cast<std::uint64_t>(entity);
 }
 
-void BuildGridWaterMesh(const Scene& scene, Entity e, const TransformComponent& tr,
-                        const WaterBodyComponent& wb, u32 resX, u32 resZ, f64 timeSeconds,
-                        MeshData& outMesh) {
-    resX = std::clamp(resX, 2u, 96u);
-    resZ = std::clamp(resZ, 2u, 96u);
+// Samples a water body's surface by combining its Gerstner swell (built ONCE per
+// body, not per vertex) with the live shallow-water ripple heightfield. Mirrors
+// WaterscapeSystem::SampleWaterHeight/Normal but hoists the expensive wave-field
+// construction out of the per-vertex loop so high tessellation stays cheap.
+struct SurfaceField {
+    bool useGerstner = true;
+    CRXSH::Water::GerstnerWaveField gerstner;
+    const CRXSH::Water::ShallowWaterSimulator* ripples = nullptr;
+    f32 baseY = 0.0f;
 
+    static SurfaceField Build(const Scene& scene, Entity e, const WaterBodyComponent& wb,
+                              const WaterSurfaceComponent* surf, f32 baseWorldY) {
+        SurfaceField f;
+        f.baseY = baseWorldY;
+        f.useGerstner = !surf || surf->enableGerstnerWaves;
+        f.gerstner = WaterscapeSystem::BuildWaveField(wb, baseWorldY);
+        if (const auto* sys = ActiveWaterscapeSystem(const_cast<Scene&>(scene))) {
+            f.ripples = sys->ActiveRipples(scene);
+        }
+        (void)e;
+        return f;
+    }
+
+    f32 Height(f32 wx, f32 wz, f64 t) const {
+        f32 h = baseY;
+        if (useGerstner) h = gerstner.sampleHeight({wx, baseY, wz}, static_cast<CRXSH::Real>(t));
+        if (ripples) h += ripples->sampleHeight({wx, baseY, wz}, static_cast<CRXSH::Real>(t));
+        return h;
+    }
+
+    Math::Vec3 Normal(f32 wx, f32 wz, f64 t) const {
+        Math::Vec3 n{0.0f, 1.0f, 0.0f};
+        if (useGerstner) {
+            auto g = gerstner.sampleNormal({wx, baseY, wz}, static_cast<CRXSH::Real>(t));
+            n = {g.x, g.y, g.z};
+        }
+        if (ripples) {
+            auto rn = ripples->sampleNormal({wx, baseY, wz}, static_cast<CRXSH::Real>(t));
+            n.x += rn.x;
+            n.z += rn.z;
+            n.y = std::max(0.05f, n.y);
+            const f32 len = std::sqrt(Math::Dot(n, n));
+            if (len > 1e-5f) n = n * (1.0f / len);
+        }
+        return n;
+    }
+};
+
+// Adaptive tessellation: target ~1.25 m cells (matching the ripple grid) so the
+// dynamic surface reads as moving water, clamped to [requested, kMaxSurfaceRes].
+u32 AdaptiveRes(u32 requested, f32 halfExtent) {
+    const u32 byCell = static_cast<u32>(std::ceil((halfExtent * 2.0f) / 1.25f));
+    return std::clamp(std::max(requested, byCell), 2u, kMaxSurfaceRes);
+}
+
+void BuildGridWaterMesh(const Scene& scene, Entity e, const TransformComponent& tr,
+                        const WaterBodyComponent& wb, const WaterSurfaceComponent* surf,
+                        u32 resX, u32 resZ, f64 timeSeconds, MeshData& outMesh) {
     const f32 halfX = wb.infiniteExtent ? std::min(wb.boundsHalfExtents.x, 250.0f) : std::max(wb.boundsHalfExtents.x, 1.0f);
     const f32 halfZ = wb.infiniteExtent ? std::min(wb.boundsHalfExtents.z, 250.0f) : std::max(wb.boundsHalfExtents.z, 1.0f);
+
+    resX = AdaptiveRes(resX, halfX);
+    resZ = AdaptiveRes(resZ, halfZ);
 
     const Math::Mat4 worldMat = tr.Matrix();
     const f32* m = worldMat.m;
     const f32 baseWorldY = tr.position.y + wb.waterLevel;
+    const SurfaceField field = SurfaceField::Build(scene, e, wb, surf, baseWorldY);
 
     const u32 cols = resX + 1;
     const u32 rows = resZ + 1;
@@ -47,10 +111,9 @@ void BuildGridWaterMesh(const Scene& scene, Entity e, const TransformComponent& 
             const f32 lx = (u * 2.0f - 1.0f) * halfX;
             const f32 wx = m[0] * lx + m[8] * lz + m[12];
             const f32 wz = m[2] * lx + m[10] * lz + m[14];
-            const Math::Vec3 samplePt{wx, baseWorldY, wz};
-            const f32 wyWorld = WaterscapeSystem::SampleWaterHeight(scene, e, samplePt, timeSeconds);
+            const f32 wyWorld = field.Height(wx, wz, timeSeconds);
             const f32 waveOffset = wyWorld - baseWorldY;
-            const Math::Vec3 n = WaterscapeSystem::SampleWaterNormal(scene, e, samplePt, timeSeconds);
+            const Math::Vec3 n = field.Normal(wx, wz, timeSeconds);
 
             MeshVertex mv;
             mv.position = {lx, wb.waterLevel + waveOffset, lz};
@@ -80,7 +143,10 @@ void BuildGridWaterMesh(const Scene& scene, Entity e, const TransformComponent& 
 }
 
 void BuildRiverSplineMesh(const Scene& scene, Entity e, const WaterBodyComponent& wb,
-                          const WaterSplineComponent& spline, f64 timeSeconds, MeshData& outMesh) {
+                          const WaterSurfaceComponent* surf, const WaterSplineComponent& spline,
+                          f64 timeSeconds, MeshData& outMesh) {
+    const f32 baseWorldY = wb.waterLevel;
+    const SurfaceField field = SurfaceField::Build(scene, e, wb, surf, baseWorldY);
     const usize nPts = spline.controlPoints.size();
     const f32 halfW = std::max(0.5f, spline.riverWidth * 0.5f);
 
@@ -115,8 +181,8 @@ void BuildRiverSplineMesh(const Scene& scene, Entity e, const WaterBodyComponent
 
         for (int side = -1; side <= 1; side += 2) {
             const Math::Vec3 wp = p + right * (static_cast<f32>(side) * halfW);
-            const f32 wy = WaterscapeSystem::SampleWaterHeight(scene, e, wp, timeSeconds);
-            const Math::Vec3 n = WaterscapeSystem::SampleWaterNormal(scene, e, wp, timeSeconds);
+            const f32 wy = field.Height(wp.x, wp.z, timeSeconds);
+            const Math::Vec3 n = field.Normal(wp.x, wp.z, timeSeconds);
             MeshVertex mv;
             mv.position = {wp.x, wy + (p.y - wb.waterLevel), wp.z};
             mv.normal = n;
@@ -158,12 +224,19 @@ void WaterRenderBridge::Sync(Scene& scene, SceneRenderer& renderer, std::vector<
         const auto* surf = reg.try_get<WaterSurfaceComponent>(e);
         const auto* spline = reg.try_get<WaterSplineComponent>(e);
 
+        // ParticleFluid bodies have no displaced surface plane — the simulated
+        // particle fluid is the visible water. Skip the mesh (any previously
+        // built one is released by the liveness sweep below).
+        if (wb.simulationMode == WaterSimulationMode::ParticleFluid) {
+            continue;
+        }
+
         if (wb.kind == WaterBodyKind::River && spline && spline->controlPoints.size() >= 2) {
-            BuildRiverSplineMesh(scene, e, wb, *spline, timeSeconds, mesh);
+            BuildRiverSplineMesh(scene, e, wb, surf, *spline, timeSeconds, mesh);
         } else {
             const u32 rx = surf ? surf->meshResolutionX : 32u;
             const u32 rz = surf ? surf->meshResolutionZ : 32u;
-            BuildGridWaterMesh(scene, e, tr, wb, rx, rz, timeSeconds, mesh);
+            BuildGridWaterMesh(scene, e, tr, wb, surf, rx, rz, timeSeconds, mesh);
         }
 
         if (mesh.vertices.empty() || mesh.indices.empty()) continue;

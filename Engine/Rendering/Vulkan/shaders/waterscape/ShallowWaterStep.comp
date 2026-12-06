@@ -1,0 +1,177 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "ShallowWaterCommon.glsl"
+
+// One explicit step of the shallow-water equations (see ShallowWaterSolver.h):
+// HLL fluxes with hydrostatic reconstruction (Audusse et al. 2004), wall /
+// open edges, semi-implicit Manning friction, inflows, drains, bodies that
+// drag the water, and an advected foam field (white water made where the flow
+// converges - hydraulic jumps, the stagnation face of obstacles - where it
+// is supercritical (rapids) and where it shears (eddies behind obstacles)).
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(std430, set = 0, binding = 0) buffer StateA { vec4 s[]; } stateA;
+layout(std430, set = 0, binding = 3) buffer StateB { vec4 s[]; } stateB;
+layout(std430, set = 0, binding = 1) readonly buffer Bed { float z[]; } bed;
+layout(std140, set = 0, binding = 2) uniform Sources {
+    vec4 sources[48];  // [3i] centre xy, half extents zw; [3i+1] x rate, yz velocity, w drain;
+                       // [3i+2] xy box X axis, z cells covered, w 1 = nearest cell only
+    vec4 movers[32];   // [2i] xyz centre, w radius;       [2i+1] xyz velocity, w immersion
+} src;
+
+layout(push_constant) uniform Push {
+    vec4 grid;    // x nx, y nz, z cell size, w dt
+    vec4 origin;  // xy world xz of cell (0,0), z gravity, w Manning n
+    vec4 misc;    // x max speed, y foam amount, z foam decay (1/s), w -
+    uvec4 flags;  // x read buffer, y open edges, z source count, w mover count
+} pc;
+
+int NX() { return int(pc.grid.x); }
+// Ping-pong without descriptor-array indexing: branch on the push constant.
+vec4 ReadState(int idx) { return pc.flags.x == 0u ? stateA.s[idx] : stateB.s[idx]; }
+void WriteState(int idx, vec4 v) {
+    if (pc.flags.x == 0u) stateB.s[idx] = v; else stateA.s[idx] = v;
+}
+int NZ() { return int(pc.grid.y); }
+
+struct Cell { float h, hu, hv, z; };
+
+Cell Load(int i, int j) {
+    vec4 v = ReadState(j * NX() + i);
+    return Cell(v.x, v.y, v.z, bed.z[j * NX() + i]);
+}
+
+// Neighbour of `self` at (i+di, j+dj), or the ghost cell beyond the edge.
+Cell Neighbour(Cell self, int i, int j, int di, int dj) {
+    int ni = i + di, nj = j + dj;
+    if (ni >= 0 && nj >= 0 && ni < NX() && nj < NZ()) return Load(ni, nj);
+    uint edge = di > 0 ? 1u : di < 0 ? 2u : dj > 0 ? 4u : 8u;
+    Cell g = self;
+    if ((pc.flags.y & edge) == 0u) {  // wall
+        if (di != 0) g.hu = -g.hu; else g.hv = -g.hv;
+    }
+    return g;
+}
+
+vec3 Hll(float hL, float unL, float utL, float hR, float unR, float utR, float g) {
+    if (hL <= kSwDry && hR <= kSwDry) return vec3(0.0);
+    float cL = sqrt(g * hL), cR = sqrt(g * hR);
+    float sL = min(unL - cL, unR - cR);
+    float sR = max(unL + cL, unR + cR);
+    vec3 FL = vec3(hL * unL, hL * unL * unL + 0.5 * g * hL * hL, hL * unL * utL);
+    vec3 FR = vec3(hR * unR, hR * unR * unR + 0.5 * g * hR * hR, hR * unR * utR);
+    if (sL >= 0.0) return FL;
+    if (sR <= 0.0) return FR;
+    vec3 UL = vec3(hL, hL * unL, hL * utL), UR = vec3(hR, hR * unR, hR * utR);
+    return (sR * FL - sL * FR + sL * sR * (UR - UL)) / (sR - sL);
+}
+
+vec3 FaceFlux(Cell L, float unL, float utL, Cell R, float unR, float utR, float g, out float hLs, out float hRs) {
+    float zf = max(L.z, R.z);
+    hLs = max(0.0, L.h + L.z - zf);
+    hRs = max(0.0, R.h + R.z - zf);
+    return Hll(hLs, unL, utL, hRs, unR, utR, g);
+}
+
+float FoamAt(vec2 p) {  // bilinear foam of the read buffer at grid coords p
+    p = clamp(p, vec2(0.0), vec2(NX() - 1, NZ() - 1));
+    ivec2 i0 = ivec2(floor(p));
+    ivec2 i1 = min(i0 + 1, ivec2(NX() - 1, NZ() - 1));
+    vec2 t = p - vec2(i0);
+    float a = ReadState(i0.y * NX() + i0.x).w, b = ReadState(i0.y * NX() + i1.x).w;
+    float c = ReadState(i1.y * NX() + i0.x).w, d = ReadState(i1.y * NX() + i1.x).w;
+    return mix(mix(a, b, t.x), mix(c, d, t.x), t.y);
+}
+
+void main() {
+    ivec2 id = ivec2(gl_GlobalInvocationID.xy);
+    if (id.x >= NX() || id.y >= NZ()) return;
+    int i = id.x, j = id.y;
+    float g = pc.origin.z, dx = pc.grid.z, dt = pc.grid.w, k = dt / dx;
+
+    Cell c = Load(i, j);
+    float u = SwVel(c.h, c.hu), v = SwVel(c.h, c.hv);
+    float half_ = 0.5 * g * c.h * c.h;
+    vec3 du = vec3(0.0);
+    float hLs, hRs;
+    Cell e = Neighbour(c, i, j, 1, 0), w = Neighbour(c, i, j, -1, 0);
+    Cell n = Neighbour(c, i, j, 0, 1), s = Neighbour(c, i, j, 0, -1);
+    {   // x faces: normal u, tangential v; flux (mass, x-mom, z-mom)
+        vec3 Fe = FaceFlux(c, u, v, e, SwVel(e.h, e.hu), SwVel(e.h, e.hv), g, hLs, hRs);
+        float corrE = half_ - 0.5 * g * hLs * hLs;
+        vec3 Fw = FaceFlux(w, SwVel(w.h, w.hu), SwVel(w.h, w.hv), c, u, v, g, hLs, hRs);
+        float corrW = half_ - 0.5 * g * hRs * hRs;
+        du.x -= k * (Fe.x - Fw.x);
+        du.y -= k * ((Fe.y + corrE) - (Fw.y + corrW));
+        du.z -= k * (Fe.z - Fw.z);
+    }
+    {   // z faces: normal v, tangential u; flux (mass, z-mom, x-mom)
+        vec3 Fn = FaceFlux(c, v, u, n, SwVel(n.h, n.hv), SwVel(n.h, n.hu), g, hLs, hRs);
+        float corrN = half_ - 0.5 * g * hLs * hLs;
+        vec3 Fs = FaceFlux(s, SwVel(s.h, s.hv), SwVel(s.h, s.hu), c, v, u, g, hLs, hRs);
+        float corrS = half_ - 0.5 * g * hRs * hRs;
+        du.x -= k * (Fn.x - Fs.x);
+        du.z -= k * ((Fn.y + corrN) - (Fs.y + corrS));
+        du.y -= k * (Fn.z - Fs.z);
+    }
+    vec3 o = vec3(max(c.h + du.x, 0.0), c.hu + du.y, c.hv + du.z);
+    if (o.x <= kSwVelDepth) {
+        o.yz = vec2(0.0);
+    } else {
+        float speed = length(o.yz) / o.x;
+        float denom = 1.0 + dt * g * pc.origin.w * pc.origin.w * speed / pow(o.x, 4.0 / 3.0);
+        o.yz /= denom;
+    }
+
+    // Foam: carried with the flow (semi-Lagrangian), made by the flow.
+    float foamMade = 0.0;
+    float foam = FoamAt(vec2(i, j) - vec2(u, v) * dt / dx);
+    if (c.h > 0.01) {
+        float ue = SwVel(e.h, e.hu), uw = SwVel(w.h, w.hu), vn = SwVel(n.h, n.hv), vs = SwVel(s.h, s.hv);
+        float div = (ue - uw + vn - vs) / (2.0 * dx);
+        float curl = (SwVel(e.h, e.hv) - SwVel(w.h, w.hv) - SwVel(n.h, n.hu) + SwVel(s.h, s.hu)) / (2.0 * dx);
+        float speed = length(vec2(u, v));
+        float froude = speed / sqrt(g * c.h);
+        foamMade += max(-div, 0.0) * 0.6;                                 // converging: jumps, obstacles
+        foamMade += smoothstep(0.8, 1.6, froude) * min(speed, 5.0) * 0.35;  // rapids
+        foamMade += max(abs(curl) - 0.6, 0.0) * 0.15;                    // eddies
+    }
+
+    vec2 p = pc.origin.xy + vec2(i, j) * dx;
+    for (uint q = 0u; q < pc.flags.z; ++q) {
+        vec4 box = src.sources[3u * q], flow = src.sources[3u * q + 1u], axc = src.sources[3u * q + 2u];
+        // Same coverage as the CPU (ShallowWaterSourceCells): cell centres in
+        // the oriented box, or only the nearest cell.
+        if (axc.w > 0.5) {
+            if (ivec2(i, j) != ivec2(round((box.xy - pc.origin.xy) / dx))) continue;
+        } else {
+            vec2 d = p - box.xy;
+            vec2 local = vec2(dot(d, axc.xy), dot(d, vec2(-axc.y, axc.x)));
+            if (abs(local.x) > box.z || abs(local.y) > box.w) continue;
+        }
+        if (flow.w > 0.5) {
+            o *= max(0.0, 1.0 - flow.x * dt);
+        } else {
+            float cells = max(axc.z, 1.0);
+            float dh = flow.x * dt / (cells * dx * dx);
+            o += vec3(dh, dh * flow.y, dh * flow.z);
+            foamMade += 0.8;
+        }
+    }
+    for (uint q = 0u; q < pc.flags.w; ++q) {
+        vec4 pr = src.movers[2u * q], vi = src.movers[2u * q + 1u];
+        if (vi.w <= 0.0 || o.x <= kSwVelDepth) continue;
+        if (distance(p, pr.xz) > pr.w) continue;
+        float blend = min(1.0, 6.0 * vi.w * dt);
+        vec2 target = o.x * vi.xz;
+        foamMade += length(vi.xz - o.yz / o.x) * blend / max(dt, 1e-4) * 0.05;
+        o.yz += (target - o.yz) * blend;
+    }
+    if (o.x > kSwVelDepth) {
+        float speed = length(o.yz) / o.x;
+        if (speed > pc.misc.x) o.yz *= pc.misc.x / speed;
+    }
+    foam = foam * exp(-pc.misc.z * dt) + foamMade * pc.misc.y * dt;
+    foam = o.x > 0.01 ? clamp(foam, 0.0, 3.0) : 0.0;
+    WriteState(j * NX() + i, vec4(o, foam));
+}

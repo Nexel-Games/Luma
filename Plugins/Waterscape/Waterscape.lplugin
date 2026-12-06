@@ -1,0 +1,20 @@
+{
+  "FileVersion": 1,
+  "Version": 1,
+  "VersionName": "0.1.0",
+  "FriendlyName": "Waterscape",
+  "Description": "Luma's advanced water system: GPU spectral ocean, particle fluid simulation, zero-setup buoyancy, water interaction (ripples, wakes, waterline foam, impact splashes) and physically based water materials. The legacy Water System stays the always-on default; enable Waterscape for advanced water simulation.",
+  "Category": "Simulation",
+  "CreatedBy": "Brickstar Games",
+  "CreatedByURL": "",
+  "DocsURL": "",
+  "SupportURL": "",
+  "EngineVersion": ">=0.1.0 <1.0.0",
+  "EnabledByDefault": false,
+  "CanContainContent": false,
+  "IsBetaVersion": true,
+  "IsExperimentalVersion": false,
+  "Installed": false,
+  "SupportedTargetPlatforms": ["Windows"],
+  "Modules": []
+}

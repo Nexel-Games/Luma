@@ -51,6 +51,7 @@ add_executable(LumaTests
     Serialization/ReflectionTests.cpp
     Settings/ProjectSettingsDataTests.cpp
     Scene/SceneSerializerTests.cpp
+    Scene/ControllerSystemTests.cpp
     Scene/PrefabTests.cpp
     Scene/MeshRendererSerializationTests.cpp
     Scene/LightComponentSerializationTests.cpp
@@ -138,11 +139,15 @@ add_executable(LumaTests
     XGraph/XGraphRegistryTests.cpp
     XGraph/XGraphCoreAndValidationTests.cpp
     XGraph/XGraphDemoGraphsTests.cpp
+XGraph/XGraphPinNameContractTests.cpp
     XGraph/XGraphEditorModelTests.cpp
     Waterscape/WaterscapeTests.cpp
+    Fluid/FluidTests.cpp
     Lumenite/LumeniteTests.cpp
+    Lumenite/LuminiteRtSdkTests.cpp
     ParticleCore/ParticleCoreTests.cpp
     LumeX/LumeXTests.cpp
+    LumeXEditor/LumeXEditorTests.cpp
     XGraph/XGraphBindingTests.cpp
     XGraph/XGraphCompilerTests.cpp
     XGraph/XGraphSceneSystemTests.cpp
@@ -169,9 +174,12 @@ add_executable(LumaTests
     Rendering/PostProcessGraphTests.cpp
     Rendering/TemporalJitterTests.cpp
     Rendering/VelocityTests.cpp
+    Rendering/LuminiteDenoiseInputsTests.cpp
+    Rendering/LuminiteFinalGatherTests.cpp
     Rendering/TaaResolveTests.cpp
     Rendering/ColorGradeTests.cpp
     Rendering/SsaoTests.cpp
+    Rendering/VolumeClusterTests.cpp
     Rendering/MeshGeometryTests.cpp
     Rendering/MeshSimplifyTests.cpp
     Rendering/PerformanceSettingsTests.cpp
@@ -187,6 +195,11 @@ add_executable(LumaTests
     Fixtures/GenerateMaterialShowcase.cpp)
 
 target_link_libraries(LumaTests PRIVATE Luma::EngineAPI Luma::Core Luma::Jobs Luma::Tasks Luma::Project Luma::Plugins Luma::EditorPlugins Luma::CodeEditor Luma::Serialization Luma::Scene Luma::Slate Luma::UIRuntime Luma::Asset Luma::Audio Luma::VFS Luma::Packaging Luma::Material Luma::MaterialCompiler Luma::ShaderCompiler Luma::AssetImport Luma::PanelContentBrowserForTest Luma::PanelConsole Luma::Gizmo Luma::Mesh Luma::MaterialBridge Luma::PanelMaterialEditor Luma::PanelInspector Luma::PanelWorldOutliner Luma::PanelProjectSettings Luma::PanelBackgroundTasks Luma::PanelImportDialog Luma::PanelViewport Luma::RenderVulkan Luma::MaterialEditors Luma::GraphEditor Luma::AssetWindows Luma::CanvasEditor Luma::GraphicsSettings Luma::ProjectSettings Luma::Profiling Luma::Rig Luma::Terrain Luma::Navigation Catch2::Catch2WithMain)
+
+add_executable(LumaFluidTests Fluid/FluidTests.cpp)
+target_link_libraries(LumaFluidTests PRIVATE Luma::Fluid Luma::Scene Catch2::Catch2WithMain)
+set_target_properties(LumaFluidTests PROPERTIES FOLDER "Tests")
+add_test(NAME LumaFluidTests COMMAND LumaFluidTests)
 
 set_target_properties(LumaTests PROPERTIES FOLDER "Tests")
 
@@ -212,7 +225,8 @@ add_executable(LumaInputTests
     Input/EvaluationTests.cpp
     Input/RuntimeTests.cpp
     Input/ContextRebindTests.cpp
-    Input/PlayerTests.cpp)
+    Input/PlayerTests.cpp
+    Input/PlayInputStateTests.cpp)
 target_link_libraries(LumaInputTests PRIVATE Luma::Input Catch2::Catch2WithMain)
 set_target_properties(LumaInputTests PROPERTIES FOLDER "Tests")
 add_test(NAME LumaInputTests COMMAND LumaInputTests)
@@ -331,4 +345,18 @@ target_compile_definitions(LumaTests PRIVATE
 
 # Backend tests drive the Vulkan module's internal classes on a real device.
 target_include_directories(LumaTests PRIVATE ${CMAKE_SOURCE_DIR}/Engine/Rendering/Vulkan/src ${CMAKE_SOURCE_DIR}/ThirdParty/stb ${CMAKE_SOURCE_DIR}/Editor/LumaEditor)
-target_link_libraries(LumaTests PRIVATE Vulkan::Vulkan Luma::Renderer Luma::XGraph Luma::CRXSHEngine Luma::InputEngine Luma::Waterscape Luma::Lumenite Luma::ParticleCore Luma::LumeX)
+target_link_libraries(LumaTests PRIVATE Vulkan::Vulkan Luma::Renderer Luma::XGraph Luma::CRXSHEngine Luma::InputEngine Luma::Waterscape Luma::Fluid Luma::Lumenite Luma::ParticleCore Luma::LumeX Luma::LumeXEditor)
+
+# Luminite RT SDK presence/link test (NRD denoiser + RTXDI ReSTIR).
+if(TARGET NRD)
+    target_link_libraries(LumaTests PRIVATE NRD)
+    target_include_directories(LumaTests PRIVATE
+        ${CMAKE_SOURCE_DIR}/ThirdParty/NRD/Include
+        ${CMAKE_SOURCE_DIR}/ThirdParty/NRD/Integration)
+    # Match the static-lib linkage NRD.h selects on NRD_STATIC_LIBRARY (else it
+    # declares the API extern "C" and the mangled static symbols go unresolved).
+    target_compile_definitions(LumaTests PRIVATE LUMA_WITH_RT_SDKS=1 NRD_STATIC_LIBRARY)
+endif()
+if(TARGET Rtxdi)
+    target_link_libraries(LumaTests PRIVATE Rtxdi)
+endif()

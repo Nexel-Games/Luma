@@ -108,6 +108,14 @@ public:
     API::EntityHandle OwnerEntity() const noexcept { return m_ownerEntity; }
     void SetOwnerEntity(API::EntityHandle e) noexcept { m_ownerEntity = e; }
 
+    // Graph variables as Get/Set Variable see them. Inside a function call the
+    // function's inputs and local variables shadow the caller's; any other
+    // name reads and writes the calling graph's variables (Blueprint
+    // member-variable semantics), so callbacks and functions can change state.
+    // Read falls back to the declared default of the nearest graph declaring it.
+    bool ReadVariable(const std::string& name, RuntimeValue& out) const;
+    void WriteVariable(const std::string& name, RuntimeValue value);
+
     f64 DeltaSeconds() const noexcept { return m_deltaSeconds; }
     void SetDeltaSeconds(f64 dt) noexcept { m_deltaSeconds = dt; }
 
@@ -169,6 +177,7 @@ private:
     API::EntityHandle m_ownerEntity{};
     f64 m_deltaSeconds = 1.0 / 60.0;
     u32 m_callDepth = 0;
+    ExecutionContext* m_caller = nullptr;  // set for function-call frames
 };
 
 }  // namespace Luma::XGraph

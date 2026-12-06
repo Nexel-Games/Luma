@@ -1,12 +1,27 @@
 # Lumenite hardware GI status
 
-Active task: integrate a production Vulkan RTXGI/DDGI backend with a capability-gated fallback.
+Active work: real-time path-traced GI/reflections/ReSTIR on top of the DDGI cache
+(see `docs/superpowers/plans/2026-12-04-luminite-realtime-pathtracing.md`). Rename
+Lumenite -> Luminite is the final task of that plan.
 
-Completed in this pass:
-- Inspector settings now reach the deferred Lumenite shader path (reflections, GI scale, filtering and debug modes).
-- Vulkan device selection now detects and enables the complete hardware ray-tracing feature cluster only when it is supported.
-- Hardware-capable mesh uploads now request device-address and acceleration-structure build-input usage; fallback uploads are unchanged.
+## Verified (2026-12-05, RTX GPU)
+- Hardware ray tracing is detected and enabled; the `VulkanLumeniteHardware` backend
+  initializes fully (ray pipeline, SBT, DDGI extraction) and reports **active** when a
+  scene has mesh geometry and `hardwareAccelerationMode = HardwareRayTracing`.
+- Confirmed with an imported Cornell Box scene (7 mesh instances): log reports
+  `hardware RT active`, no per-frame fallback, Vulkan validation clean. Capture:
+  `build/luminite-t1-cornell.png`.
+- Earlier "fell back: no traceable scene geometry" was correct behavior: the stock
+  TestProject (FireDemo) is VFX-only (0 mesh instances), so the TLAS was empty.
+- Backend resolution + non-RT fallback covered by `Tests/Lumenite/LumeniteTests.cpp`.
 
-Verification: the Vulkan renderer DLL compiled after the capability, buffer-address and acceleration-structure changes. The focused Lumenite test executable returned exit code 0 afterwards. The deferred Lumenite shader also compiles against Vulkan 1.3.
+## Tooling added
+- `Tools/LumaImport`: headless source->.lasset importer (used to import the Cornell OBJ).
+- NVIDIA NRD + RTXDI vendored (`ThirdParty/NRD`, `ThirdParty/RTXDI`) behind
+  `LUMA_ENABLE_RT_SDKS`; link test green.
 
-Next: connect RTXGI DDGI probe-ray dispatch and deferred sampling. Do not advertise the hardware backend as active until those passes are operational.
+## Next
+- T2: GBuffer denoiser inputs (viewZ, packed normal-roughness, motion) for NRD.
+- T3+: per-pixel final-gather GI + NRD denoise; RT reflections; ReSTIR direct.
+- The current Cornell look is baseline DDGI + a point light; crisp color-bleed GI
+  arrives with the per-pixel final-gather pass (T3).

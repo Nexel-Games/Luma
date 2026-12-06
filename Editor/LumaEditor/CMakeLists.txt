@@ -16,7 +16,8 @@ add_executable(LumaEditor
     AnimationBlueprintGraphModel.cpp
     XGraphGraphModel.cpp
     XGraphEditor.cpp
-    MaterialPreview.cpp)
+    MaterialPreview.cpp
+    LumeXSpriteMaterials.cpp)
 
 # EditorScreen.cpp is very large and reached the COFF per-object section limit
 # (MSVC C1128); /bigobj raises it. Scoped to this one translation unit.
@@ -39,6 +40,7 @@ target_link_libraries(LumaEditor
             Luma::Project Luma::Plugins Luma::Packaging Luma::EditorPlugins Luma::CodeEditor Luma::ProjectBrowser Luma::Grid Luma::Scene
             Luma::CRXSH Luma::CRXSHEngine
             Luma::Waterscape
+            Luma::Fluid
             Luma::Lumenite
             Luma::LumeX
             Luma::Gizmo Luma::VFS Luma::Asset Luma::Renderer Luma::Mesh
@@ -49,6 +51,7 @@ target_link_libraries(LumaEditor
             Luma::PanelProjectSettings Luma::PanelPreferences
             Luma::Material Luma::AssetImport Luma::MaterialBridge Luma::PanelMaterialEditor
             Luma::MaterialEditors Luma::GraphEditor Luma::AssetWindows
+            Luma::LumeXEditor
             Luma::CanvasEditor Luma::InputEditor Luma::XGraph
             Luma::Profiling Luma::GraphicsSettings Luma::Rig Luma::Terrain
             Vulkan::Vulkan)  # main.cpp drives VulkanDeferredRenderer directly

@@ -30,6 +30,45 @@ struct SerialTraits<Math::Vec3> {
     }
 };
 
+// Math::Vec2 <-> JSON array [x, y].
+template <>
+struct SerialTraits<Math::Vec2> {
+    static SerialValue Write(const Math::Vec2& v) {
+        SerialValue a = SerialValue::MakeArray();
+        a.PushBack(static_cast<f64>(v.x));
+        a.PushBack(static_cast<f64>(v.y));
+        return a;
+    }
+    static void Read(const SerialValue& s, Math::Vec2& v) {
+        if (s.IsArray() && s.Size() >= 2) {
+            v.x = static_cast<f32>(s.At(0).AsFloat(v.x));
+            v.y = static_cast<f32>(s.At(1).AsFloat(v.y));
+        }
+    }
+};
+
+// std::vector<Math::Vec3> <-> JSON array of [x, y, z] (spline points, paths).
+template <>
+struct SerialTraits<std::vector<Math::Vec3>> {
+    static SerialValue Write(const std::vector<Math::Vec3>& values) {
+        SerialValue a = SerialValue::MakeArray();
+        for (const auto& v : values) {
+            a.PushBack(SerialTraits<Math::Vec3>::Write(v));
+        }
+        return a;
+    }
+    static void Read(const SerialValue& s, std::vector<Math::Vec3>& values) {
+        if (!s.IsArray()) return;
+        values.clear();
+        values.reserve(s.Size());
+        for (const SerialValue& e : s.Elements()) {
+            Math::Vec3 v{};
+            SerialTraits<Math::Vec3>::Read(e, v);
+            values.push_back(v);
+        }
+    }
+};
+
 // std::vector<std::string> <-> JSON array of strings.
 template <>
 struct SerialTraits<std::vector<std::string>> {
@@ -146,6 +185,8 @@ template <>
 const TypeInfo<CanvasComponent>& GetTypeInfo<CanvasComponent>();
 template <>
 const TypeInfo<CameraComponent>& GetTypeInfo<CameraComponent>();
+template <>
+const TypeInfo<ControllerComponent>& GetTypeInfo<ControllerComponent>();
 template <>
 const TypeInfo<LightComponent>& GetTypeInfo<LightComponent>();
 template <>

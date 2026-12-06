@@ -350,6 +350,41 @@ const TypeInfo<CameraComponent>& GetTypeInfo<CameraComponent>() {
 }
 
 template <>
+const TypeInfo<ControllerComponent>& GetTypeInfo<ControllerComponent>() {
+    static const TypeInfo<ControllerComponent> info = [] {
+        TypeBuilder<ControllerComponent> b("Controller");
+        b.Property("enabled", &ControllerComponent::enabled).Category("Controller");
+        b.Property("moveSpeed", &ControllerComponent::moveSpeed)
+            .Category("Controller")
+            .DisplayName("Move Speed")
+            .Range(0.0, 100.0)
+            .Tooltip("Movement speed in metres per second.");
+        b.Property("sprintMultiplier", &ControllerComponent::sprintMultiplier)
+            .Category("Controller")
+            .DisplayName("Sprint Multiplier")
+            .Range(1.0, 20.0)
+            .Tooltip("Speed scale while the Sprint action (Shift) is held.");
+        b.Property("lookSensitivity", &ControllerComponent::lookSensitivity)
+            .Category("Controller")
+            .DisplayName("Look Sensitivity")
+            .Range(0.0, 2.0)
+            .Tooltip("Degrees of rotation per pixel of mouse motion.");
+        b.Property("holdRightMouseToLook", &ControllerComponent::holdRightMouseToLook)
+            .Category("Controller")
+            .DisplayName("Hold RMB To Look");
+        b.Property("invertY", &ControllerComponent::invertY)
+            .Category("Controller")
+            .DisplayName("Invert Y");
+        b.Property("moveOnGroundPlane", &ControllerComponent::moveOnGroundPlane)
+            .Category("Controller")
+            .DisplayName("Move On Ground Plane")
+            .Tooltip("Keep forward/back motion horizontal (ignore pitch).");
+        return b.Build();
+    }();
+    return info;
+}
+
+template <>
 const TypeInfo<LightComponent>& GetTypeInfo<LightComponent>() {
     static const TypeInfo<LightComponent> info = [] {
         TypeBuilder<LightComponent> b("Light");

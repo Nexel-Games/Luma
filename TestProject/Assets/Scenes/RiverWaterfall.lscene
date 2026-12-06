@@ -1,0 +1,541 @@
+{
+  "version": 3,
+  "componentOwners": {
+    "FluidDomain": "Engine.Fluid",
+    "FluidEmitter": "Engine.Fluid",
+    "FluidDrain": "Engine.Fluid"
+  },
+  "entities": [
+    {
+      "components": {
+        "Name": {
+          "name": "Environment"
+        },
+        "Transform": {
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotationEuler": [
+            0,
+            0,
+            0
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        "Environment": {
+          "skyEnabled": true,
+          "rayleighScattering": [
+            5.80000005356851e-06,
+            1.359999987471383e-05,
+            3.310000101919286e-05
+          ],
+          "rayleighScaleHeight": 8000,
+          "mieScattering": 3.9960000322025735e-06,
+          "mieAbsorption": 4.399999852466863e-06,
+          "mieScaleHeight": 1200,
+          "mieAnisotropy": 0.800000011920929,
+          "ozoneScale": 1,
+          "skyIntensity": 1,
+          "saturation": 1.25,
+          "exposure": 2.4000000953674316,
+          "skyTint": [
+            1,
+            1,
+            1
+          ],
+          "groundColor": [
+            0.10999999940395355,
+            0.11999999731779099,
+            0.14000000059604645
+          ],
+          "iblIntensity": 1
+        }
+      }
+    },
+    {
+      "components": {
+        "Name": {
+          "name": "FluidDomain"
+        },
+        "Transform": {
+          "position": [
+            -3,
+            3.9,
+            0
+          ],
+          "rotationEuler": [
+            0,
+            0,
+            0
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        "FluidDomain": {
+          "enabled": true,
+          "maxParticles": 30000,
+          "boundsHalfExtents": [
+            8,
+            3.8,
+            1.6
+          ],
+          "particleSpacing": 0.1,
+          "smoothingRadius": 0.2,
+          "particleRadius": 0.05,
+          "initialFillHalfExtents": [
+            4.5,
+            0.45,
+            1.0
+          ],
+          "initializeFilled": true,
+          "visible": true,
+          "debugColor": [
+            0.07999999821186066,
+            0.47999998927116394,
+            0.949999988079071
+          ],
+          "surfaceMaterial": "/Game/Materials/Fluid/M_RiverWater",
+          "activeParticles": 0
+        }
+      }
+    },
+    {
+      "components": {
+        "Name": {
+          "name": "Directional Light"
+        },
+        "Transform": {
+          "position": [
+            0,
+            4,
+            2
+          ],
+          "rotationEuler": [
+            46.13999938964844,
+            35,
+            0
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        "Light": {
+          "type": 0,
+          "color": [
+            1,
+            0.9599999785423279,
+            0.8999999761581421
+          ],
+          "intensity": 3,
+          "range": 14,
+          "innerAngleDeg": 22,
+          "outerAngleDeg": 30,
+          "sunDiskSizeDeg": 1.5,
+          "sunDiskIntensity": 1,
+          "attenuationRadius": 14,
+          "attenuationPower": 2,
+          "length": 2.5199999809265137,
+          "sourceRadius": 0.10000000149011612,
+          "rectWidth": 1,
+          "rectHeight": 1,
+          "oneSided": false,
+          "castShadows": true,
+          "shadowMapSize": 2048,
+          "shadowBias": 0.001500000013038516,
+          "normalBias": 0.019999999552965164,
+          "shadowSoftness": 1.600000023841858,
+          "cascadeCount": 4,
+          "shadowDistance": 80,
+          "cascadeSplitLambda": 0.6000000238418579,
+          "affectGI": true,
+          "indirectLightingIntensity": 1
+        }
+      }
+    },
+    {
+      "components": {
+        "Name": {
+          "name": "View Camera"
+        },
+        "Transform": {
+          "position": [
+            -3,
+            11.5,
+            6.5
+          ],
+          "rotationEuler": [
+            -55,
+            0,
+            0
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        "Camera": {
+          "primary": true,
+          "fovYDegrees": 55
+        }
+      }
+    },
+    {
+      "components": {
+        "Name": {
+          "name": "Channel Floor"
+        },
+        "Transform": {
+          "position": [
+            -6,
+            3.0,
+            0
+          ],
+          "rotationEuler": [
+            0,
+            0,
+            -2.2906100426385296
+          ],
+          "scale": [
+            10.05,
+            0.4,
+            2.6
+          ]
+        },
+        "MeshRenderer": {
+          "primitive": 0,
+          "mesh": "",
+          "skeletal": false,
+          "additionalSkeletalMeshes": [],
+          "materials": [],
+          "affectGI": true,
+          "emissiveGIBoost": 1
+        },
+        "BoxCollider": {
+          "halfExtents": [
+            0.5,
+            0.5,
+            0.5
+          ]
+        }
+      }
+    },
+    {
+      "components": {
+        "Name": {
+          "name": "Channel Support"
+        },
+        "Transform": {
+          "position": [
+            -6,
+            1.4,
+            0
+          ],
+          "rotationEuler": [
+            0,
+            0,
+            0
+          ],
+          "scale": [
+            10,
+            3.2,
+            3.2
+          ]
+        },
+        "MeshRenderer": {
+          "primitive": 0,
+          "mesh": "",
+          "skeletal": false,
+          "additionalSkeletalMeshes": [],
+          "materials": [],
+          "affectGI": true,
+          "emissiveGIBoost": 1
+        },
+        "BoxCollider": {
+          "halfExtents": [
+            0.5,
+            0.5,
+            0.5
+          ]
+        }
+      }
+    },
+    {
+      "components": {
+        "Name": {
+          "name": "Channel Wall Back"
+        },
+        "Transform": {
+          "position": [
+            -6,
+            4.1,
+            -1.3
+          ],
+          "rotationEuler": [
+            0,
+            0,
+            0
+          ],
+          "scale": [
+            10,
+            1.8,
+            0.3
+          ]
+        },
+        "MeshRenderer": {
+          "primitive": 0,
+          "mesh": "",
+          "skeletal": false,
+          "additionalSkeletalMeshes": [],
+          "materials": [],
+          "affectGI": true,
+          "emissiveGIBoost": 1
+        },
+        "BoxCollider": {
+          "halfExtents": [
+            0.5,
+            0.5,
+            0.5
+          ]
+        }
+      }
+    },
+    {
+      "components": {
+        "Name": {
+          "name": "Channel Wall Front"
+        },
+        "Transform": {
+          "position": [
+            -6,
+            4.1,
+            1.3
+          ],
+          "rotationEuler": [
+            0,
+            0,
+            0
+          ],
+          "scale": [
+            10,
+            1.8,
+            0.3
+          ]
+        },
+        "MeshRenderer": {
+          "primitive": 0,
+          "mesh": "",
+          "skeletal": false,
+          "additionalSkeletalMeshes": [],
+          "materials": [],
+          "affectGI": true,
+          "emissiveGIBoost": 1
+        },
+        "BoxCollider": {
+          "halfExtents": [
+            0.5,
+            0.5,
+            0.5
+          ]
+        }
+      }
+    },
+    {
+      "components": {
+        "Name": {
+          "name": "Basin Floor"
+        },
+        "Transform": {
+          "position": [
+            2,
+            -0.05,
+            0
+          ],
+          "rotationEuler": [
+            0,
+            0,
+            0
+          ],
+          "scale": [
+            6.4,
+            0.3,
+            3.6
+          ]
+        },
+        "MeshRenderer": {
+          "primitive": 0,
+          "mesh": "",
+          "skeletal": false,
+          "additionalSkeletalMeshes": [],
+          "materials": [],
+          "affectGI": true,
+          "emissiveGIBoost": 1
+        },
+        "BoxCollider": {
+          "halfExtents": [
+            0.5,
+            0.5,
+            0.5
+          ]
+        }
+      }
+    },
+    {
+      "components": {
+        "Name": {
+          "name": "Basin Wall Back"
+        },
+        "Transform": {
+          "position": [
+            2,
+            0.85,
+            -1.75
+          ],
+          "rotationEuler": [
+            0,
+            0,
+            0
+          ],
+          "scale": [
+            6.4,
+            1.5,
+            0.3
+          ]
+        },
+        "MeshRenderer": {
+          "primitive": 0,
+          "mesh": "",
+          "skeletal": false,
+          "additionalSkeletalMeshes": [],
+          "materials": [],
+          "affectGI": true,
+          "emissiveGIBoost": 1
+        },
+        "BoxCollider": {
+          "halfExtents": [
+            0.5,
+            0.5,
+            0.5
+          ]
+        }
+      }
+    },
+    {
+      "components": {
+        "Name": {
+          "name": "Basin Wall End"
+        },
+        "Transform": {
+          "position": [
+            5.15,
+            0.85,
+            0
+          ],
+          "rotationEuler": [
+            0,
+            0,
+            0
+          ],
+          "scale": [
+            0.3,
+            1.5,
+            3.8
+          ]
+        },
+        "MeshRenderer": {
+          "primitive": 0,
+          "mesh": "",
+          "skeletal": false,
+          "additionalSkeletalMeshes": [],
+          "materials": [],
+          "affectGI": true,
+          "emissiveGIBoost": 1
+        },
+        "BoxCollider": {
+          "halfExtents": [
+            0.5,
+            0.5,
+            0.5
+          ]
+        }
+      }
+    },
+    {
+      "components": {
+        "Name": {
+          "name": "River Inlet"
+        },
+        "Transform": {
+          "position": [
+            -10.3,
+            4.0,
+            0
+          ],
+          "rotationEuler": [
+            0,
+            0,
+            0
+          ],
+          "scale": [
+            1,
+            0.7,
+            2.0
+          ]
+        },
+        "FluidEmitter": {
+          "enabled": true,
+          "emissionRate": 2500,
+          "initialVelocity": [
+            2.5,
+            0,
+            0
+          ],
+          "radius": 0.5
+        }
+      }
+    },
+    {
+      "components": {
+        "Name": {
+          "name": "Basin Drain"
+        },
+        "Transform": {
+          "position": [
+            4.3,
+            0.3,
+            0
+          ],
+          "rotationEuler": [
+            0,
+            0,
+            0
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        "FluidDrain": {
+          "enabled": true,
+          "halfExtents": [
+            0.6,
+            0.5,
+            1.6
+          ]
+        }
+      }
+    }
+  ]
+}

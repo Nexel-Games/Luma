@@ -44,8 +44,8 @@ enum class TextureChannel : u8 { RGB, R, G, B, A };
 // Translucent/Additive/Modulate in the forward translucency pass.
 enum class BlendMode : u8 { Opaque, Masked, Translucent, Additive, Modulate };
 enum class ShadingModel : u8 { DefaultLit, Unlit, Subsurface, ClearCoat, TwoSidedFoliage };
-// Where a material is used: on surfaces, or as a post-process pass.
-enum class MaterialDomain : u8 { Surface, PostProcess };
+// Where a material is used: on surfaces, as a post-process pass, or on volumes.
+enum class MaterialDomain : u8 { Surface, PostProcess, Volume };
 // How translucent surfaces are lit.
 enum class TranslucencyLighting : u8 { SurfacePerPixel, Unlit };
 // How the Refraction input bends the scene behind translucency.

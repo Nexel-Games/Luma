@@ -1,0 +1,57 @@
+#version 450
+// Unpacks the transformed spectra into the sampled ocean textures, per cascade:
+//   displacement: xyz = (lambda Dx, Dy, lambda Dz), w = foam (persistent)
+//   derivatives : (dDy/dx, dDy/dz, lambda dDx/dx, lambda dDz/dz)
+// Foam (whitecaps) is injected where the surface folds: the Jacobian of the
+// horizontal displacement drops below a threshold (Tessendorf 2001), and
+// decays over time, so crests leave streaks behind.
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 1, rgba32f) uniform readonly image2DArray spectrum;
+layout(set = 0, binding = 2, rgba16f) uniform image2DArray displacement;
+layout(set = 0, binding = 3, rgba16f) uniform writeonly image2DArray derivatives;
+
+layout(push_constant) uniform Push {
+    vec4 lengths;
+    float time;
+    float dt;
+    float choppiness;
+    float foamAmount;
+    int vertical;
+    float depth;          // m, 0 = deep water
+    float foamThreshold;  // Jacobian below which crests break
+    float foamLifetime;   // s
+} pc;
+
+const int N = 256;
+
+void main() {
+    ivec3 id = ivec3(gl_GlobalInvocationID);
+    if (id.x >= N || id.y >= N) return;
+    int c = id.z;
+    float s = ((id.x + id.y) & 1) == 0 ? 1.0 : -1.0;
+    vec4 a = imageLoad(spectrum, ivec3(id.xy, 2 * c)) * s;
+    vec4 b = imageLoad(spectrum, ivec3(id.xy, 2 * c + 1)) * s;
+    float Dx = a.x, Dz = a.y, Dy = a.z, dDy_dx = a.w;
+    float dDy_dz = b.x, dDx_dx = b.y, dDz_dz = b.z, dDx_dz = b.w;
+    float lambda = pc.choppiness;
+
+    float jxx = 1.0 + lambda * dDx_dx;
+    float jzz = 1.0 + lambda * dDz_dz;
+    float jacobian = jxx * jzz - lambda * lambda * dDx_dz * dDx_dz;
+    float previous = imageLoad(displacement, ivec3(id.xy, c)).w;
+    if (!(previous >= 0.0 && previous < 64.0)) previous = 0.0;
+    // Breaking: each cascade folds on its own scale, so the threshold is on
+    // its Jacobian relative to an undisturbed 1 (compression), not on the
+    // full overturn (J < 0) that single cascades almost never reach.
+    // foamThreshold -1..1 maps to J 0.3..0.9 (default 0.3 -> 0.69).
+    float breakJ = 0.6 + 0.3 * pc.foamThreshold;
+    float crest = smoothstep(0.0, 0.35, breakJ - jacobian);
+    float foam = previous * exp(-pc.dt / max(pc.foamLifetime, 0.1));  // streaks fade
+    foam += pc.foamAmount * crest * pc.dt * 5.0;                        // builds up while breaking
+    foam = max(foam, pc.foamAmount * crest * 0.5);                      // the breaking crest itself
+    foam = min(foam, 4.0);
+
+    imageStore(displacement, ivec3(id.xy, c), vec4(lambda * Dx, Dy, lambda * Dz, foam));
+    imageStore(derivatives, ivec3(id.xy, c), vec4(dDy_dx, dDy_dz, lambda * dDx_dx, lambda * dDz_dz));
+}

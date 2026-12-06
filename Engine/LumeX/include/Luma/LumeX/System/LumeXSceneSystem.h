@@ -1,8 +1,12 @@
 #pragma once
 
+#include <filesystem>
+#include <string>
 #include <unordered_map>
 
+#include "Luma/LumeX/Components/LumeXComponents.h"
 #include "Luma/LumeX/Runtime/LumeXService.h"
+#include "Luma/Scene/Components.h"
 #include "Luma/Scene/Scene.h"
 #include "Luma/Scene/SceneSystems.h"
 
@@ -26,7 +30,25 @@ public:
     LumeXService* ServiceFor(const Scene& scene);
 
 private:
+    // What each entity's instance was spawned from, so a changed System Asset
+    // or Template Preset (picker, drag-drop, undo) and a re-saved .lumex file
+    // replace the running instance instead of leaving the old effect playing.
+    struct TrackedInstance {
+        InstanceHandle handle{};
+        std::string systemAsset;
+        std::string templatePreset;
+        std::filesystem::path file;
+        std::filesystem::file_time_type stamp{};
+        u32 watchCountdown = 0;
+    };
+    using TrackedMap = std::unordered_map<Entity, TrackedInstance>;
+
+    void SyncInstance(LumeXService& svc, TrackedMap& tracked, Entity e, LumeXComponent& comp,
+                      const TransformComponent& tr, bool playMode);
+    static void ReleaseStale(Scene& scene, LumeXService& svc, TrackedMap& tracked);
+
     std::unordered_map<const Scene*, LumeXService> m_services;
+    std::unordered_map<const Scene*, TrackedMap> m_tracked;
 };
 
 LumeXSceneSystem* ActiveLumeXSystem(Scene& scene);

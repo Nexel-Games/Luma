@@ -86,19 +86,40 @@ GpuMaterialBuild PrepareGpuMaterial(const Material::GraphMaterial& material, Mat
     gpu.usesRefraction = Translucent(s.blendMode) && s.refraction != Material::RefractionMethod::None;
     gpu.ppLocation = static_cast<GpuPostProcessLocation>(s.ppLocation);
     gpu.ppPriority = s.ppPriority;
+    gpu.particleParams.isVolumeDomain = s.domain == Material::MaterialDomain::Volume;
 
     for (const MC::ParameterInfo& parameter : compiled.parameters) {
-        if ((parameter.name != "BaseColor" && parameter.name != "Base Color") || parameter.kind != MC::ParameterInfo::Kind::Vector) continue;
-        Math::Vec4 color = parameter.defaultValue;
-        for (const Material::ParameterOverride& overrideValue : overrides) {
-            if (overrideValue.name == parameter.name &&
-                overrideValue.kind == Material::ParameterOverride::Kind::Vector) {
-                color = overrideValue.vector;
-                break;
+        if (parameter.kind == MC::ParameterInfo::Kind::Vector) {
+            Math::Vec4 val = parameter.defaultValue;
+            for (const Material::ParameterOverride& overrideValue : overrides) {
+                if (overrideValue.name == parameter.name &&
+                    overrideValue.kind == Material::ParameterOverride::Kind::Vector) {
+                    val = overrideValue.vector;
+                    break;
+                }
             }
+            if (parameter.name == "BaseColor" || parameter.name == "Base Color" || parameter.name == "Albedo") {
+                gpu.rayAlbedo = {val.x, val.y, val.z};
+                gpu.particleParams.baseColor = val;
+            } else if (parameter.name == "EmissiveColor" || parameter.name == "Emissive") {
+                gpu.particleParams.emissive = val;
+            }
+        } else if (parameter.kind == MC::ParameterInfo::Kind::Scalar) {
+            f32 val = parameter.defaultValue.x;
+            for (const Material::ParameterOverride& overrideValue : overrides) {
+                if (overrideValue.name == parameter.name &&
+                    overrideValue.kind == Material::ParameterOverride::Kind::Scalar) {
+                    val = overrideValue.scalar;
+                    break;
+                }
+            }
+            if (parameter.name == "Roughness") gpu.particleParams.roughness = val;
+            else if (parameter.name == "Metallic") gpu.particleParams.metallic = val;
+            else if (parameter.name == "Density") gpu.particleParams.density = val;
+            else if (parameter.name == "Absorption") gpu.particleParams.absorption = val;
+            else if (parameter.name == "Scattering") gpu.particleParams.scattering = val;
+            else if (parameter.name == "Anisotropy") gpu.particleParams.anisotropy = val;
         }
-        gpu.rayAlbedo = {color.x, color.y, color.z};
-        break;
     }
 
     for (const MC::TextureSlot& slot : compiled.layout.textures) {

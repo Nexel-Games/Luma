@@ -1,0 +1,56 @@
+#version 450
+// One 1-D inverse FFT pass over every row (pc.vertical = 0) or column (1) of
+// every spectrum layer, in place: one workgroup per line, radix-2
+// Cooley-Tukey in shared memory (bit-reversed load). Each vec4 holds two
+// complex values transformed together. Unnormalised synthesis sum
+// sum_k X_k e^{+2 pi i k n / N}; the (-1)^n of the centred spectrum is applied
+// in OceanAssemble.comp.
+layout(local_size_x = 256) in;
+
+layout(set = 0, binding = 1, rgba32f) uniform image2DArray spectrum;
+
+layout(push_constant) uniform Push {
+    vec4 lengths;
+    float time;
+    float dt;
+    float choppiness;
+    float foamAmount;
+    int vertical;
+} pc;
+
+const int N = 256;
+const int kLogN = 8;
+const float kPi = 3.14159265358979;
+
+shared vec4 line[N];
+
+vec4 cmul2(vec2 w, vec4 a) {
+    return vec4(w.x * a.x - w.y * a.y, w.x * a.y + w.y * a.x,
+                w.x * a.z - w.y * a.w, w.x * a.w + w.y * a.z);
+}
+
+void main() {
+    int i = int(gl_LocalInvocationID.x);
+    int lineIndex = int(gl_WorkGroupID.x);
+    int layer = int(gl_WorkGroupID.z);
+    ivec2 coord = pc.vertical != 0 ? ivec2(lineIndex, i) : ivec2(i, lineIndex);
+    int r = int(bitfieldReverse(uint(i)) >> uint(32 - kLogN));
+    ivec2 src = pc.vertical != 0 ? ivec2(lineIndex, r) : ivec2(r, lineIndex);
+    line[i] = imageLoad(spectrum, ivec3(src, layer));
+    barrier();
+    for (int size = 2; size <= N; size *= 2) {
+        int halfSize = size / 2;
+        if (i < N / 2) {
+            int j = i % halfSize;
+            int i0 = (i / halfSize) * size + j;
+            int i1 = i0 + halfSize;
+            float angle = 2.0 * kPi * float(j) / float(size);
+            vec4 t = cmul2(vec2(cos(angle), sin(angle)), line[i1]);
+            vec4 a = line[i0];
+            line[i0] = a + t;
+            line[i1] = a - t;
+        }
+        barrier();
+    }
+    imageStore(spectrum, ivec3(coord, layer), line[i]);
+}

@@ -31,3 +31,6 @@ Plugins/**/Binaries/
 
 # Agent plan workspaces
 .superpowers/
+
+# Luminite: NRD generates SPIR-V shader headers into its source tree
+ThirdParty/NRD/_Shaders/

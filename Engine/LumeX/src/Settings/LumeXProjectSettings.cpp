@@ -25,6 +25,11 @@ void LumeXProjectSettings::Sanitize() {
     maxEventChainDepth = std::clamp(maxEventChainDepth, 1u, 16u);
     gpuFrameBudgetMs = std::clamp(gpuFrameBudgetMs, 0.5f, 33.3f);
     spawnRateScale = std::clamp(spawnRateScale, 0.1f, 2.0f);
+    volumetricMemoryBudgetMB = std::clamp(volumetricMemoryBudgetMB, 8u, 512u);
+    volumetricGpuBudgetMs = std::clamp(volumetricGpuBudgetMs, 0.25f, 16.0f);
+    volumetricMaxResolution = std::clamp(volumetricMaxResolution, 16u, 160u);
+    volumetricResolutionScale = std::clamp(volumetricResolutionScale, 0.25f, 1.0f);
+    volumetricLodDistance = std::clamp(volumetricLodDistance, 5.0f, 500.0f);
 }
 
 namespace {
@@ -47,6 +52,13 @@ SerialValue LumeXProjectSettings::Serialize() const {
     r["maxGpuParticles"] = static_cast<i64>(maxGpuParticles);
     r["gpuParticleMemoryBudgetMB"] = static_cast<i64>(gpuParticleMemoryBudgetMB);
     r["maxParticleLights"] = static_cast<i64>(maxParticleLights);
+    r["enableVolumetricEffects"] = enableVolumetricEffects;
+    r["volumetricMemoryBudgetMB"] = static_cast<i64>(volumetricMemoryBudgetMB);
+    r["volumetricGpuBudgetMs"] = static_cast<f64>(volumetricGpuBudgetMs);
+    r["volumetricMaxResolution"] = static_cast<i64>(volumetricMaxResolution);
+    r["volumetricResolutionScale"] = static_cast<f64>(volumetricResolutionScale);
+    r["enableVolumetricTemporal"] = enableVolumetricTemporal;
+    r["volumetricLodDistance"] = static_cast<f64>(volumetricLodDistance);
     r["scalabilityTier"] = static_cast<i64>(scalabilityTier);
     r["spawnRateScale"] = static_cast<f64>(spawnRateScale);
     return r;
@@ -68,6 +80,18 @@ LumeXProjectSettings LumeXProjectSettings::Deserialize(const SerialValue& r) {
     s.gpuParticleMemoryBudgetMB = static_cast<u32>(
         GetField(r, "gpuParticleMemoryBudgetMB").AsInt(s.gpuParticleMemoryBudgetMB));
     s.maxParticleLights = static_cast<u32>(GetField(r, "maxParticleLights").AsInt(s.maxParticleLights));
+    s.enableVolumetricEffects = GetField(r, "enableVolumetricEffects").AsBool(s.enableVolumetricEffects);
+    s.volumetricMemoryBudgetMB = static_cast<u32>(
+        GetField(r, "volumetricMemoryBudgetMB").AsInt(s.volumetricMemoryBudgetMB));
+    s.volumetricGpuBudgetMs = static_cast<f32>(
+        GetField(r, "volumetricGpuBudgetMs").AsFloat(s.volumetricGpuBudgetMs));
+    s.volumetricMaxResolution = static_cast<u32>(
+        GetField(r, "volumetricMaxResolution").AsInt(s.volumetricMaxResolution));
+    s.volumetricResolutionScale = static_cast<f32>(
+        GetField(r, "volumetricResolutionScale").AsFloat(s.volumetricResolutionScale));
+    s.enableVolumetricTemporal = GetField(r, "enableVolumetricTemporal").AsBool(s.enableVolumetricTemporal);
+    s.volumetricLodDistance = static_cast<f32>(
+        GetField(r, "volumetricLodDistance").AsFloat(s.volumetricLodDistance));
     s.scalabilityTier = static_cast<QualityLevel>(
         GetField(r, "scalabilityTier").AsInt(static_cast<i64>(s.scalabilityTier)));
     s.spawnRateScale = static_cast<f32>(GetField(r, "spawnRateScale").AsFloat(s.spawnRateScale));

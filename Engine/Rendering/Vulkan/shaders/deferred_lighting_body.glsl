@@ -50,6 +50,9 @@ layout(std430, set = 0, binding = 16) readonly buffer LumeniteProbeBuffer {
 layout(set=0, binding=17) uniform sampler2DArray ddgiIrradiance;
 layout(set=0, binding=18) uniform sampler2DArray ddgiDistance;
 layout(set=0, binding=19) uniform sampler2DArray ddgiData;
+// Luminite denoised per-pixel final gather (irradiance / pi, same units as
+// gatherDDGI); valid when lighting.lumenite0.x > 2.5.
+layout(set=0, binding=20) uniform sampler2D gFinalGather;
 #include "lumenite_gather.glsl"
 
 #ifdef LUMA_TRACE_REFLECTION
@@ -233,7 +236,14 @@ void main() {
             ivec3 dims = ivec3(dimX,dimY,dimZ);
             vec3 grid = (worldPos-lighting.lumenite1.xyz)/lighting.lumenite1.w;
             probeCov = all(greaterThanEqual(grid,vec3(-0.5))) && all(lessThan(grid,vec3(dims)-0.5)) ? 1.0 : 0.0;
-            probeIrr = gatherDDGI(worldPos,N,lighting.lumenite1.xyz,lighting.lumenite1.w,dims,lighting.lumenite3.w > 0.5);
+            if (lighting.lumenite0.x > 2.5) {
+                // Per-pixel RT final gather replaces the cache lookup at the
+                // primary surface (the cache still lights its secondary hits).
+                vec3 gathered = texelFetch(gFinalGather, ivec2(gl_FragCoord.xy), 0).rgb;
+                probeIrr = any(isnan(gathered)) || any(isinf(gathered)) ? vec3(0.0) : max(gathered, vec3(0.0));
+            } else {
+                probeIrr = gatherDDGI(worldPos,N,lighting.lumenite1.xyz,lighting.lumenite1.w,dims,lighting.lumenite3.w > 0.5);
+            }
         } else if (dimX > 0u && dimY > 0u && dimZ > 0u) {
             float spacing = max(lighting.lumenite1.w, 0.1);
             vec3 samplePos = worldPos + N * (spacing * 0.25);

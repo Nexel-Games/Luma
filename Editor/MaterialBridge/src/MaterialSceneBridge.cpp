@@ -485,7 +485,20 @@ void MaterialSceneBridge::SyncMaterial(const std::string& path, SceneRenderer& r
         entry.preshader = std::move(build.preshader);
         entry.layout = std::move(build.layout);
         const CompiledMaterialGpu& g = build.gpu;
-        if (texturesChanged || g.rayAlbedo.x != entry.gpu.rayAlbedo.x || g.rayAlbedo.y != entry.gpu.rayAlbedo.y || g.rayAlbedo.z != entry.gpu.rayAlbedo.z || g.opacityMaskClip != entry.gpu.opacityMaskClip || g.twoSided != entry.gpu.twoSided) {
+        // Per-material state derived from parameters (ray-tracing albedo,
+        // particle shading) lives outside the parameter block: it travels via
+        // UpdateMaterial's same-shaders path (no pipelines).
+        const auto vec4Differs = [](const Math::Vec4& a, const Math::Vec4& b) {
+            return a.x != b.x || a.y != b.y || a.z != b.z || a.w != b.w;
+        };
+        const GpuParticleMaterialParams& pa = g.particleParams;
+        const GpuParticleMaterialParams& pb = entry.gpu.particleParams;
+        const bool particleChanged = vec4Differs(pa.baseColor, pb.baseColor) || vec4Differs(pa.emissive, pb.emissive) ||
+                                     pa.roughness != pb.roughness || pa.metallic != pb.metallic ||
+                                     pa.density != pb.density || pa.absorption != pb.absorption ||
+                                     pa.scattering != pb.scattering || pa.anisotropy != pb.anisotropy ||
+                                     pa.isVolumeDomain != pb.isVolumeDomain;
+        if (texturesChanged || particleChanged || g.rayAlbedo.x != entry.gpu.rayAlbedo.x || g.rayAlbedo.y != entry.gpu.rayAlbedo.y || g.rayAlbedo.z != entry.gpu.rayAlbedo.z || g.opacityMaskClip != entry.gpu.opacityMaskClip || g.twoSided != entry.gpu.twoSided) {
             build.gpu.passes = entry.gpu.passes;
             build.gpu.shaderKey = entry.gpu.shaderKey;
             entry.gpu = build.gpu;
@@ -622,6 +635,14 @@ GpuTextureHandle MaterialSceneBridge::SetRuntimeTexture(const std::string& path,
     entry.handle = renderer.UploadTexture(TextureKey(path), desc);
     entry.failed = entry.handle == kInvalidHandle;
     return entry.handle;
+}
+
+GpuTextureHandle MaterialSceneBridge::EnsureTexture(const std::string& path, SceneRenderer& renderer,
+                                                    const AssetPathResolver& paths, bool* srgb) {
+    if (path.empty()) return kInvalidHandle;
+    const TextureEntry& entry = SyncTexture(path, renderer, paths);
+    if (srgb) *srgb = entry.srgb;
+    return entry.failed ? kInvalidHandle : entry.handle;
 }
 
 const MaterialSceneBridge::TextureEntry& MaterialSceneBridge::SyncTexture(
@@ -1086,6 +1107,16 @@ void MaterialSceneBridge::EnsureMesh(std::string_view meshPath, SceneRenderer& r
         const bool skeletal = paths.ToFile(meshPath, {"lskmesh"}).has_value();
         SyncMesh(std::string(meshPath), renderer, paths, assets, skeletal);
     }
+}
+
+MeshHandle MaterialSceneBridge::MeshHandleFor(std::string_view meshPath) const {
+    const auto it = m_meshes.find(std::string(meshPath));
+    return it != m_meshes.end() && !it->second.failed ? it->second.handle : kInvalidHandle;
+}
+
+void MaterialSceneBridge::EnsureMaterial(std::string_view materialPath, SceneRenderer& renderer,
+                                         Material::MaterialLibrary& library) {
+    if (!materialPath.empty()) SyncMaterial(std::string(materialPath), renderer, library);
 }
 
 u32 MaterialSceneBridge::SectionCount(const MeshRendererComponent& mesh) const {

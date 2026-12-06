@@ -58,6 +58,18 @@ struct GpuTextureBinding {
     bool cube = false;
 };
 
+struct GpuParticleMaterialParams {
+    Math::Vec4 baseColor{1.0f, 1.0f, 1.0f, 1.0f};
+    Math::Vec4 emissive{0.0f, 0.0f, 0.0f, 0.0f};
+    f32 roughness = 0.5f;
+    f32 metallic = 0.0f;
+    f32 density = 1.0f;
+    f32 absorption = 1.0f;
+    f32 scattering = 1.0f;
+    f32 anisotropy = 0.0f;
+    bool isVolumeDomain = false;
+};
+
 // A material compiled for every pass it draws in (Luma::MaterialCompiler +
 // shader compiler output). Backends know nothing about graphs: they get
 // SPIR-V, fixed-function state and the texture table.
@@ -77,6 +89,7 @@ struct CompiledMaterialGpu {
     // Constant BaseColor parameter for hardware GI hit shading. Graphs whose
     // color is computed per pixel still need their dedicated ray evaluation.
     Math::Vec3 rayAlbedo{0.82f, 0.82f, 0.85f};
+    GpuParticleMaterialParams particleParams;
 
     bool HasPass(GpuPass pass) const { return passes[static_cast<usize>(pass)].has_value(); }
 };

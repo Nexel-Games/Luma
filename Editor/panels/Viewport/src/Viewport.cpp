@@ -748,6 +748,14 @@ void ViewportPanel::Draw(Slate::Context& ui, const Slate::Rect& body, PanelConte
                 ctx.onDropMaterial(origin, dir, drop->data);
             }
         }
+        // A LumeX Effect: onto the effect actor under the cursor, or placed.
+        if (const Slate::DragPayload* drop = ui.AcceptDrop(body, "asset/lumex")) {
+            if (ctx.onDropLumeX) {
+                Math::Vec3 origin, dir;
+                rayThrough(ui.mouse(), origin, dir);
+                ctx.onDropLumeX(origin, dir, drop->data);
+            }
+        }
         // A static mesh: previewed while it is dragged over the viewport,
         // placed on release (Unreal's drop preview + actor factory).
         if (const Slate::DragPayload* drop = ui.AcceptDrop(body, "asset/mesh")) {

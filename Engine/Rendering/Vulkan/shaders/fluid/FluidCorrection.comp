@@ -1,0 +1,51 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "FluidCommon.glsl"
+layout(local_size_x = 64) in;
+// Unit direction for a coincident pair, antisymmetric in (i, j) so the two
+// particles are pushed apart. Coincident particles (e.g. projected onto the
+// same bound/collider point) have no kernel gradient and would otherwise stay
+// stacked forever, rendering as a dense blob.
+vec3 separationDir(uint i, uint j) {
+    uint a = min(i, j), b = max(i, j);
+    uint h = (a * 0x9e3779b9u) ^ (b * 0x85ebca6bu);
+    h ^= h >> 15; h *= 0x2c1b3c6du; h ^= h >> 12;
+    vec3 d = vec3(float(h & 1023u), float((h >> 10) & 1023u), float((h >> 20) & 1023u)) / 511.5 - 1.0;
+    d = dot(d, d) > 1e-6 ? normalize(d) : vec3(0.0, 1.0, 0.0);
+    return i < j ? d : -d;
+}
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= fluid.counts.x) return;
+    vec3 pi = particles[i].custom0.xyz, dp = vec3(0.0);
+    float q = fluid.params.x*0.2;
+    float wq = max(poly6(q*q),1e-9);
+    ivec3 base = cellOf(pi);
+    for (int z=-1; z<=1; ++z) for (int y=-1; y<=1; ++y) for (int x=-1; x<=1; ++x) {
+        uvec2 key = cellKey(base+ivec3(x,y,z));
+        uint j = heads[cellBucket(key)];
+        while (j != 0xffffffffu) {
+            if (j != i && all(equal(keys[j], key))) {
+                vec3 d = pi-particles[j].custom0.xyz;
+                float r2 = dot(d,d);
+                if (r2 <= 1e-12) {
+                    dp += separationDir(i, j) * 0.1 * fluid.params.y;
+                } else if (r2 < fluid.params.x*fluid.params.x) {
+                    float ratio = poly6(r2)/wq;
+                    float scorr = -0.001*ratio*ratio*ratio*ratio;
+                    dp -= (particles[i].custom0.w+particles[j].custom0.w+scorr)*spiky(d)/fluid.params.w;
+                    // Minimum-separation contact (PBD distance constraint, half
+                    // the overlap each): the density constraint alone cannot
+                    // reopen a clump that an impact compressed against a wall or
+                    // floor, which then persists as a dense blob.
+                    float minSep = 0.5 * fluid.params.y;
+                    float r = sqrt(r2);
+                    if (r < minSep) dp += d / r * (0.5 * (minSep - r));
+                }
+            }
+            j = nextParticle[j];
+        }
+    }
+    float maxDp = 0.25*fluid.params.y;
+    corrections[i] = vec4(length(dp)>maxDp ? normalize(dp)*maxDp : dp,0.0);
+}

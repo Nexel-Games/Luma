@@ -17,6 +17,6 @@ target_include_directories(LumaPanelProjectSettings
 
 target_link_libraries(LumaPanelProjectSettings
     PUBLIC Luma::Core Luma::Math Luma::Scene Luma::Slate Luma::Serialization Luma::Project
-           Luma::EditorFramework Luma::GraphicsSettings Luma::ProjectSettings)
+           Luma::EditorFramework Luma::GraphicsSettings Luma::ProjectSettings Luma::LumeX)
 
 set_target_properties(LumaPanelProjectSettings PROPERTIES FOLDER "Editor/Panels")

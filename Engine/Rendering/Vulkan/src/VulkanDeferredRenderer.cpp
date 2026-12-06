@@ -6,6 +6,9 @@
 #include <cstring>
 #include <fstream>
 #include <limits>
+#include <chrono>
+#include <numeric>
+#include <vector>
 
 #if defined(_MSC_VER)
 #pragma warning(push)
@@ -25,11 +28,18 @@
 #include "Luma/Profiling/Profiler.h"
 #include "Luma/Renderer/DeferredSceneView.h"
 #include "Vulkan/Grid/VulkanGridPass.h"
+#include "Vulkan/LumeX/VolumeClusters.h"
 #include "Vulkan/Materials/VulkanMaterialLayout.h"
 #include "Vulkan/Materials/VulkanMaterialPipelines.h"
 #include "Vulkan/Materials/VulkanMaterialSystem.h"
 #include "Vulkan/Meshes/VulkanMeshCache.h"
 #include "Vulkan/RayTracing/VulkanLumeniteHardware.h"
+#include "Vulkan/Denoise/LuminiteDenoiseInputs.h"
+#include "Vulkan/Denoise/NrdIntegration.h"
+#include "Vulkan/RayTracing/LuminiteRayPasses.h"
+#include "Vulkan/Fluid/FluidDepthSmoother.h"
+#include "Vulkan/Ocean/VulkanOcean.h"
+#include "Vulkan/Waterscape/VulkanShallowWater.h"
 #include "Vulkan/Selection/VulkanSelectionOutlinePass.h"
 #include "Vulkan/Textures/VulkanTextureCache.h"
 #include "Vulkan/Overlay/VulkanOverlayLinePass.h"
@@ -149,6 +159,22 @@ VulkanDeferredRenderer::VulkanDeferredRenderer(
         if (!m_lumeniteHardware->IsAvailable()) {
             LUMA_LOG_WARN("Lumenite", "Hardware backend unavailable: {}",
                           m_lumeniteHardware->Status());
+        }
+        m_denoiseInputs = std::make_unique<LuminiteDenoiseInputs>(physicalDevice, device, shaderDir);
+        if (!m_denoiseInputs->IsValid()) m_denoiseInputs.reset();
+        if (m_lumeniteHardware->IsAvailable() && m_denoiseInputs) {
+            m_luminiteRays = std::make_unique<LuminiteRayPasses>(physicalDevice, device, shaderDir,
+                                                                 m_lumeniteHardware->RayLayout());
+            if (!m_luminiteRays->IsValid()) m_luminiteRays.reset();
+            m_nrd = std::make_unique<NrdIntegration>(physicalDevice, device,
+                                                     std::initializer_list<NrdIntegration::Denoiser>{
+                                                         NrdIntegration::Denoiser::RelaxDiffuse});
+            if (!m_nrd->IsValid()) m_nrd.reset();
+            if (!m_luminiteRays || !m_nrd) {
+                LUMA_LOG_WARN("Luminite", "Per-pixel final gather unavailable; hardware GI uses the DDGI cache only");
+                m_luminiteRays.reset();
+                m_nrd.reset();
+            }
         }
     }
     m_materialLayout = std::make_unique<VulkanMaterialLayout>(physicalDevice, device, m_textures->Layout());
@@ -770,6 +796,10 @@ bool VulkanDeferredRenderer::Initialize(int32_t width, int32_t height) {
         LUMA_LOG_WARN("VulkanDeferredRenderer", "LumeX particle pipeline init failed; particles disabled");
         DestroyLumeXResources();
     }
+    if (m_lumexPipeline && !CreateFluidResources()) {
+        LUMA_LOG_ERROR("VulkanDeferredRenderer", "Fluid GPU pipeline init failed");
+        DestroyFluidResources();
+    }
     // Rebind the lighting set's SSAO slot (binding 11) now the target exists.
     for (u32 slot = 0; slot < kFrameSlots; ++slot) UpdateLightingSet(slot);
 
@@ -815,6 +845,9 @@ void VulkanDeferredRenderer::Cleanup() {
         vkDeviceWaitIdle(m_device);
     }
 
+    m_nrd.reset();
+    m_luminiteRays.reset();
+    m_denoiseInputs.reset();
     m_lumeniteHardware.reset();
     m_gridPass.reset();
     m_overlayPass.reset();
@@ -839,6 +872,9 @@ void VulkanDeferredRenderer::Cleanup() {
         if (m_clusterInfoUBO[s].buffer) DestroyBuffer(m_device, m_clusterInfoUBO[s]);
     }
     DestroyClusterResources();
+    m_ocean.reset();
+    m_shallowWater.reset();
+    DestroyFluidResources();
     DestroyLumeXResources();
     DestroyShadowResources();
 
@@ -904,13 +940,19 @@ void VulkanDeferredRenderer::DestroyGBufferTargets() {
 
     DestroyAttachment(m_gBuffer.lightAccum);
     DestroyAttachment(m_gBuffer.depth);
+    DestroyAttachment(m_gBuffer.depthCopy);
     DestroyAttachment(m_gBuffer.material);
     DestroyAttachment(m_gBuffer.normal);
     DestroyAttachment(m_gBuffer.albedo);
     DestroyAttachment(m_gBuffer.emissive);
     DestroyAttachment(m_gBuffer.custom);
     DestroyAttachment(m_gBuffer.sceneColor);
+    DestroyAttachment(m_gBuffer.fluidDensity);
+    DestroyAttachment(m_gBuffer.fluidDepth);
     DestroyAttachment(m_gBuffer.ppInput);
+    if (m_denoiseInputs) m_denoiseInputs->Release();
+    if (m_luminiteRays) m_luminiteRays->Release();
+    if (m_nrd) m_nrd->Release();
 
     m_gBufferInitialized = false;
 }
@@ -947,8 +989,12 @@ bool VulkanDeferredRenderer::CreateGBuffer(int32_t width, int32_t height) {
     }
     if (!CreateAttachment(VK_FORMAT_D32_SFLOAT,
                           VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT |
-                              VK_IMAGE_USAGE_SAMPLED_BIT,
+                              VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
                           &m_gBuffer.depth)) {
+        return false;
+    }
+    if (!CreateAttachment(VK_FORMAT_D32_SFLOAT, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                          &m_gBuffer.depthCopy)) {
         return false;
     }
     // HDR light accumulation (scene-referred linear radiance).
@@ -963,6 +1009,15 @@ bool VulkanDeferredRenderer::CreateGBuffer(int32_t width, int32_t height) {
                           &m_gBuffer.sceneColor)) {
         return false;
     }
+    if (!CreateAttachment(kLightFormat, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                          &m_gBuffer.fluidDensity)) {
+        return false;
+    }
+    if (!CreateAttachment(VK_FORMAT_R32_SFLOAT, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+                                                    VK_IMAGE_USAGE_STORAGE_BIT,
+                          &m_gBuffer.fluidDepth)) {
+        return false;
+    }
     // Post Process Input 0 for post-process materials.
     if (!CreateAttachment(kLightFormat, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
                           &m_gBuffer.ppInput)) {
@@ -974,6 +1029,21 @@ bool VulkanDeferredRenderer::CreateGBuffer(int32_t width, int32_t height) {
     if (!m_gBuffer.lightingRenderPass && !CreateLightingRenderPass()) return false;
     if (!CreateLightingFramebuffer()) return false;
     if (!m_gBuffer.sampler && !CreateSampler()) return false;
+    // NRD inputs follow the render resolution. Failure only disables the
+    // per-pixel RT layer (Record skips without targets), not the viewport.
+    if (m_denoiseInputs &&
+        !m_denoiseInputs->Resize(static_cast<u32>(width), static_cast<u32>(height),
+                                 {m_gBuffer.depth.view, m_gBuffer.normal.view, m_gBuffer.sampler})) {
+        LUMA_LOG_WARN("Luminite", "NRD input targets unavailable at {}x{}", width, height);
+    }
+    if (m_luminiteRays &&
+        !m_luminiteRays->Resize(static_cast<u32>(width), static_cast<u32>(height),
+                                {m_gBuffer.depth.view, m_gBuffer.normal.view, m_gBuffer.sampler})) {
+        LUMA_LOG_WARN("Luminite", "Final-gather target unavailable at {}x{}", width, height);
+    }
+    if (m_nrd && !m_nrd->Resize(static_cast<u32>(width), static_cast<u32>(height))) {
+        LUMA_LOG_WARN("Luminite", "NRD resources unavailable at {}x{}", width, height);
+    }
 
     return true;
 }
@@ -2311,6 +2381,568 @@ void VulkanDeferredRenderer::DestroyClusterResources() {
     m_clusterSets = {};
 }
 
+bool VulkanDeferredRenderer::CreateFluidResources() {
+    std::array<VkDescriptorSetLayoutBinding, 7> bindings{};
+    for (u32 i = 0; i < bindings.size(); ++i)
+        bindings[i] = {i, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
+    VkDescriptorSetLayoutCreateInfo dsl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    dsl.bindingCount = static_cast<u32>(bindings.size());
+    dsl.pBindings = bindings.data();
+    if (vkCreateDescriptorSetLayout(m_device, &dsl, nullptr, &m_fluidComputeSetLayout) != VK_SUCCESS) return false;
+
+    VkPushConstantRange range{VK_SHADER_STAGE_COMPUTE_BIT, 0, 80};
+    VkPipelineLayoutCreateInfo layout{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    layout.setLayoutCount = 1;
+    layout.pSetLayouts = &m_fluidComputeSetLayout;
+    layout.pushConstantRangeCount = 1;
+    layout.pPushConstantRanges = &range;
+    if (vkCreatePipelineLayout(m_device, &layout, nullptr, &m_fluidComputeLayout) != VK_SUCCESS) return false;
+
+    std::array<VkDescriptorSetLayoutBinding, 8> surfaceBindings{{
+        {0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT, nullptr},
+        {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT, nullptr},
+        {2, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+        {3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+        {4, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+        {5, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+        {6, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT, nullptr},  // anisotropy
+        {7, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},  // scene depth
+    }};
+    dsl.bindingCount = static_cast<u32>(surfaceBindings.size());
+    dsl.pBindings = surfaceBindings.data();
+    if (vkCreateDescriptorSetLayout(m_device, &dsl, nullptr, &m_fluidSurfaceSetLayout) != VK_SUCCESS) return false;
+    // 0..111 sprite view params (vertex), 112..127 inverse projection (water composite).
+    VkPushConstantRange surfaceRange{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 128};
+    // Set 1 = the frame's lighting set (sun, sky light cube + SH, shadows),
+    // so the water composite is lit by the scene (FluidWater.frag).
+    const VkDescriptorSetLayout surfaceSetLayouts[2] = {m_fluidSurfaceSetLayout, m_lightingSetLayout};
+    layout.setLayoutCount = 2;
+    layout.pSetLayouts = surfaceSetLayouts;
+    layout.pPushConstantRanges = &surfaceRange;
+    if (vkCreatePipelineLayout(m_device, &layout, nullptr, &m_fluidSurfaceLayout) != VK_SUCCESS) return false;
+    layout.setLayoutCount = 1;
+
+    constexpr u32 kMaxDomains = 64;
+    std::array<VkDescriptorPoolSize, 3> sizes{{
+        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kMaxDomains * 10},  // 7 compute + 3 sprite
+        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kMaxDomains * 4},
+        {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, kMaxDomains}
+    }};
+    VkDescriptorPoolCreateInfo pool{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    pool.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
+    pool.maxSets = kMaxDomains * 2;
+    pool.poolSizeCount = static_cast<u32>(sizes.size());
+    pool.pPoolSizes = sizes.data();
+    if (vkCreateDescriptorPool(m_device, &pool, nullptr, &m_fluidPool) != VK_SUCCESS) return false;
+
+    constexpr const char* names[] = {"FluidPredict", "FluidHashClear", "FluidSpatialHash",
+        "FluidLambda", "FluidCorrection", "FluidApply", "FluidVelocity", "FluidAnisotropy"};
+    for (u32 i = 0; i < m_fluidPipelines.size(); ++i) {
+        VkShaderModule module = LoadShaderModule(m_device,
+            m_shaderDir + "/fluid/" + names[i] + ".comp.spv");
+        if (!module) return false;
+        VkPipelineShaderStageCreateInfo stage{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
+        stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+        stage.module = module;
+        stage.pName = "main";
+        VkComputePipelineCreateInfo info{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+        info.stage = stage;
+        info.layout = m_fluidComputeLayout;
+        const VkResult result = vkCreateComputePipelines(m_device, VK_NULL_HANDLE, 1, &info,
+                                                         nullptr, &m_fluidPipelines[i]);
+        vkDestroyShaderModule(m_device, module, nullptr);
+        if (result != VK_SUCCESS) return false;
+    }
+    VkShaderModule spriteVert = LoadShaderModule(m_device, m_shaderDir + "/lumex/ParticleSprite.vert.spv");
+    VkShaderModule densityFrag = LoadShaderModule(m_device, m_shaderDir + "/fluid/FluidDensity.frag.spv");
+    VkShaderModule surfaceVert = LoadShaderModule(m_device, m_shaderDir + "/deferred_lighting.vert.spv");
+    VkShaderModule waterFrag = LoadShaderModule(m_device, m_shaderDir + "/fluid/FluidWater.frag.spv");
+    VkShaderModule ellipsoidVert = LoadShaderModule(m_device, m_shaderDir + "/fluid/FluidEllipsoid.vert.spv");
+    VkShaderModule ellipsoidDepthFrag = LoadShaderModule(m_device, m_shaderDir + "/fluid/FluidEllipsoidDepth.frag.spv");
+    VkShaderModule foamVert = LoadShaderModule(m_device, m_shaderDir + "/fluid/FluidFoam.vert.spv");
+    VkShaderModule foamFrag = LoadShaderModule(m_device, m_shaderDir + "/fluid/FluidFoam.frag.spv");
+    if (!spriteVert || !densityFrag || !surfaceVert || !waterFrag || !ellipsoidVert || !ellipsoidDepthFrag ||
+        !foamVert || !foamFrag) {
+        for (VkShaderModule module : {spriteVert, densityFrag, surfaceVert, waterFrag, ellipsoidVert,
+                                      ellipsoidDepthFrag, foamVert, foamFrag})
+            if (module) vkDestroyShaderModule(m_device, module, nullptr);
+        return false;
+    }
+    VkPipelineShaderStageCreateInfo stages[2]{};
+    stages[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0,
+                 VK_SHADER_STAGE_VERTEX_BIT, spriteVert, "main", nullptr};
+    stages[1] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0,
+                 VK_SHADER_STAGE_FRAGMENT_BIT, densityFrag, "main", nullptr};
+    VkPipelineVertexInputStateCreateInfo vertexInput{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+    VkPipelineInputAssemblyStateCreateInfo assembly{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
+    assembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    VkPipelineViewportStateCreateInfo viewport{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
+    viewport.viewportCount = viewport.scissorCount = 1;
+    VkPipelineRasterizationStateCreateInfo raster{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+    raster.polygonMode = VK_POLYGON_MODE_FILL;
+    raster.cullMode = VK_CULL_MODE_NONE;
+    raster.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+    raster.lineWidth = 1.0f;
+    VkPipelineMultisampleStateCreateInfo multisample{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
+    multisample.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+    VkPipelineDepthStencilStateCreateInfo depth{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+    depth.depthTestEnable = VK_TRUE;
+    depth.depthWriteEnable = VK_FALSE;
+    depth.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
+    VkPipelineColorBlendAttachmentState blend{};
+    blend.blendEnable = VK_TRUE;
+    blend.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
+    blend.dstColorBlendFactor = VK_BLEND_FACTOR_ONE;
+    blend.colorBlendOp = VK_BLEND_OP_ADD;
+    blend.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+    blend.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+    blend.alphaBlendOp = VK_BLEND_OP_ADD;
+    blend.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
+                           VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+    VkPipelineColorBlendStateCreateInfo colorBlend{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+    colorBlend.attachmentCount = 1;
+    colorBlend.pAttachments = &blend;
+    VkDynamicState dynamicStates[2] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+    VkPipelineDynamicStateCreateInfo dynamic{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+    dynamic.dynamicStateCount = 2;
+    dynamic.pDynamicStates = dynamicStates;
+    VkFormat colorFormat = kLightFormat;
+    VkPipelineRenderingCreateInfo rendering{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
+    rendering.colorAttachmentCount = 1;
+    rendering.pColorAttachmentFormats = &colorFormat;
+    rendering.depthAttachmentFormat = kDepthFormat;
+    VkGraphicsPipelineCreateInfo graphics{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+    graphics.pNext = &rendering;
+    graphics.stageCount = 2;
+    graphics.pStages = stages;
+    graphics.pVertexInputState = &vertexInput;
+    graphics.pInputAssemblyState = &assembly;
+    graphics.pViewportState = &viewport;
+    graphics.pRasterizationState = &raster;
+    graphics.pMultisampleState = &multisample;
+    graphics.pDepthStencilState = &depth;
+    graphics.pColorBlendState = &colorBlend;
+    graphics.pDynamicState = &dynamic;
+    graphics.layout = m_fluidSurfaceLayout;
+    VkResult densityResult = vkCreateGraphicsPipelines(m_device, VK_NULL_HANDLE, 1,
+                                                        &graphics, nullptr, &m_fluidDensityPipeline);
+    // Foam/spray splats: same additive state into the same target (B channel).
+    if (densityResult == VK_SUCCESS) {
+        stages[0].module = foamVert;
+        stages[1].module = foamFrag;
+        densityResult = vkCreateGraphicsPipelines(m_device, VK_NULL_HANDLE, 1, &graphics, nullptr,
+                                                  &m_fluidFoamPipeline);
+    }
+    // Ellipsoid depth: ray-cast anisotropic particles, nearest front surface
+    // kept (MIN) in R32F.
+    if (densityResult == VK_SUCCESS) {
+        VkPipelineColorBlendAttachmentState depthBlend = blend;
+        depthBlend.colorBlendOp = VK_BLEND_OP_MIN;
+        depthBlend.alphaBlendOp = VK_BLEND_OP_MIN;
+        depthBlend.colorWriteMask = VK_COLOR_COMPONENT_R_BIT;
+        colorBlend.pAttachments = &depthBlend;
+        // Not depth tested: the surface must continue behind occluders so the
+        // depth filter does not bend it down around them; FluidWater.frag
+        // resolves occlusion per pixel against the scene depth.
+        depth.depthTestEnable = VK_FALSE;
+        const VkFormat depthTargetFormat = VK_FORMAT_R32_SFLOAT;
+        rendering.pColorAttachmentFormats = &depthTargetFormat;
+        stages[0].module = ellipsoidVert;
+        stages[1].module = ellipsoidDepthFrag;
+        densityResult = vkCreateGraphicsPipelines(m_device, VK_NULL_HANDLE, 1, &graphics, nullptr,
+                                                  &m_fluidDepthPipeline);
+        colorBlend.pAttachments = &blend;
+        rendering.pColorAttachmentFormats = &colorFormat;
+        depth.depthTestEnable = VK_TRUE;
+    }
+    stages[0].module = surfaceVert;
+    stages[1].module = waterFrag;
+    depth.depthTestEnable = VK_FALSE;
+    rendering.depthAttachmentFormat = VK_FORMAT_UNDEFINED;
+    blend.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+    blend.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    blend.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    const VkResult surfaceResult = densityResult == VK_SUCCESS
+        ? vkCreateGraphicsPipelines(m_device, VK_NULL_HANDLE, 1, &graphics, nullptr, &m_fluidSurfacePipeline)
+        : densityResult;
+    for (VkShaderModule module : {spriteVert, densityFrag, surfaceVert, waterFrag, ellipsoidVert,
+                                  ellipsoidDepthFrag, foamVert, foamFrag})
+        vkDestroyShaderModule(m_device, module, nullptr);
+    if (densityResult != VK_SUCCESS || surfaceResult != VK_SUCCESS) return false;
+    m_fluidDepthSmoother = std::make_unique<FluidDepthSmoother>(m_physicalDevice, m_device, m_shaderDir);
+    if (!m_fluidDepthSmoother->IsValid()) {
+        LUMA_LOG_WARN("VulkanDeferredRenderer", "Fluid depth smoothing unavailable; water surface unsmoothed");
+        m_fluidDepthSmoother.reset();
+    } else if (m_gBuffer.fluidDepth.view) {
+        m_fluidDepthSmoother->Resize(static_cast<u32>(m_gBuffer.width), static_cast<u32>(m_gBuffer.height),
+                                     m_gBuffer.fluidDepth.view);
+    }
+    LUMA_LOG_INFO("VulkanDeferredRenderer", "Fluid GPU compute pipelines ready");
+    return true;
+}
+
+void VulkanDeferredRenderer::DestroyFluidResources() {
+    m_fluidDepthSmoother.reset();
+    for (auto& [identity, domain] : m_fluidDomains) {
+        for (auto& buffer : domain.buffers)
+            if (buffer.buffer) DestroyBuffer(m_device, buffer);
+        if (domain.opticsBuffer.buffer) DestroyBuffer(m_device, domain.opticsBuffer);
+        if (domain.staging.buffer) DestroyBuffer(m_device, domain.staging);
+    }
+    m_fluidDomains.clear();
+    if (m_fluidSurfacePipeline) vkDestroyPipeline(m_device, m_fluidSurfacePipeline, nullptr);
+    if (m_fluidDensityPipeline) vkDestroyPipeline(m_device, m_fluidDensityPipeline, nullptr);
+    if (m_fluidDepthPipeline) vkDestroyPipeline(m_device, m_fluidDepthPipeline, nullptr);
+    if (m_fluidFoamPipeline) vkDestroyPipeline(m_device, m_fluidFoamPipeline, nullptr);
+    m_fluidDepthPipeline = VK_NULL_HANDLE;
+    m_fluidFoamPipeline = VK_NULL_HANDLE;
+    m_fluidSurfacePipeline = VK_NULL_HANDLE;
+    m_fluidDensityPipeline = VK_NULL_HANDLE;
+    for (auto& pipeline : m_fluidPipelines) {
+        if (pipeline) vkDestroyPipeline(m_device, pipeline, nullptr);
+        pipeline = VK_NULL_HANDLE;
+    }
+    if (m_fluidPool) vkDestroyDescriptorPool(m_device, m_fluidPool, nullptr);
+    if (m_fluidComputeLayout) vkDestroyPipelineLayout(m_device, m_fluidComputeLayout, nullptr);
+    if (m_fluidComputeSetLayout) vkDestroyDescriptorSetLayout(m_device, m_fluidComputeSetLayout, nullptr);
+    if (m_fluidSurfaceLayout) vkDestroyPipelineLayout(m_device, m_fluidSurfaceLayout, nullptr);
+    if (m_fluidSurfaceSetLayout) vkDestroyDescriptorSetLayout(m_device, m_fluidSurfaceSetLayout, nullptr);
+    m_fluidPool = VK_NULL_HANDLE;
+    m_fluidComputeLayout = VK_NULL_HANDLE;
+    m_fluidComputeSetLayout = VK_NULL_HANDLE;
+    m_fluidSurfaceLayout = VK_NULL_HANDLE;
+    m_fluidSurfaceSetLayout = VK_NULL_HANDLE;
+}
+
+void VulkanDeferredRenderer::RecordFluidSimulation(const SceneView& source, f32 deltaTime) {
+    if (!m_fluidPipelines[0]) return;
+    std::vector<u64> staleDomains;
+    for (const auto& [identity, domain] : m_fluidDomains) {
+        bool present = false;
+        for (u32 i = 0; source.fluidDomains && i < source.fluidDomainCount; ++i)
+            present = present || source.fluidDomains[i].identity == identity;
+        if (!present) staleDomains.push_back(identity);
+    }
+    if (!staleDomains.empty()) {
+        vkDeviceWaitIdle(m_device); // Domain edits/deletes are rare; previous frames may still read these sets.
+        for (u64 identity : staleDomains) {
+            auto it = m_fluidDomains.find(identity);
+            if (it == m_fluidDomains.end()) continue;
+            const VkDescriptorSet sets[2] = {it->second.computeSet, it->second.spriteSet};
+            vkFreeDescriptorSets(m_device, m_fluidPool, 2, sets);
+            for (auto& buffer : it->second.buffers) if (buffer.buffer) DestroyBuffer(m_device, buffer);
+            if (it->second.opticsBuffer.buffer) DestroyBuffer(m_device, it->second.opticsBuffer);
+            if (it->second.staging.buffer) DestroyBuffer(m_device, it->second.staging);
+            m_fluidDomains.erase(it);
+        }
+    }
+    if (!source.fluidDomains || !source.fluidDomainCount) return;
+    VkMemoryBarrier previousFrame{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    previousFrame.srcAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+    previousFrame.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT |
+                                  VK_ACCESS_TRANSFER_WRITE_BIT;
+    vkCmdPipelineBarrier(m_commandBuffer,
+                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT,
+                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
+                         1, &previousFrame, 0, nullptr, 0, nullptr);
+    constexpr u32 kMaxGpuParticles = 65536;
+    constexpr u32 kMaxDomains = 64;
+    constexpr u32 kMaxFluidColliders = 256;  // per domain per frame
+    struct Particle {
+        Math::Vec4 positionAge, velocityLife, color, sizeRotSeed, custom0;
+    };
+    static_assert(sizeof(Particle) == 80);
+    struct Params {
+        Math::Vec4 boundsMin, boundsMax, gravityDt, params;
+        u32 counts[4];
+    };
+    static_assert(sizeof(Params) == 80);
+    const VkMemoryPropertyFlags host = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                                       VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    auto barrier = [this]() {
+        VkMemoryBarrier b{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+        b.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+        b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+        vkCmdPipelineBarrier(m_commandBuffer, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &b, 0, nullptr, 0, nullptr);
+    };
+    for (u32 domainIndex = 0; domainIndex < source.fluidDomainCount; ++domainIndex) {
+        const FluidDomainView& view = source.fluidDomains[domainIndex];
+        const u32 count = view.initialPositions ? std::min(view.initialCount, kMaxGpuParticles) : 0u;
+        // An empty domain is still created when it has room: inlets fill it.
+        if (!count && !view.capacity) continue;
+        auto it = m_fluidDomains.find(view.identity);
+        if (it == m_fluidDomains.end()) {
+            if (m_fluidDomains.size() >= kMaxDomains) {
+                LUMA_LOG_ERROR("VulkanDeferredRenderer", "Fluid GPU domain limit reached");
+                break;
+            }
+            FluidGpuDomain domain;
+            domain.count = count;
+            domain.capacity = std::max(count, std::min(view.capacity, kMaxGpuParticles));
+            domain.tableSize = std::max(256u, domain.capacity * 2u);
+            const VkDeviceSize sizes[8] = {
+                sizeof(Particle) * domain.capacity, sizeof(u32) * domain.tableSize,
+                sizeof(u32) * domain.capacity, sizeof(u32) * 2 * domain.capacity,
+                sizeof(Math::Vec4) * domain.capacity, sizeof(u32) * domain.capacity,
+                sizeof(FluidCollider) * kMaxFluidColliders * kFrameSlots,
+                sizeof(Math::Vec4) * 4 * domain.capacity
+            };
+            // Solver state lives in device-local memory: the solver reads every
+            // neighbour many times per frame, and host-visible (system) memory
+            // over PCIe made large domains hundreds of times slower. Only the
+            // per-frame collider list stays host-visible; particles are
+            // uploaded through domain.staging.
+            bool allocated = true;
+            for (u32 b = 0; b < domain.buffers.size(); ++b) {
+                const bool hostWritten = b == 6;
+                domain.buffers[b] = CreateBuffer(m_physicalDevice, m_device, sizes[b],
+                    VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                    hostWritten ? host : VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, hostWritten);
+                allocated = allocated && domain.buffers[b].buffer && (!hostWritten || domain.buffers[b].mapped);
+            }
+            domain.staging = CreateBuffer(m_physicalDevice, m_device,
+                (sizeof(Particle) + sizeof(u32)) * domain.capacity,
+                VK_BUFFER_USAGE_TRANSFER_SRC_BIT, host, true);
+            allocated = allocated && domain.staging.mapped;
+            domain.opticsBuffer = CreateBuffer(m_physicalDevice, m_device, sizeof(FluidWaterOptics),
+                VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, host, true);
+            allocated = allocated && domain.opticsBuffer.mapped;
+            if (!allocated) {
+                for (auto& buffer : domain.buffers) if (buffer.buffer) DestroyBuffer(m_device, buffer);
+                if (domain.opticsBuffer.buffer) DestroyBuffer(m_device, domain.opticsBuffer);
+                if (domain.staging.buffer) DestroyBuffer(m_device, domain.staging);
+                LUMA_LOG_ERROR("VulkanDeferredRenderer", "Fluid GPU buffer allocation failed");
+                continue;
+            }
+            auto* particles = static_cast<Particle*>(domain.staging.mapped);
+            auto* alive = reinterpret_cast<u32*>(particles + domain.capacity);
+            const f32 displayDiameter = std::max(view.radius * 2.0f, view.spacing * 1.75f);
+            for (u32 i = 0; i < domain.capacity; ++i) alive[i] = i;  // identity, uploaded once
+            for (u32 i = 0; i < count; ++i) {
+                const auto p = view.initialPositions[i];
+                particles[i] = {{p.x, p.y, p.z, 0.0f}, {0, 0, 0, 1},
+                    {view.color.x, view.color.y, view.color.z, 0.82f},
+                    {displayDiameter, displayDiameter, 0, 0}, {p.x, p.y, p.z, 0}};
+            }
+            const VkBufferCopy aliveCopy{sizeof(Particle) * domain.capacity, 0, sizeof(u32) * domain.capacity};
+            vkCmdCopyBuffer(m_commandBuffer, domain.staging.buffer, domain.buffers[5].buffer, 1, &aliveCopy);
+            if (count) {
+                const VkBufferCopy seedCopy{0, 0, sizeof(Particle) * count};
+                vkCmdCopyBuffer(m_commandBuffer, domain.staging.buffer, domain.buffers[0].buffer, 1, &seedCopy);
+            }
+            domain.optics = view.optics;
+            std::memcpy(domain.opticsBuffer.mapped, &domain.optics, sizeof(domain.optics));
+            VkDescriptorSetLayout layouts[2] = {m_fluidComputeSetLayout, m_fluidSurfaceSetLayout};
+            VkDescriptorSet sets[2]{};
+            VkDescriptorSetAllocateInfo alloc{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+            alloc.descriptorPool = m_fluidPool;
+            alloc.descriptorSetCount = 2;
+            alloc.pSetLayouts = layouts;
+            if (vkAllocateDescriptorSets(m_device, &alloc, sets) != VK_SUCCESS) {
+                vkDeviceWaitIdle(m_device);  // the seed copies above are already recorded
+                for (auto& buffer : domain.buffers) DestroyBuffer(m_device, buffer);
+                DestroyBuffer(m_device, domain.opticsBuffer);
+                DestroyBuffer(m_device, domain.staging);
+                LUMA_LOG_ERROR("VulkanDeferredRenderer", "Fluid descriptor allocation failed");
+                continue;
+            }
+            domain.computeSet = sets[0]; domain.spriteSet = sets[1];
+            std::array<VkDescriptorBufferInfo, 8> infos{};
+            for (u32 b = 0; b < infos.size(); ++b)
+                infos[b] = {domain.buffers[b].buffer, 0, VK_WHOLE_SIZE};
+            std::array<VkWriteDescriptorSet, 15> writes{};
+            for (u32 b = 0; b < 5; ++b) {
+                writes[b] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+                writes[b].dstSet = domain.computeSet;
+                writes[b].dstBinding = b;
+                writes[b].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+                writes[b].descriptorCount = 1;
+                writes[b].pBufferInfo = &infos[b];
+            }
+            for (u32 b = 0; b < 2; ++b) {
+                writes[5+b] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+                writes[5+b].dstSet = domain.spriteSet;
+                writes[5+b].dstBinding = b;
+                writes[5+b].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+                writes[5+b].descriptorCount = 1;
+                writes[5+b].pBufferInfo = &infos[b == 0 ? 0 : 5];
+            }
+            VkDescriptorBufferInfo opticsInfo{domain.opticsBuffer.buffer, 0, sizeof(FluidWaterOptics)};
+            writes[7] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+            writes[7].dstSet = domain.spriteSet;
+            writes[7].dstBinding = 2;
+            writes[7].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+            writes[7].descriptorCount = 1;
+            writes[7].pBufferInfo = &opticsInfo;
+            VkDescriptorImageInfo sprite{m_lumexSpriteSampler, m_gBuffer.sceneColor.view,
+                                          VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+            writes[8] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+            writes[8].dstSet = domain.spriteSet;
+            writes[8].dstBinding = 3;
+            writes[8].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            writes[8].descriptorCount = 1;
+            writes[8].pImageInfo = &sprite;
+            VkDescriptorImageInfo density{m_lumexSpriteSampler, m_gBuffer.fluidDensity.view,
+                                          VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+            writes[9] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+            writes[9].dstSet = domain.spriteSet;
+            writes[9].dstBinding = 4;
+            writes[9].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            writes[9].descriptorCount = 1;
+            writes[9].pImageInfo = &density;
+            writes[10] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+            writes[10].dstSet = domain.computeSet;
+            writes[10].dstBinding = 5;
+            writes[10].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            writes[10].descriptorCount = 1;
+            writes[10].pBufferInfo = &infos[6];
+            VkDescriptorImageInfo fluidDepth{m_lumexSpriteSampler, m_gBuffer.fluidDepth.view,
+                                             VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+            writes[11] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+            writes[11].dstSet = domain.spriteSet;
+            writes[11].dstBinding = 5;
+            writes[11].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            writes[11].descriptorCount = 1;
+            writes[11].pImageInfo = &fluidDepth;
+            for (u32 w = 0; w < 2; ++w) {  // anisotropy: written by compute, read by the ellipsoid splat
+                writes[12 + w] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+                writes[12 + w].dstSet = w == 0 ? domain.computeSet : domain.spriteSet;
+                writes[12 + w].dstBinding = 6;
+                writes[12 + w].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+                writes[12 + w].descriptorCount = 1;
+                writes[12 + w].pBufferInfo = &infos[7];
+            }
+            VkDescriptorImageInfo sceneDepth{m_gBuffer.sampler, m_gBuffer.depth.view,
+                                             VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
+            writes[14] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+            writes[14].dstSet = domain.spriteSet;
+            writes[14].dstBinding = 7;
+            writes[14].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            writes[14].descriptorCount = 1;
+            writes[14].pImageInfo = &sceneDepth;
+            vkUpdateDescriptorSets(m_device, static_cast<u32>(writes.size()), writes.data(), 0, nullptr);
+            it = m_fluidDomains.emplace(view.identity, std::move(domain)).first;
+            LUMA_LOG_INFO("VulkanDeferredRenderer", "Fluid GPU domain seeded: {} particles, {} cells",
+                          count, it->second.tableSize);
+        }
+        FluidGpuDomain& domain = it->second;
+        domain.lastSeenFrame = m_frameIndex;
+        if (std::memcmp(&domain.optics, &view.optics, sizeof(domain.optics)) != 0) {
+            vkDeviceWaitIdle(m_device);
+            domain.optics = view.optics;
+            std::memcpy(domain.opticsBuffer.mapped, &domain.optics, sizeof(domain.optics));
+        }
+        Params params{};
+        // Colliders for this frame go to this frame slot's region (the other
+        // slot may still be read by the frame in flight).
+        const u32 colliderCount =
+            view.colliders ? std::min(view.colliderCount, kMaxFluidColliders) : 0u;
+        if (view.colliderCount > kMaxFluidColliders && !domain.warnedColliderLimit) {
+            LUMA_LOG_WARN("VulkanDeferredRenderer",
+                          "Fluid domain overlaps {} colliders; only the first {} collide",
+                          view.colliderCount, kMaxFluidColliders);
+            domain.warnedColliderLimit = true;
+        }
+        const u32 colliderBase = m_frameSlot * kMaxFluidColliders;
+        if (colliderCount)
+            std::memcpy(static_cast<FluidCollider*>(domain.buffers[6].mapped) + colliderBase,
+                        view.colliders, sizeof(FluidCollider) * colliderCount);
+        // Emission: inlets (velocityRadius.w = particles/s) add particles at
+        // random points of their box until the domain capacity is reached.
+        // Slots at or past domain.count are not read by frames in flight.
+        const f32 dt = std::clamp(deltaTime > 0.0f ? deltaTime : view.fixedStep,
+                                  1.0f / 240.0f, 1.0f / 30.0f);
+        if (domain.count < domain.capacity) {
+            auto* particles = static_cast<Particle*>(domain.staging.mapped);
+            const u32 firstNew = domain.count;
+            const f32 displayDiameter = std::max(view.radius * 2.0f, view.spacing * 1.75f);
+            auto rand01 = [&domain] {
+                domain.emitRng = domain.emitRng * 1664525u + 1013904223u;
+                return static_cast<f32>(domain.emitRng >> 8) * (1.0f / 16777216.0f);
+            };
+            for (u32 c = 0; c < colliderCount; ++c) {
+                const FluidCollider& inlet = view.colliders[c];
+                if (static_cast<u32>(inlet.centerKind.w + 0.5f) != FluidCollider::Inlet ||
+                    inlet.velocityRadius.w <= 0.0f)
+                    continue;
+                domain.emitCarry += inlet.velocityRadius.w * dt;
+                u32 add = static_cast<u32>(domain.emitCarry);
+                domain.emitCarry -= static_cast<f32>(add);
+                add = std::min(add, domain.capacity - domain.count);
+                for (u32 k = 0; k < add; ++k) {
+                    const f32 rx = rand01() * 2.0f - 1.0f, ry = rand01() * 2.0f - 1.0f,
+                              rz = rand01() * 2.0f - 1.0f;
+                    Math::Vec3 p{inlet.centerKind.x, inlet.centerKind.y, inlet.centerKind.z};
+                    const Math::Vec4* axes[3] = {&inlet.axisX, &inlet.axisY, &inlet.axisZ};
+                    const f32 r[3] = {rx, ry, rz};
+                    for (int a = 0; a < 3; ++a) {
+                        p.x += axes[a]->x * axes[a]->w * r[a];
+                        p.y += axes[a]->y * axes[a]->w * r[a];
+                        p.z += axes[a]->z * axes[a]->w * r[a];
+                    }
+                    p.x = std::clamp(p.x, view.boundsMin.x + view.radius, view.boundsMax.x - view.radius);
+                    p.y = std::clamp(p.y, view.boundsMin.y + view.radius, view.boundsMax.y - view.radius);
+                    p.z = std::clamp(p.z, view.boundsMin.z + view.radius, view.boundsMax.z - view.radius);
+                    const u32 i = domain.count++;
+                    particles[i] = {{p.x, p.y, p.z, 0.0f},
+                        {inlet.velocityRadius.x, inlet.velocityRadius.y, inlet.velocityRadius.z, 1.0f},
+                        {view.color.x, view.color.y, view.color.z, 0.82f},
+                        {displayDiameter, displayDiameter, 0, 0}, {p.x, p.y, p.z, 0}};
+                }
+            }
+            if (domain.count > firstNew) {
+                const VkBufferCopy emitted{sizeof(Particle) * firstNew, sizeof(Particle) * firstNew,
+                                           sizeof(Particle) * (domain.count - firstNew)};
+                vkCmdCopyBuffer(m_commandBuffer, domain.staging.buffer, domain.buffers[0].buffer, 1, &emitted);
+            }
+        }
+        {
+            // Seed / emission uploads must land before the solver reads them.
+            VkMemoryBarrier uploaded{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+            uploaded.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+            uploaded.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+            vkCmdPipelineBarrier(m_commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &uploaded, 0, nullptr, 0, nullptr);
+        }
+        params.boundsMin = {view.boundsMin.x + view.radius, view.boundsMin.y + view.radius,
+                            view.boundsMin.z + view.radius, view.radius};
+        params.boundsMax = {view.boundsMax.x - view.radius, view.boundsMax.y - view.radius,
+                            view.boundsMax.z - view.radius, static_cast<f32>(colliderBase)};
+        params.gravityDt = {0, -9.81f, 0, dt};
+        params.params = {view.smoothingRadius, view.spacing,
+                         view.mass / std::max(view.restDensity, 1e-5f), view.restDensity};
+        params.counts[0] = domain.count;
+        params.counts[1] = domain.tableSize;
+        params.counts[2] = 48;
+        params.counts[3] = colliderCount;
+        vkCmdBindDescriptorSets(m_commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE,
+            m_fluidComputeLayout, 0, 1, &domain.computeSet, 0, nullptr);
+        vkCmdPushConstants(m_commandBuffer, m_fluidComputeLayout,
+            VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(params), &params);
+        auto dispatch = [&](u32 stage, u32 items) {
+            vkCmdBindPipeline(m_commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, m_fluidPipelines[stage]);
+            vkCmdDispatch(m_commandBuffer, (items + 63u) / 64u, 1, 1);
+            barrier();
+        };
+        dispatch(0, domain.count);
+        for (u32 iteration = 0; iteration < std::clamp(view.iterations, 1u, 8u); ++iteration) {
+            dispatch(1, domain.tableSize);
+            dispatch(2, domain.count);
+            dispatch(3, domain.count);
+            dispatch(4, domain.count);
+            dispatch(5, domain.count);
+        }
+        dispatch(6, domain.count);
+        dispatch(7, domain.count);  // render-only anisotropy (ellipsoid splatting)
+    }
+    VkMemoryBarrier toVertex{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    toVertex.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+    toVertex.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    vkCmdPipelineBarrier(m_commandBuffer, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                         VK_PIPELINE_STAGE_VERTEX_SHADER_BIT, 0, 1, &toVertex, 0, nullptr, 0, nullptr);
+}
+
 void VulkanDeferredRenderer::RecordClusterCull(const Renderer2::DeferredSceneView& scene) {
     if (!m_clusterBuildPipeline || !m_lightCullPipeline) return;
     // Effective grid: clamp to the allocated capacity (defends against custom
@@ -2390,7 +3022,7 @@ bool VulkanDeferredRenderer::CreateUBOs() {
 }
 
 bool VulkanDeferredRenderer::CreateLayouts() {
-    VkDescriptorSetLayoutBinding lb[20]{};
+    VkDescriptorSetLayoutBinding lb[21]{};
     for (u32 i = 0; i < 4; ++i) { lb[i].binding = i; lb[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; lb[i].descriptorCount = 1; lb[i].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT; }
     lb[4].binding = 4; lb[4].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER; lb[4].descriptorCount = 1; lb[4].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
     lb[5].binding = 5; lb[5].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; lb[5].descriptorCount = 1; lb[5].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
@@ -2416,7 +3048,9 @@ bool VulkanDeferredRenderer::CreateLayouts() {
     for (u32 i = 17; i < 20; ++i) {
         lb[i] = {i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
     }
-    li.bindingCount = 20; li.pBindings = lb;
+    // binding 20: Luminite denoised final-gather GI (irradiance / pi).
+    lb[20] = {20, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+    li.bindingCount = 21; li.pBindings = lb;
     if (vkCreateDescriptorSetLayout(m_device, &li, nullptr, &m_lightingSetLayout) != VK_SUCCESS) return false;
 
     VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
@@ -2426,7 +3060,7 @@ bool VulkanDeferredRenderer::CreateLayouts() {
 
 bool VulkanDeferredRenderer::CreateDescriptorSets() {
     VkDescriptorPoolSize sizes[3] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 2},   // UBO(4) + clusterInfo(15)
-                                     {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 13},  // +1 for SSAO (binding 11)
+                                     {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 14},  // +1 SSAO (11), +1 final gather (20)
                                      {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 5}};  // skySH(8)+lights(12)+counts(13)+index(14)+lumenite(16)
     for (auto& size : sizes) size.descriptorCount *= kFrameSlots;
     VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO}; pi.maxSets = kFrameSlots; pi.poolSizeCount = 3; pi.pPoolSizes = sizes;
@@ -2477,6 +3111,13 @@ void VulkanDeferredRenderer::UpdateLightingSet(u32 slot) {
     ssaoWrite.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; ssaoWrite.descriptorCount = 1;
     ssaoWrite.pImageInfo = &ssaoInfo;
     vkUpdateDescriptorSets(m_device, 1, &ssaoWrite, 0, nullptr);
+    // Luminite final gather (binding 20): rewritten per frame; any valid
+    // sampled view until then (only read when lumenite0.x > 2.5).
+    VkDescriptorImageInfo gatherInfo{m_gBuffer.sampler, m_gBuffer.material.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    VkWriteDescriptorSet gatherWrite = ssaoWrite;
+    gatherWrite.dstBinding = 20;
+    gatherWrite.pImageInfo = &gatherInfo;
+    vkUpdateDescriptorSets(m_device, 1, &gatherWrite, 0, nullptr);
     // Scene-light storage buffer (binding 12).
     VkDescriptorBufferInfo lightsInfo{m_lightBuffers[slot].buffer, 0,
                                       sizeof(GpuLight) * kMaxSceneLightsCap};
@@ -2733,6 +3374,30 @@ void VulkanDeferredRenderer::SetViewportDimensions(int32_t width, int32_t height
         DestroySsaoResources();
     }
     m_eyeAdaptation->SetSource(m_gBuffer.lightAccum.view, m_gBuffer.sampler);
+    if (m_fluidDepthSmoother &&
+        !m_fluidDepthSmoother->Resize(static_cast<u32>(m_gBuffer.width), static_cast<u32>(m_gBuffer.height),
+                                      m_gBuffer.fluidDepth.view)) {
+        LUMA_LOG_WARN("VulkanDeferredRenderer", "Fluid depth smoothing resize failed");
+        m_fluidDepthSmoother.reset();
+    }
+    for (auto& [identity, domain] : m_fluidDomains) {
+        VkDescriptorImageInfo images[4] = {
+            {m_lumexSpriteSampler, m_gBuffer.sceneColor.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+            {m_lumexSpriteSampler, m_gBuffer.fluidDensity.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+            {m_lumexSpriteSampler, m_gBuffer.fluidDepth.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+            {m_gBuffer.sampler, m_gBuffer.depth.view, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL}
+        };
+        VkWriteDescriptorSet writes[4]{};
+        for (u32 i = 0; i < 4; ++i) {
+            writes[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+            writes[i].dstSet = domain.spriteSet;
+            writes[i].dstBinding = i < 3 ? 3 + i : 7;
+            writes[i].descriptorCount = 1;
+            writes[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            writes[i].pImageInfo = &images[i];
+        }
+        vkUpdateDescriptorSets(m_device, 4, writes, 0, nullptr);
+    }
     for (u32 slot = 0; slot < kFrameSlots; ++slot) UpdateLightingSet(slot);
     PointFXAAAt(m_bloomCompositeOutput.view);
     m_registeredLightView = DisplayAttachment().view;
@@ -3002,7 +3667,12 @@ void VulkanDeferredRenderer::RenderScene(const Renderer2::DeferredSceneView& sce
     // Lumenite GI UBO + probe SSBO upload
     const LumeniteParams& lum = source.lumenite;
     const bool hardwareGI = m_lumeniteHardware && m_lumeniteHardware->IsActive();
-    lighting.lumenite0[0] = hardwareGI ? 2.0f : (lum.enabled ? 1.0f : 0.0f);
+    // 3 = hardware DDGI + per-pixel final gather (denoised, binding 20).
+    const bool finalGather = hardwareGI && m_luminiteRays && m_nrd && m_denoiseInputs &&
+                             m_luminiteRays->Width() == static_cast<u32>(m_gBuffer.width) &&
+                             m_nrd->Width() == static_cast<u32>(m_gBuffer.width) &&
+                             m_denoiseInputs->Width() == static_cast<u32>(m_gBuffer.width);
+    lighting.lumenite0[0] = finalGather ? 3.0f : hardwareGI ? 2.0f : (lum.enabled ? 1.0f : 0.0f);
     // Each slot has passed its fence. Refresh the atlas views after volume replacement.
     std::array<VkDescriptorImageInfo, 3> probeTextures;
     probeTextures.fill({m_gBuffer.sampler, m_shadowArrayView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL});
@@ -3018,6 +3688,17 @@ void VulkanDeferredRenderer::RenderScene(const Renderer2::DeferredSceneView& sce
         write.pImageInfo = &probeTextures[i];
     }
     vkUpdateDescriptorSets(m_device, 3, probeWrites, 0, nullptr);
+    {
+        VkDescriptorImageInfo gather{m_gBuffer.sampler, m_gBuffer.material.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        if (finalGather) gather = {m_gBuffer.sampler, m_nrd->DiffuseOutput().view, VK_IMAGE_LAYOUT_GENERAL};
+        VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+        write.dstSet = m_lightingSets[m_frameSlot];
+        write.dstBinding = 20;
+        write.descriptorCount = 1;
+        write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        write.pImageInfo = &gather;
+        vkUpdateDescriptorSets(m_device, 1, &write, 0, nullptr);
+    }
     lighting.lumenite0[1] = lum.indirectIntensity;
     lighting.lumenite0[2] = lum.maxTraceDistance;
     lighting.lumenite0[3] = lum.emissiveContribution;
@@ -3105,6 +3786,16 @@ void VulkanDeferredRenderer::RenderScene(const Renderer2::DeferredSceneView& sce
     // Always called so the first frame initializes the cubes before lighting
     // samples them.
     m_gpuTimer->BeginFrame(m_commandBuffer, m_frameSlot);
+    if (m_fluidPipelines[0] && (source.fluidDomainCount || !m_fluidDomains.empty())) {
+        static bool reportedFluidDispatch = false;
+        if (!reportedFluidDispatch) {
+            LUMA_LOG_INFO("VulkanDeferredRenderer", "Fluid viewport dispatch: {} domains, compute {}",
+                          source.fluidDomainCount, m_fluidPipelines[0] ? "ready" : "unavailable");
+            reportedFluidDispatch = true;
+        }
+        GpuScope gpu(m_gpuTimer.get(), m_commandBuffer, "Fluid GPU Simulation");
+        RecordFluidSimulation(source, scene.deltaTime);
+    }
     // All viewport targets, the adapted exposure, and the UI sampling the previous
     // output share one graphics queue. Order their reuse without a CPU fence.
     VkMemoryBarrier reuse{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
@@ -3184,12 +3875,87 @@ void VulkanDeferredRenderer::RenderScene(const Renderer2::DeferredSceneView& sce
         GpuScope gpu(m_gpuTimer.get(), m_commandBuffer, "SSAO");
         RecordSsao(scene);
     }
+    if (m_denoiseInputs && m_lumeniteHardware && m_lumeniteHardware->IsActive()) {
+        // GBuffer normals are SHADER_READ_ONLY and depth DEPTH_STENCIL_READ_ONLY
+        // after the pass; make their writes visible to compute.
+        VkMemoryBarrier gbufferWrites{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+        gbufferWrites.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+        gbufferWrites.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        vkCmdPipelineBarrier(m_commandBuffer,
+                             VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+                             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &gbufferWrites, 0, nullptr, 0, nullptr);
+        GpuScope gpu(m_gpuTimer.get(), m_commandBuffer, "Luminite Denoise Inputs");
+        m_denoiseInputs->Record(m_commandBuffer, Math::Inverse(scene.projectionMatrix));
+    }
     if (m_lumeniteHardware && m_lumeniteHardware->IsActive()) {
         GpuScope gpu(m_gpuTimer.get(), m_commandBuffer, "Lumenite Hardware DDGI");
         if (!m_lumeniteHardware->Record(m_commandBuffer, m_frameSlot,
                                         m_lumeniteProbeBuffers[m_frameSlot], source)) {
             LUMA_LOG_WARN("Lumenite", "Hardware DDGI dispatch failed; retaining the last valid probes");
         }
+    }
+    if (finalGather) {
+        // Final gather reads the GBuffer (written by the geometry pass) and the
+        // DDGI cache (blended by compute above) from ray tracing shaders.
+        VkMemoryBarrier toRays{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+        toRays.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+                               VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+        toRays.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        vkCmdPipelineBarrier(m_commandBuffer,
+                             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+                                 VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+                             VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR, 0, 1, &toRays, 0, nullptr, 0, nullptr);
+        {
+            GpuScope gpu(m_gpuTimer.get(), m_commandBuffer, "Luminite Final Gather");
+            m_luminiteRays->RecordFinalGather(
+                m_commandBuffer, m_lumeniteHardware->RaySet(),
+                {Math::Inverse(scene.viewProjectionMatrix), scene.cameraPosition, m_luminiteFrame});
+        }
+        // NRD reads the noisy gather (ray tracing) and the guide buffers (compute).
+        VkMemoryBarrier toDenoise{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+        toDenoise.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+        toDenoise.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        vkCmdPipelineBarrier(m_commandBuffer,
+                             VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &toDenoise, 0, nullptr, 0, nullptr);
+        const auto input = [](const auto& t) { return NrdIntegration::Texture{t.image, t.view, t.format}; };
+        NrdIntegration::Inputs inputs;
+        inputs.motion = input(m_denoiseInputs->Motion());
+        inputs.normalRoughness = input(m_denoiseInputs->NormalRoughness());
+        inputs.viewZ = input(m_denoiseInputs->ViewZ());
+        inputs.diffuseRadianceHitDist = input(m_luminiteRays->FinalGather());
+        NrdIntegration::Frame frame;
+        frame.view = scene.viewMatrix;
+        frame.projection = scene.projectionMatrix;
+        frame.frameIndex = m_luminiteFrame;
+        bool denoised = false;
+        {
+            GpuScope gpu(m_gpuTimer.get(), m_commandBuffer, "Luminite NRD Diffuse");
+            denoised = m_nrd->Denoise(m_commandBuffer, m_frameSlot, frame, inputs);
+        }
+        if (!denoised) {
+            // The lighting UBO already selects the denoised gather; clear it so
+            // this frame composites no indirect diffuse rather than stale data.
+            LUMA_LOG_WARN("Luminite", "NRD denoise failed; final gather cleared for this frame");
+            VkImageMemoryBarrier clearBarrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+            clearBarrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+            clearBarrier.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+            clearBarrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+            clearBarrier.srcQueueFamilyIndex = clearBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            clearBarrier.image = m_nrd->DiffuseOutput().image;
+            clearBarrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+            vkCmdPipelineBarrier(m_commandBuffer, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                 0, 0, nullptr, 0, nullptr, 1, &clearBarrier);
+            const VkClearColorValue zero{};
+            vkCmdClearColorImage(m_commandBuffer, m_nrd->DiffuseOutput().image, VK_IMAGE_LAYOUT_GENERAL, &zero, 1,
+                                 &clearBarrier.subresourceRange);
+        }
+        VkMemoryBarrier toLighting{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+        toLighting.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+        toLighting.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        vkCmdPipelineBarrier(m_commandBuffer, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 1, &toLighting, 0, nullptr, 0, nullptr);
+        ++m_luminiteFrame;
     }
     {
         // Clustered light culling (compute) before the lighting pass.
@@ -3204,6 +3970,10 @@ void VulkanDeferredRenderer::RenderScene(const Renderer2::DeferredSceneView& sce
      vkCmdDraw(m_commandBuffer, 3, 1, 0, 0); vkCmdEndRenderPass(m_commandBuffer);
     m_gpuTimer->End(m_commandBuffer, lightingScope);
     ++m_stats.drawCalls;
+    if (source.ocean.enabled || (source.shallowWater && source.shallowWaterCount > 0)) {
+        GpuScope gpu(m_gpuTimer.get(), m_commandBuffer, "Water");
+        RecordOcean(source, scene);
+    }
     if (m_gridPass && source.grid.enabled) {
         GpuScope gpu(m_gpuTimer.get(), m_commandBuffer, "Grid");
         barrier(m_gBuffer.lightAccum.image, VK_IMAGE_ASPECT_COLOR_BIT,
@@ -3264,9 +4034,60 @@ void VulkanDeferredRenderer::RenderScene(const Renderer2::DeferredSceneView& sce
         GpuScope gpu(m_gpuTimer.get(), m_commandBuffer, "Translucency");
         RecordTranslucency(source, scene.cameraPosition);
     }
-    if (source.particles && source.particleCount > 0 && m_lumexPipeline != VK_NULL_HANDLE) {
+    if (source.fluidDomains && source.fluidDomainCount > 0 && m_fluidSurfacePipeline) {
+        auto transition = [&](VkImage image, VkImageLayout oldLayout, VkImageLayout newLayout,
+                              VkAccessFlags srcAccess, VkAccessFlags dstAccess,
+                              VkPipelineStageFlags srcStage, VkPipelineStageFlags dstStage) {
+            VkImageMemoryBarrier barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+            barrier.oldLayout = oldLayout;
+            barrier.newLayout = newLayout;
+            barrier.srcQueueFamilyIndex = barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            barrier.image = image;
+            barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+            barrier.srcAccessMask = srcAccess;
+            barrier.dstAccessMask = dstAccess;
+            vkCmdPipelineBarrier(m_commandBuffer, srcStage, dstStage, 0, 0, nullptr, 0, nullptr, 1, &barrier);
+        };
+        transition(m_gBuffer.lightAccum.image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                   VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_SHADER_READ_BIT,
+                   VK_ACCESS_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                   VK_PIPELINE_STAGE_TRANSFER_BIT);
+        transition(m_gBuffer.sceneColor.image, VK_IMAGE_LAYOUT_UNDEFINED,
+                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0, VK_ACCESS_TRANSFER_WRITE_BIT,
+                   VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+        VkImageCopy copy{};
+        copy.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        copy.dstSubresource = copy.srcSubresource;
+        copy.extent = {static_cast<u32>(m_gBuffer.width), static_cast<u32>(m_gBuffer.height), 1};
+        vkCmdCopyImage(m_commandBuffer, m_gBuffer.lightAccum.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                       m_gBuffer.sceneColor.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+        transition(m_gBuffer.sceneColor.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                   VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_TRANSFER_WRITE_BIT,
+                   VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                   VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+        transition(m_gBuffer.lightAccum.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                   VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_TRANSFER_READ_BIT,
+                   VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                   VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+    }
+    m_lumexHazeCount = 0;
+    if ((source.particles && source.particleCount > 0 && m_lumexPipeline != VK_NULL_HANDLE) ||
+        (source.meshParticles && source.meshParticleCount > 0 && m_lumexMeshPipeline != VK_NULL_HANDLE) ||
+        (source.segmentParticles && source.segmentParticleCount > 0 && m_lumexRibbonPipeline != VK_NULL_HANDLE)) {
         GpuScope gpu(m_gpuTimer.get(), m_commandBuffer, "LumeX Particles");
         RecordLumeXParticles(source, scene.viewMatrix, scene.viewProjectionMatrix);
+    }
+    if (source.fluidDomains && source.fluidDomainCount > 0 && FluidComputeAvailable()) {
+        GpuScope gpu(m_gpuTimer.get(), m_commandBuffer, "Fluid Surface");
+        RecordFluidSurface(source, scene.viewMatrix, scene.projectionMatrix, scene.viewProjectionMatrix);
+    }
+    if (source.volumetricParticles && source.volumetricParticleCount > 0 && source.volumetricSettings.enabled) {
+        GpuScope gpu(m_gpuTimer.get(), m_commandBuffer, "LumeX Volumetric");
+        RecordLumeXVolumetric(source, scene.viewMatrix, scene.viewProjectionMatrix);
+    }
+    if (m_lumexHazeCount > 0) {
+        GpuScope gpu(m_gpuTimer.get(), m_commandBuffer, "LumeX Heat Haze");
+        RecordLumeXHeatHaze();
     }
     // Temporal AA (main viewport only): resolve the jittered HDR scene against
     // reprojected history and copy the stabilized result back into lightAccum,
@@ -4106,6 +4927,30 @@ void VulkanDeferredRenderer::DestroyBloomResources() {
     m_bloomSampler = VK_NULL_HANDLE;
 }
 
+namespace {
+// Mirrors ParticleSpriteMaterial.glsl (std430).
+struct SpriteMaterialGpu {
+    u32 textures[4];  // colour image, normal image, sampler, flags
+    Math::Vec4 params;
+    Math::Vec4 params2;
+};
+static_assert(sizeof(SpriteMaterialGpu) == 48);
+struct SpriteFrameGpu {
+    Math::Mat4 invViewProj;
+    Math::Vec4 cameraPos, sunDirIntensity, sunColor, skyZenith, skyHorizon, groundColor, viewport, counts;
+};
+static_assert(sizeof(SpriteFrameGpu) == 192);
+constexpr u32 kSpriteNoTexture = 0xFFFFFFFFu;
+constexpr u32 kSpriteFlagLit = 1u;
+constexpr u32 kSpriteFlagFrameBlend = 2u;
+constexpr u32 kSpriteFlagAdditive = 4u;
+// Time base for animated sprite effects (heat-haze shimmer).
+f32 SpriteEffectTime() {
+    static const auto start = std::chrono::steady_clock::now();
+    return std::fmod(std::chrono::duration<f32>(std::chrono::steady_clock::now() - start).count(), 3600.0f);
+}
+}  // namespace
+
 bool VulkanDeferredRenderer::CreateLumeXResources() {
     struct GpuParticleCpu {
         Math::Vec4 positionAge;
@@ -4209,6 +5054,14 @@ bool VulkanDeferredRenderer::CreateLumeXResources() {
     sampInfo.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
     if (vkCreateSampler(m_device, &sampInfo, nullptr, &m_lumexSpriteSampler) != VK_SUCCESS) return false;
 
+    struct MeshGpuInstanceCpu {
+        Math::Mat4 model;
+        Math::Vec4 color;
+        Math::Vec4 emissive;
+        Math::Vec4 matParams;
+    };
+    static_assert(sizeof(MeshGpuInstanceCpu) == 112);
+
     // 2. Per-frame SSBOs
     const VkMemoryPropertyFlags hostFlags =
         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
@@ -4216,30 +5069,52 @@ bool VulkanDeferredRenderer::CreateLumeXResources() {
         m_lumexParticleBuffers[s] = CreateBuffer(
             m_physicalDevice, m_device, sizeof(GpuParticleCpu) * kMaxLumeXParticles,
             VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, hostFlags, true);
+        m_lumexMeshBuffers[s] = CreateBuffer(
+            m_physicalDevice, m_device, sizeof(MeshGpuInstanceCpu) * kMaxLumeXParticles,
+            VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, hostFlags, true);
+        m_lumexMeshIndirectBuffers[s] = CreateBuffer(
+            m_physicalDevice, m_device,
+            sizeof(VkDrawIndexedIndirectCommand) * kMaxLumeXParticles,
+            VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT, hostFlags, true);
         m_lumexAliveBuffers[s] = CreateBuffer(
             m_physicalDevice, m_device, sizeof(u32) * kMaxLumeXParticles,
             VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, hostFlags, true);
-        if (!m_lumexParticleBuffers[s].mapped || !m_lumexAliveBuffers[s].mapped) return false;
+        m_lumexRibbonVertexBuffers[s] = CreateBuffer(
+            m_physicalDevice, m_device, sizeof(f32) * 9u * 6u * kMaxLumeXParticles,
+            VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, hostFlags, true);
+        m_lumexSpriteMaterialBuffers[s] = CreateBuffer(
+            m_physicalDevice, m_device,
+            sizeof(SpriteFrameGpu) + sizeof(SpriteMaterialGpu) * kMaxLumeXSpriteMaterials,
+            VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, hostFlags, true);
+        if (!m_lumexSpriteMaterialBuffers[s].mapped) return false;
+        if (!m_lumexParticleBuffers[s].mapped || !m_lumexMeshBuffers[s].mapped ||
+            !m_lumexMeshIndirectBuffers[s].mapped || !m_lumexAliveBuffers[s].mapped ||
+            !m_lumexRibbonVertexBuffers[s].mapped) return false;
         auto* alive = static_cast<u32*>(m_lumexAliveBuffers[s].mapped);
         for (u32 i = 0; i < kMaxLumeXParticles; ++i) alive[i] = i;
     }
 
     // 3. Descriptor set layout, pool, sets
-    std::array<VkDescriptorSetLayoutBinding, 3> bindings{};
+    std::array<VkDescriptorSetLayoutBinding, 6> bindings{};
     bindings[0] = {0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT, nullptr};
     bindings[1] = {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT, nullptr};
     bindings[2] = {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+    // 3: sprite material table, 4: scene depth (soft particles).
+    bindings[3] = {3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+    bindings[4] = {4, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+    // 5: lit scene copy (heat haze).
+    bindings[5] = {5, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
     VkDescriptorSetLayoutCreateInfo dsl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     dsl.bindingCount = static_cast<u32>(bindings.size());
     dsl.pBindings = bindings.data();
     if (vkCreateDescriptorSetLayout(m_device, &dsl, nullptr, &m_lumexSetLayout) != VK_SUCCESS) return false;
 
     std::array<VkDescriptorPoolSize, 2> poolSizes{{
-        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kFrameSlots * 2},
-        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kFrameSlots},
+        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kFrameSlots * 6},
+        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kFrameSlots * 8},
     }};
     VkDescriptorPoolCreateInfo dp{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-    dp.maxSets = kFrameSlots;
+    dp.maxSets = kFrameSlots * 3;
     dp.poolSizeCount = static_cast<u32>(poolSizes.size());
     dp.pPoolSizes = poolSizes.data();
     if (vkCreateDescriptorPool(m_device, &dp, nullptr, &m_lumexPool) != VK_SUCCESS) return false;
@@ -4250,19 +5125,35 @@ bool VulkanDeferredRenderer::CreateLumeXResources() {
     dsai.descriptorSetCount = kFrameSlots;
     dsai.pSetLayouts = layouts.data();
     if (vkAllocateDescriptorSets(m_device, &dsai, m_lumexSets.data()) != VK_SUCCESS) return false;
+    if (vkAllocateDescriptorSets(m_device, &dsai, m_lumexMeshSets.data()) != VK_SUCCESS) return false;
 
     for (u32 s = 0; s < kFrameSlots; ++s) {
         VkDescriptorBufferInfo pInfo{m_lumexParticleBuffers[s].buffer, 0, VK_WHOLE_SIZE};
         VkDescriptorBufferInfo aInfo{m_lumexAliveBuffers[s].buffer, 0, VK_WHOLE_SIZE};
         VkDescriptorImageInfo iInfo{m_lumexSpriteSampler, m_lumexSpriteView,
                                     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-        std::array<VkWriteDescriptorSet, 3> writes{};
+        VkDescriptorBufferInfo mInfo{m_lumexSpriteMaterialBuffers[s].buffer, 0, VK_WHOLE_SIZE};
+        // Binding 4 (scene depth) is rewritten every frame before the sprite
+        // draw (the G-buffer is recreated on resize); start on a valid image.
+        VkDescriptorImageInfo dInfo{m_lumexSpriteSampler, m_lumexSpriteView,
+                                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        std::array<VkWriteDescriptorSet, 6> writes{};
         writes[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, m_lumexSets[s], 0, 0, 1,
                      VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &pInfo, nullptr};
         writes[1] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, m_lumexSets[s], 1, 0, 1,
                      VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &aInfo, nullptr};
         writes[2] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, m_lumexSets[s], 2, 0, 1,
                      VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &iInfo, nullptr, nullptr};
+        writes[3] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, m_lumexSets[s], 3, 0, 1,
+                     VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &mInfo, nullptr};
+        writes[4] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, m_lumexSets[s], 4, 0, 1,
+                     VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &dInfo, nullptr, nullptr};
+        writes[5] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, m_lumexSets[s], 5, 0, 1,
+                     VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &dInfo, nullptr, nullptr};
+        vkUpdateDescriptorSets(m_device, static_cast<u32>(writes.size()), writes.data(), 0, nullptr);
+        VkDescriptorBufferInfo meshInfo{m_lumexMeshBuffers[s].buffer, 0, VK_WHOLE_SIZE};
+        for (auto& w : writes) w.dstSet = m_lumexMeshSets[s];
+        writes[0].pBufferInfo = &meshInfo;
         vkUpdateDescriptorSets(m_device, static_cast<u32>(writes.size()), writes.data(), 0, nullptr);
     }
 
@@ -4272,8 +5163,10 @@ bool VulkanDeferredRenderer::CreateLumeXResources() {
     pcRange.offset = 0;
     pcRange.size = sizeof(Math::Mat4) + sizeof(Math::Vec4) * 3;  // 112 bytes
     VkPipelineLayoutCreateInfo plInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-    plInfo.setLayoutCount = 1;
-    plInfo.pSetLayouts = &m_lumexSetLayout;
+    // Set 1: the bindless material texture table (sprite colour / normal maps).
+    const std::array<VkDescriptorSetLayout, 2> lumexSetLayouts{m_lumexSetLayout, m_textures->Layout()};
+    plInfo.setLayoutCount = static_cast<u32>(lumexSetLayouts.size());
+    plInfo.pSetLayouts = lumexSetLayouts.data();
     plInfo.pushConstantRangeCount = 1;
     plInfo.pPushConstantRanges = &pcRange;
     if (vkCreatePipelineLayout(m_device, &plInfo, nullptr, &m_lumexLayout) != VK_SUCCESS) return false;
@@ -4310,9 +5203,11 @@ bool VulkanDeferredRenderer::CreateLumeXResources() {
     ds.depthWriteEnable = VK_FALSE;
     ds.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
 
+    // Sprites (and heat haze) output premultiplied colour: (rgb * a, a) covers,
+    // (rgb * a, 0) adds light. One pipeline, one sorted draw for both blend modes.
     VkPipelineColorBlendAttachmentState blend{};
     blend.blendEnable = VK_TRUE;
-    blend.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+    blend.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
     blend.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
     blend.colorBlendOp = VK_BLEND_OP_ADD;
     blend.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
@@ -4350,12 +5245,123 @@ bool VulkanDeferredRenderer::CreateLumeXResources() {
     gp.layout = m_lumexLayout;
 
     const VkResult res = vkCreateGraphicsPipelines(m_device, VK_NULL_HANDLE, 1, &gp, nullptr, &m_lumexPipeline);
+    vkDestroyShaderModule(m_device, fragMod, nullptr);
+    if (res != VK_SUCCESS) {
+        vkDestroyShaderModule(m_device, vertMod, nullptr);
+        return false;
+    }
+    // Heat haze: same vertex stage and state, refraction fragment stage.
+    fragMod = LoadShaderModule(m_device, m_shaderDir + "/lumex/ParticleHeatHaze.frag.spv");
+    if (fragMod) {
+        stages[1].module = fragMod;
+        if (vkCreateGraphicsPipelines(m_device, VK_NULL_HANDLE, 1, &gp, nullptr, &m_lumexHazePipeline) != VK_SUCCESS) {
+            m_lumexHazePipeline = VK_NULL_HANDLE;
+            LUMA_LOG_WARN("VulkanDeferredRenderer", "Heat haze pipeline unavailable; haze sprites are skipped");
+        }
+        vkDestroyShaderModule(m_device, fragMod, nullptr);
+    }
+    vkDestroyShaderModule(m_device, vertMod, nullptr);
+
+    vertMod = LoadShaderModule(m_device, m_shaderDir + "/lumex/ParticleMesh.vert.spv");
+    fragMod = LoadShaderModule(m_device, m_shaderDir + "/lumex/ParticleMesh.frag.spv");
+    if (!vertMod || !fragMod) {
+        if (vertMod) vkDestroyShaderModule(m_device, vertMod, nullptr);
+        if (fragMod) vkDestroyShaderModule(m_device, fragMod, nullptr);
+        return false;
+    }
+    stages[0].module = vertMod;
+    stages[1].module = fragMod;
+    const VkVertexInputBindingDescription meshBinding{0, sizeof(MeshVertex), VK_VERTEX_INPUT_RATE_VERTEX};
+    const std::array<VkVertexInputAttributeDescription, 3> meshAttrs{{
+        {0, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(MeshVertex, position)},
+        {1, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(MeshVertex, normal)},
+        {3, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(MeshVertex, uv0)},
+    }};
+    vi.vertexBindingDescriptionCount = 1;
+    vi.pVertexBindingDescriptions = &meshBinding;
+    vi.vertexAttributeDescriptionCount = static_cast<u32>(meshAttrs.size());
+    vi.pVertexAttributeDescriptions = meshAttrs.data();
+    ds.depthWriteEnable = VK_TRUE;
+    blend.blendEnable = VK_FALSE;
+    const VkResult meshRes = vkCreateGraphicsPipelines(m_device, VK_NULL_HANDLE, 1, &gp, nullptr,
+                                                       &m_lumexMeshPipeline);
     vkDestroyShaderModule(m_device, vertMod, nullptr);
     vkDestroyShaderModule(m_device, fragMod, nullptr);
-    return res == VK_SUCCESS;
+    if (meshRes != VK_SUCCESS) return false;
+
+    // 5. Ribbon / Trail / Beam pipeline
+    VkDescriptorSetLayoutBinding ribBind{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1,
+                                         VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+    VkDescriptorSetLayoutCreateInfo ribDsl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    ribDsl.bindingCount = 1;
+    ribDsl.pBindings = &ribBind;
+    if (vkCreateDescriptorSetLayout(m_device, &ribDsl, nullptr, &m_lumexRibbonSetLayout) != VK_SUCCESS) return false;
+
+    VkPushConstantRange ribPc{VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(Math::Mat4) + sizeof(Math::Vec4)};
+    VkPipelineLayoutCreateInfo ribPl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    ribPl.setLayoutCount = 1;
+    ribPl.pSetLayouts = &m_lumexRibbonSetLayout;
+    ribPl.pushConstantRangeCount = 1;
+    ribPl.pPushConstantRanges = &ribPc;
+    if (vkCreatePipelineLayout(m_device, &ribPl, nullptr, &m_lumexRibbonLayout) != VK_SUCCESS) return false;
+
+    std::array<VkDescriptorSetLayout, kFrameSlots> ribLayouts{m_lumexRibbonSetLayout, m_lumexRibbonSetLayout};
+    VkDescriptorSetAllocateInfo ribDsai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    ribDsai.descriptorPool = m_lumexPool;
+    ribDsai.descriptorSetCount = kFrameSlots;
+    ribDsai.pSetLayouts = ribLayouts.data();
+    if (vkAllocateDescriptorSets(m_device, &ribDsai, m_lumexRibbonSets.data()) != VK_SUCCESS) return false;
+    for (u32 s = 0; s < kFrameSlots; ++s) {
+        VkDescriptorImageInfo iInfo{m_lumexSpriteSampler, m_lumexSpriteView,
+                                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, m_lumexRibbonSets[s], 0, 0, 1,
+                               VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &iInfo, nullptr, nullptr};
+        vkUpdateDescriptorSets(m_device, 1, &w, 0, nullptr);
+    }
+
+    vertMod = LoadShaderModule(m_device, m_shaderDir + "/lumex/ParticleRibbon.vert.spv");
+    fragMod = LoadShaderModule(m_device, m_shaderDir + "/lumex/ParticleRibbon.frag.spv");
+    if (!vertMod || !fragMod) {
+        if (vertMod) vkDestroyShaderModule(m_device, vertMod, nullptr);
+        if (fragMod) vkDestroyShaderModule(m_device, fragMod, nullptr);
+        return false;
+    }
+    stages[0].module = vertMod;
+    stages[1].module = fragMod;
+    struct RibbonVertLayout { Math::Vec3 pos; Math::Vec2 uv; Math::Vec4 color; };
+    const VkVertexInputBindingDescription ribBinding{0, sizeof(RibbonVertLayout), VK_VERTEX_INPUT_RATE_VERTEX};
+    const std::array<VkVertexInputAttributeDescription, 3> ribAttrs{{
+        {0, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(RibbonVertLayout, pos)},
+        {1, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(RibbonVertLayout, uv)},
+        {2, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(RibbonVertLayout, color)},
+    }};
+    vi.vertexBindingDescriptionCount = 1;
+    vi.pVertexBindingDescriptions = &ribBinding;
+    vi.vertexAttributeDescriptionCount = static_cast<u32>(ribAttrs.size());
+    vi.pVertexAttributeDescriptions = ribAttrs.data();
+    ds.depthWriteEnable = VK_FALSE;
+    blend.blendEnable = VK_TRUE;
+    blend.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;  // ribbons are straight alpha
+    gp.layout = m_lumexRibbonLayout;
+    const VkResult ribRes = vkCreateGraphicsPipelines(m_device, VK_NULL_HANDLE, 1, &gp, nullptr,
+                                                      &m_lumexRibbonPipeline);
+    vkDestroyShaderModule(m_device, vertMod, nullptr);
+    vkDestroyShaderModule(m_device, fragMod, nullptr);
+    return ribRes == VK_SUCCESS;
 }
 
 void VulkanDeferredRenderer::DestroyLumeXResources() {
+    DestroyLumeXVolumetricResources();
+    if (m_lumexRibbonPipeline) vkDestroyPipeline(m_device, m_lumexRibbonPipeline, nullptr);
+    m_lumexRibbonPipeline = VK_NULL_HANDLE;
+    if (m_lumexHazePipeline) vkDestroyPipeline(m_device, m_lumexHazePipeline, nullptr);
+    m_lumexHazePipeline = VK_NULL_HANDLE;
+    if (m_lumexRibbonLayout) vkDestroyPipelineLayout(m_device, m_lumexRibbonLayout, nullptr);
+    m_lumexRibbonLayout = VK_NULL_HANDLE;
+    if (m_lumexRibbonSetLayout) vkDestroyDescriptorSetLayout(m_device, m_lumexRibbonSetLayout, nullptr);
+    m_lumexRibbonSetLayout = VK_NULL_HANDLE;
+    if (m_lumexMeshPipeline) vkDestroyPipeline(m_device, m_lumexMeshPipeline, nullptr);
+    m_lumexMeshPipeline = VK_NULL_HANDLE;
     if (m_lumexPipeline) vkDestroyPipeline(m_device, m_lumexPipeline, nullptr);
     m_lumexPipeline = VK_NULL_HANDLE;
     if (m_lumexLayout) vkDestroyPipelineLayout(m_device, m_lumexLayout, nullptr);
@@ -4367,7 +5373,19 @@ void VulkanDeferredRenderer::DestroyLumeXResources() {
     for (auto& b : m_lumexParticleBuffers) {
         if (b.buffer) DestroyBuffer(m_device, b);
     }
+    for (auto& b : m_lumexMeshBuffers) {
+        if (b.buffer) DestroyBuffer(m_device, b);
+    }
+    for (auto& b : m_lumexMeshIndirectBuffers) {
+        if (b.buffer) DestroyBuffer(m_device, b);
+    }
+    for (auto& b : m_lumexSpriteMaterialBuffers) {
+        if (b.buffer) DestroyBuffer(m_device, b);
+    }
     for (auto& b : m_lumexAliveBuffers) {
+        if (b.buffer) DestroyBuffer(m_device, b);
+    }
+    for (auto& b : m_lumexRibbonVertexBuffers) {
         if (b.buffer) DestroyBuffer(m_device, b);
     }
     if (m_lumexSpriteSampler) vkDestroySampler(m_device, m_lumexSpriteSampler, nullptr);
@@ -4380,10 +5398,303 @@ void VulkanDeferredRenderer::DestroyLumeXResources() {
     m_lumexSpriteMemory = VK_NULL_HANDLE;
 }
 
+// Open ocean (Vulkan/Ocean/VulkanOcean): spectrum + FFT on the GPU, then the
+// surface drawn over the lit opaque scene (lightAccum), depth tested and
+// written so translucency, particles and fluid sort against it.
+void VulkanDeferredRenderer::RecordOcean(const SceneView& source, const Renderer2::DeferredSceneView& scene) {
+    if (source.ocean.enabled && !m_ocean && !m_oceanFailed) {
+        m_ocean = std::make_unique<VulkanOcean>(m_physicalDevice, m_device, m_shaderDir, m_lightingSetLayout,
+                                                kLightFormat, kDepthFormat, kFrameSlots);
+        if (!m_ocean->IsValid()) {
+            LUMA_LOG_ERROR("VulkanDeferredRenderer", "GPU ocean unavailable; Ocean water body not drawn");
+            m_ocean.reset();
+            m_oceanFailed = true;
+        }
+    }
+    const bool wantShallow = source.shallowWater && source.shallowWaterCount > 0;
+    if (wantShallow && !m_shallowWater && !m_shallowWaterFailed) {
+        m_shallowWater = std::make_unique<VulkanShallowWater>(m_physicalDevice, m_device, m_shaderDir,
+                                                              m_lightingSetLayout, kLightFormat, kDepthFormat,
+                                                              kFrameSlots);
+        if (!m_shallowWater->IsValid()) {
+            LUMA_LOG_ERROR("VulkanDeferredRenderer", "GPU shallow water unavailable; Shallow Water regions not drawn");
+            m_shallowWater.reset();
+            m_shallowWaterFailed = true;
+        }
+    }
+    const bool ocean = source.ocean.enabled && m_ocean;
+    const bool shallow = wantShallow && m_shallowWater;
+    if (!ocean && !shallow) return;
+    if (ocean) m_ocean->Simulate(m_commandBuffer, m_frameSlot, source.ocean);
+    if (shallow) m_shallowWater->Simulate(m_commandBuffer, m_frameSlot, source.shallowWater, source.shallowWaterCount);
+
+    auto imageBarrier = [&](VkImage image, VkImageAspectFlags aspect, VkImageLayout oldLayout, VkImageLayout newLayout,
+                            VkAccessFlags srcAccess, VkAccessFlags dstAccess, VkPipelineStageFlags srcStage,
+                            VkPipelineStageFlags dstStage) {
+        VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+        b.oldLayout = oldLayout;
+        b.newLayout = newLayout;
+        b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        b.image = image;
+        b.subresourceRange = {aspect, 0, 1, 0, 1};
+        b.srcAccessMask = srcAccess;
+        b.dstAccessMask = dstAccess;
+        vkCmdPipelineBarrier(m_commandBuffer, srcStage, dstStage, 0, 0, nullptr, 0, nullptr, 1, &b);
+    };
+    constexpr VkPipelineStageFlags kDepthStages =
+        VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+    // See-through water: copy the lit opaque scene (refraction) and its depth
+    // (water thickness along the view ray) before the surface covers them.
+    {
+        const VkExtent3D size{static_cast<u32>(m_gBuffer.width), static_cast<u32>(m_gBuffer.height), 1};
+        imageBarrier(m_gBuffer.lightAccum.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                     VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_READ_BIT,
+                     VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+        imageBarrier(m_gBuffer.sceneColor.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
+                     VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+                     VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+        imageBarrier(m_gBuffer.depth.image, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
+                     VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_READ_BIT,
+                     VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | kDepthStages, VK_PIPELINE_STAGE_TRANSFER_BIT);
+        imageBarrier(m_gBuffer.depthCopy.image, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
+                     VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+                     VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+        VkImageCopy copy{};
+        copy.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        copy.dstSubresource = copy.srcSubresource;
+        copy.extent = size;
+        vkCmdCopyImage(m_commandBuffer, m_gBuffer.lightAccum.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                       m_gBuffer.sceneColor.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+        copy.srcSubresource.aspectMask = copy.dstSubresource.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+        vkCmdCopyImage(m_commandBuffer, m_gBuffer.depth.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                       m_gBuffer.depthCopy.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+        imageBarrier(m_gBuffer.sceneColor.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+                     VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+        imageBarrier(m_gBuffer.depthCopy.image, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+                     VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+    }
+    imageBarrier(m_gBuffer.lightAccum.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                 VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_ACCESS_TRANSFER_READ_BIT,
+                 VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                 VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
+    imageBarrier(m_gBuffer.depth.image, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                 VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, VK_ACCESS_TRANSFER_READ_BIT,
+                 VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                 VK_PIPELINE_STAGE_TRANSFER_BIT, kDepthStages);
+    const VkExtent2D extent{static_cast<u32>(m_gBuffer.width), static_cast<u32>(m_gBuffer.height)};
+    VkRenderingAttachmentInfo color{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+    color.imageView = m_gBuffer.lightAccum.view;
+    color.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    color.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+    color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    VkRenderingAttachmentInfo depth{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+    depth.imageView = m_gBuffer.depth.view;
+    depth.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+    depth.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+    depth.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    VkRenderingInfo rendering{VK_STRUCTURE_TYPE_RENDERING_INFO};
+    rendering.renderArea.extent = extent;
+    rendering.layerCount = 1;
+    rendering.colorAttachmentCount = 1;
+    rendering.pColorAttachments = &color;
+    rendering.pDepthAttachment = &depth;
+    vkCmdBeginRendering(m_commandBuffer, &rendering);
+    const VkViewport viewport{0, 0, static_cast<f32>(extent.width), static_cast<f32>(extent.height), 0, 1};
+    const VkRect2D scissor{{0, 0}, extent};
+    vkCmdSetViewport(m_commandBuffer, 0, 1, &viewport);
+    vkCmdSetScissor(m_commandBuffer, 0, 1, &scissor);
+    if (ocean)
+        m_ocean->Draw(m_commandBuffer, m_frameSlot, source.ocean, scene.viewProjectionMatrix, scene.cameraPosition,
+                      m_lightingSets[m_frameSlot], m_gBuffer.sceneColor.view, m_gBuffer.depthCopy.view,
+                      m_gBuffer.sampler);
+    // Running water (shallow-water regions) after the ocean: both see the
+    // same opaque-scene copies for refraction.
+    if (shallow)
+        m_shallowWater->Draw(m_commandBuffer, m_frameSlot, source.shallowWater, source.shallowWaterCount,
+                             scene.viewProjectionMatrix, scene.cameraPosition, m_lightingSets[m_frameSlot],
+                             m_gBuffer.sceneColor.view, m_gBuffer.depthCopy.view, m_gBuffer.sampler);
+    vkCmdEndRendering(m_commandBuffer);
+    ++m_stats.drawCalls;
+    imageBarrier(m_gBuffer.lightAccum.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                 VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                 VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+    imageBarrier(m_gBuffer.depth.image, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+                 VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL, VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                 VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT, kDepthStages,
+                 VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | kDepthStages);
+}
+
+bool VulkanDeferredRenderer::ReadShallowWater(u64 identity, std::vector<Math::Vec4>& state, u64& resetKey) {
+    return m_shallowWater && m_shallowWater->ReadBack(identity, state, resetKey);
+}
+
+void VulkanDeferredRenderer::RecordFluidSurface(const SceneView& source, const Math::Mat4& viewMatrix,
+                                                 const Math::Mat4& projectionMatrix,
+                                                 const Math::Mat4& viewProjMatrix) {
+    auto transition = [&](VkImage image, VkImageLayout oldLayout, VkImageLayout newLayout,
+                          VkAccessFlags srcAccess, VkAccessFlags dstAccess,
+                          VkPipelineStageFlags srcStage, VkPipelineStageFlags dstStage) {
+        VkImageMemoryBarrier barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+        barrier.oldLayout = oldLayout;
+        barrier.newLayout = newLayout;
+        barrier.srcQueueFamilyIndex = barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        barrier.image = image;
+        barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        barrier.srcAccessMask = srcAccess;
+        barrier.dstAccessMask = dstAccess;
+        vkCmdPipelineBarrier(m_commandBuffer, srcStage, dstStage, 0, 0, nullptr, 0, nullptr, 1, &barrier);
+    };
+    const VkExtent2D extent{static_cast<u32>(m_gBuffer.width), static_cast<u32>(m_gBuffer.height)};
+    const VkViewport viewport{0, 0, static_cast<f32>(extent.width), static_cast<f32>(extent.height), 0, 1};
+    const VkRect2D scissor{{0, 0}, extent};
+    struct SpriteParams {
+        Math::Mat4 viewProj;
+        Math::Vec4 camRight, camUp, flipbookInfo;
+        Math::Vec4 invProj;  // water composite: 1/P[0][0], 1/P[1][1], particle radius, px per unit at depth 1
+    } params{};
+    static_assert(sizeof(SpriteParams) == 128);
+    constexpr VkShaderStageFlags kSurfaceStages = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+    params.invProj = {1.0f / projectionMatrix.m[0], 1.0f / projectionMatrix.m[5], 0.0f,
+                      0.5f * static_cast<f32>(extent.height) * std::abs(projectionMatrix.m[5])};
+    params.viewProj = viewProjMatrix;
+    params.camRight = {viewMatrix.m[0], viewMatrix.m[4], viewMatrix.m[8], 0};
+    params.camUp = {viewMatrix.m[1], viewMatrix.m[5], viewMatrix.m[9], 0};
+    params.flipbookInfo = {1, 1, 0.25f, -1};
+    // Scene-depth linearisation for the water composite (FluidWater.frag).
+    params.camRight.w = projectionMatrix.m[10];
+    params.camUp.w = projectionMatrix.m[14];
+    // The ellipsoid depth pass reuses the block with flipbookInfo = camera
+    // world position (FluidEllipsoid.vert): camPos = -R^T t.
+    SpriteParams ellipsoidParams = params;
+    {
+        const f32* m = viewMatrix.m;
+        const f32 tx = m[12], ty = m[13], tz = m[14];
+        ellipsoidParams.flipbookInfo = {-(m[0] * tx + m[1] * ty + m[2] * tz),
+                                        -(m[4] * tx + m[5] * ty + m[6] * tz),
+                                        -(m[8] * tx + m[9] * ty + m[10] * tz), 1.0f};
+    }
+    for (u32 i = 0; i < source.fluidDomainCount; ++i) {
+        auto it = m_fluidDomains.find(source.fluidDomains[i].identity);
+        if (it == m_fluidDomains.end() || !it->second.spriteSet || !it->second.count) continue;
+        FluidGpuDomain& domain = it->second;
+        params.invProj.z = source.fluidDomains[i].radius;
+        transition(m_gBuffer.fluidDensity.image, VK_IMAGE_LAYOUT_UNDEFINED,
+                   VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_ACCESS_SHADER_READ_BIT,
+                   VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                   VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
+        VkRenderingAttachmentInfo density{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+        density.imageView = m_gBuffer.fluidDensity.view;
+        density.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        density.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+        density.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        density.clearValue.color = {{0.0f, 0.0f, 0.0f, 0.0f}};
+        transition(m_gBuffer.fluidDepth.image, VK_IMAGE_LAYOUT_UNDEFINED,
+                   VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_ACCESS_SHADER_READ_BIT,
+                   VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                   VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
+        VkRenderingAttachmentInfo sphereDepth{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+        sphereDepth.imageView = m_gBuffer.fluidDepth.view;
+        sphereDepth.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        sphereDepth.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+        sphereDepth.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        sphereDepth.clearValue.color = {{1.0e6f, 0.0f, 0.0f, 0.0f}};
+
+        VkRenderingAttachmentInfo depth{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+        depth.imageView = m_gBuffer.depth.view;
+        depth.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+        depth.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+        depth.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        VkRenderingInfo maskPass{VK_STRUCTURE_TYPE_RENDERING_INFO};
+        maskPass.renderArea.extent = extent;
+        maskPass.layerCount = 1;
+        maskPass.colorAttachmentCount = 1;
+        maskPass.pColorAttachments = &density;
+        maskPass.pDepthAttachment = &depth;
+        vkCmdBeginRendering(m_commandBuffer, &maskPass);
+        vkCmdSetViewport(m_commandBuffer, 0, 1, &viewport);
+        vkCmdSetScissor(m_commandBuffer, 0, 1, &scissor);
+        vkCmdBindPipeline(m_commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, m_fluidDensityPipeline);
+        vkCmdBindDescriptorSets(m_commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                m_fluidSurfaceLayout, 0, 1, &domain.spriteSet, 0, nullptr);
+        vkCmdPushConstants(m_commandBuffer, m_fluidSurfaceLayout, kSurfaceStages,
+                           0, sizeof(params), &params);
+        vkCmdDraw(m_commandBuffer, 6, domain.count, 0, 0);
+        // Foam and spray weight into B (FluidFoam.vert/.frag).
+        vkCmdBindPipeline(m_commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, m_fluidFoamPipeline);
+        vkCmdDraw(m_commandBuffer, 6, domain.count, 0, 0);
+        vkCmdEndRendering(m_commandBuffer);
+        m_stats.drawCalls += 2;
+        maskPass.pColorAttachments = &sphereDepth;
+        vkCmdBeginRendering(m_commandBuffer, &maskPass);
+        vkCmdBindPipeline(m_commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, m_fluidDepthPipeline);
+        ellipsoidParams.invProj = params.invProj;
+        vkCmdPushConstants(m_commandBuffer, m_fluidSurfaceLayout, kSurfaceStages,
+                           0, sizeof(ellipsoidParams), &ellipsoidParams);
+        vkCmdDraw(m_commandBuffer, 6, domain.count, 0, 0);
+        vkCmdEndRendering(m_commandBuffer);
+        ++m_stats.drawCalls;
+        transition(m_gBuffer.fluidDensity.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                   VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                   VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                   VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+        if (m_fluidDepthSmoother) {
+            // Narrow-range filter over the ellipsoid depth. Footprint = two
+            // projected render radii (FluidAnisotropy.comp base radius); the
+            // range parameters scale with the same radius.
+            const f32 renderRadius = std::max(source.fluidDomains[i].radius,
+                                              0.85f * source.fluidDomains[i].spacing);
+            m_fluidDepthSmoother->Record(m_commandBuffer, m_gBuffer.fluidDepth.image,
+                                         2.5f * renderRadius * params.invProj.w, renderRadius, 2);
+        } else {
+            transition(m_gBuffer.fluidDepth.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                       VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                       VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                       VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+        }
+        transition(m_gBuffer.lightAccum.image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                   VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_ACCESS_SHADER_READ_BIT,
+                   VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                   VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
+        VkRenderingAttachmentInfo color{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+        color.imageView = m_gBuffer.lightAccum.view;
+        color.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        color.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+        color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        VkRenderingInfo surfacePass{VK_STRUCTURE_TYPE_RENDERING_INFO};
+        surfacePass.renderArea.extent = extent;
+        surfacePass.layerCount = 1;
+        surfacePass.colorAttachmentCount = 1;
+        surfacePass.pColorAttachments = &color;
+        vkCmdBeginRendering(m_commandBuffer, &surfacePass);
+        vkCmdSetViewport(m_commandBuffer, 0, 1, &viewport);
+        vkCmdSetScissor(m_commandBuffer, 0, 1, &scissor);
+        vkCmdBindPipeline(m_commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, m_fluidSurfacePipeline);
+        const VkDescriptorSet compositeSets[2] = {domain.spriteSet, m_lightingSets[m_frameSlot]};
+        vkCmdBindDescriptorSets(m_commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                m_fluidSurfaceLayout, 0, 2, compositeSets, 0, nullptr);
+        vkCmdPushConstants(m_commandBuffer, m_fluidSurfaceLayout, kSurfaceStages,
+                           0, sizeof(params), &params);
+        vkCmdDraw(m_commandBuffer, 3, 1, 0, 0);
+        vkCmdEndRendering(m_commandBuffer);
+        ++m_stats.drawCalls;
+        transition(m_gBuffer.lightAccum.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                   VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                   VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                   VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+    }
+}
+
 void VulkanDeferredRenderer::RecordLumeXParticles(const SceneView& source, const Math::Mat4& viewMatrix,
                                                   const Math::Mat4& viewProjMatrix) {
     const u32 count = std::min(source.particleCount, kMaxLumeXParticles);
-    if (count == 0 || !m_lumexParticleBuffers[m_frameSlot].mapped) return;
+    const u32 meshCount = std::min(source.meshParticleCount, kMaxLumeXParticles);
+    const u32 segCount = std::min(source.segmentParticleCount, kMaxLumeXParticles);
+    if ((count == 0 && meshCount == 0 && segCount == 0 && source.fluidDomainCount == 0) ||
+        !m_lumexParticleBuffers[m_frameSlot].mapped ||
+        !m_lumexMeshBuffers[m_frameSlot].mapped) return;
 
     struct GpuParticleCpu {
         Math::Vec4 positionAge;
@@ -4392,14 +5703,129 @@ void VulkanDeferredRenderer::RecordLumeXParticles(const SceneView& source, const
         Math::Vec4 sizeRotSeed;
         Math::Vec4 custom0;
     };
+    // Sprite shading table: entry 0 is the built-in look, entry i + 1 is
+    // source.spriteMaterials[i].
+    const u32 spriteMaterialCount =
+        std::min(source.spriteMaterialCount, kMaxLumeXSpriteMaterials - 1u);
+    Math::Vec3 cameraPos{0.0f, 0.0f, 0.0f};
+    {
+        const f32* vm = viewMatrix.m;
+        for (u32 i = 0; i < 3; ++i) {
+            (&cameraPos.x)[i] = -(vm[i * 4 + 0] * vm[12] + vm[i * 4 + 1] * vm[13] + vm[i * 4 + 2] * vm[14]);
+        }
+    }
+    {
+        auto* base = static_cast<u8*>(m_lumexSpriteMaterialBuffers[m_frameSlot].mapped);
+        auto* frame = reinterpret_cast<SpriteFrameGpu*>(base);
+        auto* table = reinterpret_cast<SpriteMaterialGpu*>(base + sizeof(SpriteFrameGpu));
+        const LightingParams& lit = source.lighting;
+        frame->invViewProj = Math::Inverse(viewProjMatrix);
+        frame->cameraPos = {cameraPos.x, cameraPos.y, cameraPos.z, 1.0f};
+        const Math::Vec3 sunDir = Math::Normalize(lit.sunDirection);
+        frame->sunDirIntensity = {sunDir.x, sunDir.y, sunDir.z, lit.sunIntensity};
+        frame->sunColor = {lit.sunColor.x, lit.sunColor.y, lit.sunColor.z, 1.0f};
+        frame->skyZenith = {lit.skyZenith.x, lit.skyZenith.y, lit.skyZenith.z, lit.iblIntensity};
+        frame->skyHorizon = {lit.skyHorizon.x, lit.skyHorizon.y, lit.skyHorizon.z, 0.0f};
+        frame->groundColor = {lit.groundColor.x, lit.groundColor.y, lit.groundColor.z, 0.0f};
+        const f32 w = static_cast<f32>(std::max(1u, static_cast<u32>(m_gBuffer.width)));
+        const f32 h = static_cast<f32>(std::max(1u, static_cast<u32>(m_gBuffer.height)));
+        frame->viewport = {w, h, 1.0f / w, 1.0f / h};
+        frame->counts = {static_cast<f32>(spriteMaterialCount + 1u), SpriteEffectTime(), 0.0f, 0.0f};
+
+        constexpr u32 kLinearClamp = GpuSamplerIndex(GpuSamplerFilter::Linear, GpuSamplerAddress::Clamp);
+        table[0] = {{kSpriteNoTexture, kSpriteNoTexture, kLinearClamp, 0u},
+                    {1.0f, 0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f, 0.0f}};
+        for (u32 i = 0; i < spriteMaterialCount; ++i) {
+            const LumeXSpriteMaterial& sm = source.spriteMaterials[i];
+            SpriteMaterialGpu& g = table[i + 1u];
+            GpuTextureHandle color = sm.colorTexture;
+            bool colorSRGB = sm.colorSRGB;
+            if (color == kInvalidHandle && sm.material != kDefaultMaterialHandle) {
+                color = m_materials->PrimaryTexture(sm.material);
+                colorSRGB = true;
+            }
+            g.textures[0] = color != kInvalidHandle
+                                ? m_textures->BindlessIndex(color, colorSRGB ? GpuTextureView::SRGB
+                                                                             : GpuTextureView::Linear)
+                                : kSpriteNoTexture;
+            g.textures[1] = sm.normalTexture != kInvalidHandle
+                                ? m_textures->BindlessIndex(sm.normalTexture, GpuTextureView::Linear)
+                                : kSpriteNoTexture;
+            g.textures[2] = kLinearClamp;
+            g.textures[3] = (sm.lit ? kSpriteFlagLit : 0u) | (sm.frameBlend ? kSpriteFlagFrameBlend : 0u) |
+                            (sm.additive ? kSpriteFlagAdditive : 0u);
+            g.params = {sm.normalStrength, sm.translucency, sm.softFade, sm.erosion};
+            g.params2 = {sm.emissiveStrength, sm.heatHaze, sm.heatHazeSpeed, 0.0f};
+        }
+    }
+
+    // Translucent sprites blend in submission order: draw back to front.
+    m_lumexSortScratch.resize(count);
+    m_lumexSortKeys.resize(count);
+    {
+        const Math::Vec3 cam = cameraPos;
+        for (u32 i = 0; i < count; ++i) {
+            const Math::Vec3 d = source.particles[i].position - cam;
+            m_lumexSortKeys[i] = Math::Dot(d, d);
+            m_lumexSortScratch[i] = i;
+        }
+        std::stable_sort(m_lumexSortScratch.begin(), m_lumexSortScratch.end(),
+                         [&](u32 a, u32 b) { return m_lumexSortKeys[a] > m_lumexSortKeys[b]; });
+        // Heat-haze sprites go last (still back to front): the colour pass draws
+        // [0, hazeFirst), RecordLumeXHeatHaze the rest after the volumetric pass.
+        auto isHaze = [&](u32 i) {
+            const u32 m = source.particles[i].spriteMaterial;
+            return m < spriteMaterialCount && source.spriteMaterials[m].heatHaze > 0.0f;
+        };
+        const auto split = std::stable_partition(m_lumexSortScratch.begin(), m_lumexSortScratch.end(),
+                                                 [&](u32 i) { return !isHaze(i); });
+        m_lumexHazeFirst = static_cast<u32>(split - m_lumexSortScratch.begin());
+        m_lumexHazeCount = m_lumexHazePipeline ? count - m_lumexHazeFirst : 0u;
+    }
+
     auto* dst = static_cast<GpuParticleCpu*>(m_lumexParticleBuffers[m_frameSlot].mapped);
     for (u32 i = 0; i < count; ++i) {
-        const auto& p = source.particles[i];
+        const auto& p = source.particles[m_lumexSortScratch[i]];
+        const auto& mp = m_materials->ParticleParams(p.material);
+        // velocityLife.w = sprite material table entry (0 = built-in look).
+        const f32 materialEntry =
+            p.spriteMaterial < spriteMaterialCount ? static_cast<f32>(p.spriteMaterial + 1u) : 0.0f;
         dst[i].positionAge = {p.position.x, p.position.y, p.position.z, p.normalizedAge};
-        dst[i].velocityLife = {0.0f, 0.0f, 0.0f, 1.0f};
-        dst[i].color = p.color;
-        dst[i].sizeRotSeed = {p.size.x, p.size.y, p.rotation, p.seed};
-        dst[i].custom0 = {0.0f, 0.0f, 0.0f, 0.0f};
+        dst[i].velocityLife = {mp.emissive.x, mp.emissive.y, mp.emissive.z, materialEntry};
+        dst[i].color = {p.color.x * mp.baseColor.x, p.color.y * mp.baseColor.y,
+                        p.color.z * mp.baseColor.z, p.color.w * mp.baseColor.w};
+        // sizeRotSeed.w carries the continuous flipbook sub-image index; the
+        // sprite vertex shader floors it to select a sub-UV tile.
+        dst[i].sizeRotSeed = {p.size.x, p.size.y, p.rotation, p.subImageIndex};
+        dst[i].custom0 = {static_cast<f32>(std::max(1u, p.flipbookCols)),
+                          static_cast<f32>(std::max(1u, p.flipbookRows)),
+                          p.flipbookFps,
+                          mp.emissive.w > 0.0f ? mp.emissive.w : 1.0f};
+    }
+
+    struct MeshGpuInstance {
+        Math::Mat4 model;
+        Math::Vec4 color;
+        Math::Vec4 emissive;
+        Math::Vec4 matParams;
+    };
+    static_assert(sizeof(MeshGpuInstance) == 112);
+    std::vector<const LumeXMeshParticle*> meshRefs;
+    meshRefs.reserve(meshCount);
+    for (u32 i = 0; i < meshCount; ++i) meshRefs.push_back(&source.meshParticles[i]);
+    std::sort(meshRefs.begin(), meshRefs.end(), [](const auto* a, const auto* b) {
+        return std::tie(a->mesh, a->primitive, a->material) <
+               std::tie(b->mesh, b->primitive, b->material);
+    });
+    auto* meshDst = static_cast<MeshGpuInstance*>(m_lumexMeshBuffers[m_frameSlot].mapped);
+    for (u32 i = 0; i < meshCount; ++i) {
+        const auto& mp = m_materials->ParticleParams(meshRefs[i]->material);
+        meshDst[i] = {
+            meshRefs[i]->model,
+            meshRefs[i]->color,
+            {mp.emissive.x, mp.emissive.y, mp.emissive.z, mp.emissive.w > 0.0f ? mp.emissive.w : 1.0f},
+            {mp.roughness, mp.metallic, meshRefs[i]->receiveLighting ? 1.0f : 0.0f, 0.0f},
+        };
     }
 
     auto barrier = [&](VkImage image, VkImageAspectFlags aspect, VkImageLayout oldL, VkImageLayout newL,
@@ -4449,9 +5875,98 @@ void VulkanDeferredRenderer::RecordLumeXParticles(const SceneView& source, const
     vkCmdSetViewport(m_commandBuffer, 0, 1, &viewport);
     vkCmdSetScissor(m_commandBuffer, 0, 1, &scissor);
 
-    vkCmdBindPipeline(m_commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, m_lumexPipeline);
-    vkCmdBindDescriptorSets(m_commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, m_lumexLayout, 0, 1,
-                            &m_lumexSets[m_frameSlot], 0, nullptr);
+    if (meshCount > 0 && m_lumexMeshPipeline) {
+        vkCmdBindPipeline(m_commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, m_lumexMeshPipeline);
+        vkCmdBindDescriptorSets(m_commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, m_lumexLayout, 0, 1,
+                                &m_lumexMeshSets[m_frameSlot], 0, nullptr);
+        struct MeshViewParams {
+            Math::Mat4 viewProj;
+            Math::Vec4 materialTint;
+            Math::Vec4 sunDirectionIntensity;
+            Math::Vec4 ambient;
+        } meshPc{};
+        meshPc.viewProj = viewProjMatrix;
+        meshPc.sunDirectionIntensity = {source.lighting.sunDirection.x,
+                                        source.lighting.sunDirection.y,
+                                        source.lighting.sunDirection.z,
+                                        source.lighting.sunIntensity};
+        meshPc.ambient = {source.lighting.skyHorizon.x * 0.3f,
+                          source.lighting.skyHorizon.y * 0.3f,
+                          source.lighting.skyHorizon.z * 0.3f, 0.0f};
+        const VkDeviceSize offset = 0;
+        auto* indirect = static_cast<VkDrawIndexedIndirectCommand*>(
+            m_lumexMeshIndirectBuffers[m_frameSlot].mapped);
+        u32 indirectCount = 0;
+        for (u32 first = 0; first < meshCount;) {
+            u32 end = first + 1;
+            const auto& key = *meshRefs[first];
+            while (end < meshCount && meshRefs[end]->mesh == key.mesh &&
+                   meshRefs[end]->primitive == key.primitive &&
+                   meshRefs[end]->material == key.material) ++end;
+            const GpuMesh* mesh = key.mesh == kInvalidHandle
+                                      ? m_meshes->Get(PrimitiveMesh(key.primitive))
+                                      : m_meshes->Get(key.mesh);
+            if (mesh) {
+                const Math::Vec3 tint = m_materials->RayAlbedo(key.material);
+                meshPc.materialTint = {tint.x, tint.y, tint.z, 1.0f};
+                meshPc.ambient.w = static_cast<f32>(first);
+                vkCmdPushConstants(m_commandBuffer, m_lumexLayout, VK_SHADER_STAGE_VERTEX_BIT,
+                                   0, sizeof(meshPc), &meshPc);
+                vkCmdBindVertexBuffers(m_commandBuffer, 0, 1, &mesh->vertices.buffer, &offset);
+                vkCmdBindIndexBuffer(m_commandBuffer, mesh->indices.buffer, 0, VK_INDEX_TYPE_UINT32);
+                for (const auto& section : mesh->sections) {
+                    if (section.indexCount == 0) continue;
+                    if (indirectCount < kMaxLumeXParticles) {
+                        indirect[indirectCount] = {section.indexCount, end - first,
+                                                   section.indexOffset, 0, 0};
+                        vkCmdDrawIndexedIndirect(m_commandBuffer,
+                            m_lumexMeshIndirectBuffers[m_frameSlot].buffer,
+                            sizeof(VkDrawIndexedIndirectCommand) * indirectCount,
+                            1, sizeof(VkDrawIndexedIndirectCommand));
+                        ++indirectCount;
+                    } else {
+                        vkCmdDrawIndexed(m_commandBuffer, section.indexCount, end - first,
+                                         section.indexOffset, 0, 0);
+                    }
+                    ++m_stats.drawCalls;
+                    m_stats.triangles += section.indexCount / 3 * (end - first);
+                }
+            }
+            first = end;
+        }
+    }
+
+    // Sprites and ribbons never write depth: draw them in a second pass with
+    // the depth buffer read-only so sprites can also sample it (soft particles).
+    vkCmdEndRendering(m_commandBuffer);
+    barrier(m_gBuffer.depth.image, VK_IMAGE_ASPECT_DEPTH_BIT,
+            VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
+            VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+            VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_SHADER_READ_BIT,
+            VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+            VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+    depthAtt.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+    vkCmdBeginRendering(m_commandBuffer, &ren);
+    vkCmdSetViewport(m_commandBuffer, 0, 1, &viewport);
+    vkCmdSetScissor(m_commandBuffer, 0, 1, &scissor);
+
+    if (count > 0 && m_lumexPipeline) {
+        {
+            VkDescriptorImageInfo depthInfo{m_gBuffer.sampler, m_gBuffer.depth.view,
+                                            VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
+            VkDescriptorImageInfo colorInfo{m_gBuffer.sampler, m_gBuffer.sceneColor.view,
+                                            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+            const VkWriteDescriptorSet w[2] = {
+                {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, m_lumexSets[m_frameSlot], 4, 0, 1,
+                 VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &depthInfo, nullptr, nullptr},
+                {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, m_lumexSets[m_frameSlot], 5, 0, 1,
+                 VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &colorInfo, nullptr, nullptr}};
+            vkUpdateDescriptorSets(m_device, 2, w, 0, nullptr);
+        }
+        vkCmdBindPipeline(m_commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, m_lumexPipeline);
+        const VkDescriptorSet spriteSets[2] = {m_lumexSets[m_frameSlot], m_textures->Set()};
+        vkCmdBindDescriptorSets(m_commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, m_lumexLayout, 0, 2,
+                                spriteSets, 0, nullptr);
 
     struct SpriteViewParams {
         Math::Mat4 viewProj;
@@ -4464,18 +5979,839 @@ void VulkanDeferredRenderer::RecordLumeXParticles(const SceneView& source, const
     pc.camUp = {viewMatrix.m[1], viewMatrix.m[5], viewMatrix.m[9], 0.0f};
     pc.flipbookInfo = {1.0f, 1.0f, 0.25f, 0.0f};
     vkCmdPushConstants(m_commandBuffer, m_lumexLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(pc), &pc);
-    vkCmdDraw(m_commandBuffer, 6, count, 0, 0);
-    ++m_stats.drawCalls;
+    m_lumexHazeViewProj = pc.viewProj;
+    m_lumexHazeCamRight = pc.camRight;
+    m_lumexHazeCamUp = pc.camUp;
+    if (m_lumexHazeFirst > 0) {
+        vkCmdDraw(m_commandBuffer, 6, m_lumexHazeFirst, 0, 0);
+        ++m_stats.drawCalls;
+    }
+    }
+
+    if (segCount > 0 && m_lumexRibbonPipeline && m_lumexRibbonVertexBuffers[m_frameSlot].mapped) {
+        struct RibbonVert { Math::Vec3 pos; Math::Vec2 uv; Math::Vec4 color; };
+        auto* vdst = static_cast<RibbonVert*>(m_lumexRibbonVertexBuffers[m_frameSlot].mapped);
+        u32 vCount = 0;
+        const Math::Vec3 camForward{viewMatrix.m[2], viewMatrix.m[6], viewMatrix.m[10]};
+        for (u32 i = 0; i < segCount; ++i) {
+            const auto& seg = source.segmentParticles[i];
+            const Math::Vec3 axis = seg.end - seg.start;
+            const f32 len2 = Math::Dot(axis, axis);
+            if (len2 < 1e-8f) continue;
+            Math::Vec3 side = Math::Cross(axis, camForward);
+            const f32 sideLen2 = Math::Dot(side, side);
+            side = sideLen2 > 1e-8f ? side * (seg.width * 0.5f / std::sqrt(sideLen2))
+                                    : Math::Vec3{seg.width * 0.5f, 0.0f, 0.0f};
+            const Math::Vec3 a0 = seg.start - side;
+            const Math::Vec3 a1 = seg.start + side;
+            const Math::Vec3 b0 = seg.end - side;
+            const Math::Vec3 b1 = seg.end + side;
+            vdst[vCount++] = {a0, {seg.uStart, 0.0f}, seg.color};
+            vdst[vCount++] = {a1, {seg.uStart, 1.0f}, seg.color};
+            vdst[vCount++] = {b1, {seg.uEnd, 1.0f}, seg.color};
+            vdst[vCount++] = {a0, {seg.uStart, 0.0f}, seg.color};
+            vdst[vCount++] = {b1, {seg.uEnd, 1.0f}, seg.color};
+            vdst[vCount++] = {b0, {seg.uEnd, 0.0f}, seg.color};
+        }
+        if (vCount > 0) {
+            vkCmdBindPipeline(m_commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, m_lumexRibbonPipeline);
+            vkCmdBindDescriptorSets(m_commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, m_lumexRibbonLayout, 0, 1,
+                                    &m_lumexRibbonSets[m_frameSlot], 0, nullptr);
+            struct RibbonPc { Math::Mat4 viewProj; Math::Vec4 tint; } rpc{viewProjMatrix, {1, 1, 1, 1}};
+            vkCmdPushConstants(m_commandBuffer, m_lumexRibbonLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(rpc), &rpc);
+            const VkDeviceSize vOffset = 0;
+            vkCmdBindVertexBuffers(m_commandBuffer, 0, 1, &m_lumexRibbonVertexBuffers[m_frameSlot].buffer, &vOffset);
+            vkCmdDraw(m_commandBuffer, vCount, 1, 0, 0);
+            ++m_stats.drawCalls;
+        }
+    }
     vkCmdEndRendering(m_commandBuffer);
 
     barrier(m_gBuffer.lightAccum.image, VK_IMAGE_ASPECT_COLOR_BIT,
             VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
             VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
             VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+    // Depth is already DEPTH_STENCIL_READ_ONLY_OPTIMAL (the sprite pass);
+    // make its attachment reads visible to later shader reads.
     barrier(m_gBuffer.depth.image, VK_IMAGE_ASPECT_DEPTH_BIT,
-            VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
+            VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
             VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT, VK_ACCESS_SHADER_READ_BIT,
-            VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+            VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+}
+
+void VulkanDeferredRenderer::RecordLumeXHeatHaze() {
+    // Heat haze refracts everything drawn so far (opaque scene, sprites,
+    // volumetric fire/smoke): copy lightAccum to sceneColor, then draw the
+    // haze sprites back into lightAccum sampling the copy through a noise offset.
+    auto barrier = [&](VkImage image, VkImageLayout oldL, VkImageLayout newL, VkAccessFlags srcA,
+                       VkAccessFlags dstA, VkPipelineStageFlags srcS, VkPipelineStageFlags dstS) {
+        VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+        b.oldLayout = oldL;
+        b.newLayout = newL;
+        b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        b.image = image;
+        b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        b.srcAccessMask = srcA;
+        b.dstAccessMask = dstA;
+        vkCmdPipelineBarrier(m_commandBuffer, srcS, dstS, 0, 0, nullptr, 0, nullptr, 1, &b);
+    };
+    barrier(m_gBuffer.lightAccum.image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT,
+            VK_ACCESS_TRANSFER_READ_BIT,
+            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT |
+                VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+            VK_PIPELINE_STAGE_TRANSFER_BIT);
+    barrier(m_gBuffer.sceneColor.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+            VK_PIPELINE_STAGE_TRANSFER_BIT);
+    VkImageCopy copy{};
+    copy.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    copy.dstSubresource = copy.srcSubresource;
+    copy.extent = {static_cast<u32>(m_gBuffer.width), static_cast<u32>(m_gBuffer.height), 1};
+    vkCmdCopyImage(m_commandBuffer, m_gBuffer.lightAccum.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                   m_gBuffer.sceneColor.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+    barrier(m_gBuffer.sceneColor.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+    barrier(m_gBuffer.lightAccum.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+            VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
+
+    VkRenderingAttachmentInfo colorAtt{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+    colorAtt.imageView = m_gBuffer.lightAccum.view;
+    colorAtt.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    colorAtt.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+    colorAtt.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    // Depth (read-only since the sprite pass) occludes haze behind geometry.
+    VkRenderingAttachmentInfo depthAtt{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+    depthAtt.imageView = m_gBuffer.depth.view;
+    depthAtt.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+    depthAtt.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+    depthAtt.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    VkRenderingInfo ren{VK_STRUCTURE_TYPE_RENDERING_INFO};
+    ren.renderArea.extent = {static_cast<u32>(m_gBuffer.width), static_cast<u32>(m_gBuffer.height)};
+    ren.layerCount = 1;
+    ren.colorAttachmentCount = 1;
+    ren.pColorAttachments = &colorAtt;
+    ren.pDepthAttachment = &depthAtt;
+    vkCmdBeginRendering(m_commandBuffer, &ren);
+    const VkViewport viewport{0.0f, 0.0f, static_cast<f32>(m_gBuffer.width), static_cast<f32>(m_gBuffer.height),
+                              0.0f, 1.0f};
+    const VkRect2D scissor{{0, 0}, {static_cast<u32>(m_gBuffer.width), static_cast<u32>(m_gBuffer.height)}};
+    vkCmdSetViewport(m_commandBuffer, 0, 1, &viewport);
+    vkCmdSetScissor(m_commandBuffer, 0, 1, &scissor);
+    vkCmdBindPipeline(m_commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, m_lumexHazePipeline);
+    const VkDescriptorSet sets[2] = {m_lumexSets[m_frameSlot], m_textures->Set()};
+    vkCmdBindDescriptorSets(m_commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, m_lumexLayout, 0, 2, sets, 0,
+                            nullptr);
+    struct SpriteViewParams {
+        Math::Mat4 viewProj;
+        Math::Vec4 camRight, camUp, flipbookInfo;
+    } pc{m_lumexHazeViewProj, m_lumexHazeCamRight, m_lumexHazeCamUp, {1.0f, 1.0f, 0.25f, 0.0f}};
+    vkCmdPushConstants(m_commandBuffer, m_lumexLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(pc), &pc);
+    vkCmdDraw(m_commandBuffer, 6, m_lumexHazeCount, 0, m_lumexHazeFirst);
+    ++m_stats.drawCalls;
+    vkCmdEndRendering(m_commandBuffer);
+    barrier(m_gBuffer.lightAccum.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+}
+
+bool VulkanDeferredRenderer::CreateLumeXVolumetricResources(u32 gridRes, u32 halfW, u32 halfH) {
+    if (m_lumexVolGridRes == gridRes && m_lumexVolHalfW == halfW && m_lumexVolHalfH == halfH &&
+        m_lumexVolCompPipeline != VK_NULL_HANDLE) {
+        return true;
+    }
+    if (m_lumexVolGridRes != 0) vkDeviceWaitIdle(m_device);
+    DestroyLumeXVolumetricResources();
+
+    m_lumexVolGridRes = gridRes;
+    m_lumexVolHalfW = halfW;
+    m_lumexVolHalfH = halfH;
+    m_lumexVolSlotHistoryValid.fill(false);
+    m_lumexVolSlotUsed.fill(false);
+
+    auto createImg = [&](VkImageType type, VkFormat fmt, VkExtent3D ext, VkImageUsageFlags usage,
+                         VkImage& img, VkDeviceMemory& mem, VkImageView& view, VkImageViewType vtype) -> bool {
+        VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+        ii.imageType = type;
+        ii.format = fmt;
+        ii.extent = ext;
+        ii.mipLevels = 1;
+        ii.arrayLayers = 1;
+        ii.samples = VK_SAMPLE_COUNT_1_BIT;
+        ii.tiling = VK_IMAGE_TILING_OPTIMAL;
+        ii.usage = usage;
+        ii.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        if (vkCreateImage(m_device, &ii, nullptr, &img) != VK_SUCCESS) return false;
+        VkMemoryRequirements req{};
+        vkGetImageMemoryRequirements(m_device, img, &req);
+        VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+        ai.allocationSize = req.size;
+        ai.memoryTypeIndex = FindMemoryType(m_physicalDevice, req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        if (vkAllocateMemory(m_device, &ai, nullptr, &mem) != VK_SUCCESS) return false;
+        vkBindImageMemory(m_device, img, mem, 0);
+        VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        vi.image = img;
+        vi.viewType = vtype;
+        vi.format = fmt;
+        vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        return vkCreateImageView(m_device, &vi, nullptr, &view) == VK_SUCCESS;
+    };
+
+    const u32 occRes = std::max(1u, gridRes / 4u);
+    if (!createImg(VK_IMAGE_TYPE_3D, VK_FORMAT_R16G16B16A16_SFLOAT, {gridRes, gridRes, gridRes},
+                   VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                   m_lumexVolDensityImage, m_lumexVolDensityMemory, m_lumexVolDensityView, VK_IMAGE_VIEW_TYPE_3D)) return false;
+    if (!createImg(VK_IMAGE_TYPE_3D, VK_FORMAT_R16G16B16A16_SFLOAT, {gridRes, gridRes, gridRes},
+                   VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                   m_lumexVolEmitImage, m_lumexVolEmitMemory, m_lumexVolEmitView, VK_IMAGE_VIEW_TYPE_3D)) return false;
+    if (!createImg(VK_IMAGE_TYPE_3D, VK_FORMAT_R32_UINT, {occRes, occRes, occRes},
+                   VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                   m_lumexVolOccImage, m_lumexVolOccMemory, m_lumexVolOccView, VK_IMAGE_VIEW_TYPE_3D)) return false;
+    if (!createImg(VK_IMAGE_TYPE_2D, VK_FORMAT_R16G16B16A16_SFLOAT, {halfW, halfH, 1},
+                   VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+                   m_lumexVolHalfImage, m_lumexVolHalfMemory, m_lumexVolHalfView, VK_IMAGE_VIEW_TYPE_2D)) return false;
+    for (u32 v = 0; v < kMaxLumeXVolumes; ++v) {
+        if (!createImg(VK_IMAGE_TYPE_2D, VK_FORMAT_R16G16B16A16_SFLOAT, {halfW, halfH, 1},
+                       VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                       m_lumexVolHistoryImage[v], m_lumexVolHistoryMemory[v], m_lumexVolHistoryView[v],
+                       VK_IMAGE_VIEW_TYPE_2D)) return false;
+    }
+
+    VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+    si.magFilter = VK_FILTER_LINEAR;
+    si.minFilter = VK_FILTER_LINEAR;
+    si.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    si.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    if (vkCreateSampler(m_device, &si, nullptr, &m_lumexVolSampler) != VK_SUCCESS) return false;
+
+    struct VolGpuParticleCpu {
+        Math::Vec4 posRadius;
+        Math::Vec4 anisoDensity;
+        Math::Vec4 color;
+        Math::Vec4 emitTempAgeMode;
+        Math::Vec4 noiseParams;
+    };
+    struct RaymarchUBOCpu {
+        Math::Mat4 invViewProj;
+        Math::Mat4 prevViewProj;
+        Math::Vec4 cameraPosNear;
+        Math::Vec4 boundsMin;
+        Math::Vec4 boundsMax;
+        Math::Vec4 sunDirIntensity;
+        Math::Vec4 skyAmbientScatter;
+        Math::Vec4 absorbStepsTemp;
+        u32 outDims[4];
+    };
+    const VkMemoryPropertyFlags hostFlags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    for (u32 s = 0; s < kFrameSlots; ++s) {
+        m_lumexVolParticleBuffers[s] = CreateBuffer(m_physicalDevice, m_device,
+            sizeof(VolGpuParticleCpu) * kMaxLumeXVolParticles, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, hostFlags, true);
+        if (!m_lumexVolParticleBuffers[s].mapped) return false;
+        // One raymarch UBO per volume: all volumes of a frame are recorded
+        // before the GPU runs, so they cannot share one mapped block.
+        for (u32 v = 0; v < kMaxLumeXVolumes; ++v) {
+            m_lumexVolRayUBOs[s][v] = CreateBuffer(m_physicalDevice, m_device,
+                sizeof(RaymarchUBOCpu), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, hostFlags, true);
+            if (!m_lumexVolRayUBOs[s][v].mapped) return false;
+        }
+    }
+
+    auto makeDsl = [&](std::initializer_list<VkDescriptorSetLayoutBinding> b, VkDescriptorSetLayout& out) {
+        VkDescriptorSetLayoutCreateInfo ci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+        ci.bindingCount = static_cast<u32>(b.size());
+        ci.pBindings = b.begin();
+        return vkCreateDescriptorSetLayout(m_device, &ci, nullptr, &out) == VK_SUCCESS;
+    };
+    if (!makeDsl({{0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+                  {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}}, m_lumexVolBinSetLayout)) return false;
+    if (!makeDsl({{0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+                  {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+                  {2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+                  {3, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}}, m_lumexVolAccumSetLayout)) return false;
+    if (!makeDsl({{0, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+                  {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+                  {2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}}, m_lumexVolLightSetLayout)) return false;
+    if (!makeDsl({{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+                  {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+                  {2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+                  {3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+                  {4, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+                  {5, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+                  {6, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}}, m_lumexVolRaySetLayout)) return false;
+    if (!makeDsl({{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}}, m_lumexVolCompSetLayout)) return false;
+
+    // Per frame: bin + accum + light + composite sets, plus one raymarch set
+    // per volume (2 storage images, 4 samplers, 1 UBO each).
+    std::array<VkDescriptorPoolSize, 4> poolSizes{{
+        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kFrameSlots * 4},
+        {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, kFrameSlots * (6 + 2 * kMaxLumeXVolumes)},
+        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kFrameSlots * (2 + 4 * kMaxLumeXVolumes)},
+        {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, kFrameSlots * kMaxLumeXVolumes},
+    }};
+    VkDescriptorPoolCreateInfo dp{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    dp.maxSets = kFrameSlots * (4 + kMaxLumeXVolumes);
+    dp.poolSizeCount = static_cast<u32>(poolSizes.size());
+    dp.pPoolSizes = poolSizes.data();
+    if (vkCreateDescriptorPool(m_device, &dp, nullptr, &m_lumexVolPool) != VK_SUCCESS) return false;
+
+    auto allocSets = [&](VkDescriptorSetLayout dsl, std::array<VkDescriptorSet, kFrameSlots>& sets) {
+        std::array<VkDescriptorSetLayout, kFrameSlots> ls{dsl, dsl};
+        VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+        ai.descriptorPool = m_lumexVolPool;
+        ai.descriptorSetCount = kFrameSlots;
+        ai.pSetLayouts = ls.data();
+        return vkAllocateDescriptorSets(m_device, &ai, sets.data()) == VK_SUCCESS;
+    };
+    if (!allocSets(m_lumexVolBinSetLayout, m_lumexVolBinSets) ||
+        !allocSets(m_lumexVolAccumSetLayout, m_lumexVolAccumSets) ||
+        !allocSets(m_lumexVolLightSetLayout, m_lumexVolLightSets) ||
+        !allocSets(m_lumexVolCompSetLayout, m_lumexVolCompSets)) return false;
+    for (u32 s = 0; s < kFrameSlots; ++s) {
+        std::array<VkDescriptorSetLayout, kMaxLumeXVolumes> ls;
+        ls.fill(m_lumexVolRaySetLayout);
+        VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+        ai.descriptorPool = m_lumexVolPool;
+        ai.descriptorSetCount = kMaxLumeXVolumes;
+        ai.pSetLayouts = ls.data();
+        if (vkAllocateDescriptorSets(m_device, &ai, m_lumexVolRaySets[s].data()) != VK_SUCCESS) return false;
+    }
+
+    for (u32 s = 0; s < kFrameSlots; ++s) {
+        VkDescriptorBufferInfo pBuf{m_lumexVolParticleBuffers[s].buffer, 0, VK_WHOLE_SIZE};
+        VkDescriptorImageInfo occImg{VK_NULL_HANDLE, m_lumexVolOccView, VK_IMAGE_LAYOUT_GENERAL};
+        VkDescriptorImageInfo densImg{VK_NULL_HANDLE, m_lumexVolDensityView, VK_IMAGE_LAYOUT_GENERAL};
+        VkDescriptorImageInfo emitImg{VK_NULL_HANDLE, m_lumexVolEmitView, VK_IMAGE_LAYOUT_GENERAL};
+        VkDescriptorImageInfo halfImgW{VK_NULL_HANDLE, m_lumexVolHalfView, VK_IMAGE_LAYOUT_GENERAL};
+        VkDescriptorImageInfo densSamp{m_lumexVolSampler, m_lumexVolDensityView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        VkDescriptorImageInfo emitSamp{m_lumexVolSampler, m_lumexVolEmitView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        VkDescriptorImageInfo depthSamp{m_lumexVolSampler, m_gBuffer.depth.view, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
+        VkDescriptorImageInfo halfSamp{m_lumexVolSampler, m_lumexVolHalfView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+
+        std::vector<VkWriteDescriptorSet> w;
+        auto addBuf = [&](VkDescriptorSet set, u32 bind, VkDescriptorType t, const VkDescriptorBufferInfo* bi) {
+            w.push_back({VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, bind, 0, 1, t, nullptr, bi, nullptr});
+        };
+        auto addImg = [&](VkDescriptorSet set, u32 bind, VkDescriptorType t, const VkDescriptorImageInfo* ii) {
+            w.push_back({VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, bind, 0, 1, t, ii, nullptr, nullptr});
+        };
+        addBuf(m_lumexVolBinSets[s], 0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, &pBuf);
+        addImg(m_lumexVolBinSets[s], 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &occImg);
+
+        addBuf(m_lumexVolAccumSets[s], 0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, &pBuf);
+        addImg(m_lumexVolAccumSets[s], 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &occImg);
+        addImg(m_lumexVolAccumSets[s], 2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &densImg);
+        addImg(m_lumexVolAccumSets[s], 3, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &emitImg);
+
+        addImg(m_lumexVolLightSets[s], 0, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &occImg);
+        addImg(m_lumexVolLightSets[s], 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &densSamp);
+        addImg(m_lumexVolLightSets[s], 2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &emitImg);
+
+        std::array<VkDescriptorBufferInfo, kMaxLumeXVolumes> uBufs{};
+        std::array<VkDescriptorImageInfo, kMaxLumeXVolumes> histSamps{};
+        for (u32 v = 0; v < kMaxLumeXVolumes; ++v) {
+            uBufs[v] = {m_lumexVolRayUBOs[s][v].buffer, 0, VK_WHOLE_SIZE};
+            histSamps[v] = {m_lumexVolSampler, m_lumexVolHistoryView[v], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+            const VkDescriptorSet raySet = m_lumexVolRaySets[s][v];
+            addImg(raySet, 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &densSamp);
+            addImg(raySet, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &emitSamp);
+            addImg(raySet, 2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &occImg);
+            addImg(raySet, 3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &depthSamp);
+            addImg(raySet, 4, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &histSamps[v]);
+            addImg(raySet, 5, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &halfImgW);
+            addBuf(raySet, 6, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, &uBufs[v]);
+        }
+
+        addImg(m_lumexVolCompSets[s], 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &halfSamp);
+        vkUpdateDescriptorSets(m_device, static_cast<u32>(w.size()), w.data(), 0, nullptr);
+    }
+
+    auto makeComp = [&](const char* spv, VkDescriptorSetLayout dsl, u32 pcSize,
+                        VkPipelineLayout& outLayout, VkPipeline& outPipe) -> bool {
+        VkPushConstantRange pc{VK_SHADER_STAGE_COMPUTE_BIT, 0, pcSize};
+        VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+        pl.setLayoutCount = 1;
+        pl.pSetLayouts = &dsl;
+        if (pcSize > 0) {
+            pl.pushConstantRangeCount = 1;
+            pl.pPushConstantRanges = &pc;
+        }
+        if (vkCreatePipelineLayout(m_device, &pl, nullptr, &outLayout) != VK_SUCCESS) return false;
+        VkShaderModule mod = LoadShaderModule(m_device, m_shaderDir + spv);
+        if (!mod) return false;
+        VkComputePipelineCreateInfo cp{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+        cp.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, mod, "main", nullptr};
+        cp.layout = outLayout;
+        const VkResult r = vkCreateComputePipelines(m_device, VK_NULL_HANDLE, 1, &cp, nullptr, &outPipe);
+        vkDestroyShaderModule(m_device, mod, nullptr);
+        return r == VK_SUCCESS;
+    };
+
+    if (!makeComp("/lumex/ParticleVolumeBin.comp.spv", m_lumexVolBinSetLayout, 64, m_lumexVolBinLayout, m_lumexVolBinPipeline)) return false;
+    if (!makeComp("/lumex/ParticleVolumeAccum.comp.spv", m_lumexVolAccumSetLayout, 80, m_lumexVolAccumLayout, m_lumexVolAccumPipeline)) return false;
+    if (!makeComp("/lumex/ParticleVolumeLight.comp.spv", m_lumexVolLightSetLayout, 64, m_lumexVolLightLayout, m_lumexVolLightPipeline)) return false;
+    if (!makeComp("/lumex/ParticleVolumeRaymarch.comp.spv", m_lumexVolRaySetLayout, 0, m_lumexVolRayLayout, m_lumexVolRayPipeline)) return false;
+
+    VkPipelineLayoutCreateInfo cpl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    cpl.setLayoutCount = 1;
+    cpl.pSetLayouts = &m_lumexVolCompSetLayout;
+    if (vkCreatePipelineLayout(m_device, &cpl, nullptr, &m_lumexVolCompLayout) != VK_SUCCESS) return false;
+
+    VkShaderModule vMod = LoadShaderModule(m_device, m_shaderDir + "/lumex/ParticleVolumeComposite.vert.spv");
+    VkShaderModule fMod = LoadShaderModule(m_device, m_shaderDir + "/lumex/ParticleVolumeComposite.frag.spv");
+    if (!vMod || !fMod) {
+        if (vMod) vkDestroyShaderModule(m_device, vMod, nullptr);
+        if (fMod) vkDestroyShaderModule(m_device, fMod, nullptr);
+        return false;
+    }
+    std::array<VkPipelineShaderStageCreateInfo, 2> stages{{
+        {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vMod, "main", nullptr},
+        {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, fMod, "main", nullptr},
+    }};
+    VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+    VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
+    ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    VkPipelineViewportStateCreateInfo vp{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
+    vp.viewportCount = 1;
+    vp.scissorCount = 1;
+    VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+    rs.polygonMode = VK_POLYGON_MODE_FILL;
+    rs.cullMode = VK_CULL_MODE_NONE;
+    rs.lineWidth = 1.0f;
+    VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
+    ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+    VkPipelineDepthStencilStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+    VkPipelineColorBlendAttachmentState blend{};
+    blend.blendEnable = VK_TRUE;
+    blend.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
+    blend.dstColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+    blend.colorBlendOp = VK_BLEND_OP_ADD;
+    blend.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+    blend.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+    blend.alphaBlendOp = VK_BLEND_OP_ADD;
+    blend.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+    VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+    cb.attachmentCount = 1;
+    cb.pAttachments = &blend;
+    std::array<VkDynamicState, 2> dynStates{VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+    VkPipelineDynamicStateCreateInfo dyn{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+    dyn.dynamicStateCount = static_cast<u32>(dynStates.size());
+    dyn.pDynamicStates = dynStates.data();
+    VkFormat colorFormat = kLightFormat;
+    VkPipelineRenderingCreateInfo dynRen{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
+    dynRen.colorAttachmentCount = 1;
+    dynRen.pColorAttachmentFormats = &colorFormat;
+    VkGraphicsPipelineCreateInfo gp{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+    gp.pNext = &dynRen;
+    gp.stageCount = 2;
+    gp.pStages = stages.data();
+    gp.pVertexInputState = &vi;
+    gp.pInputAssemblyState = &ia;
+    gp.pViewportState = &vp;
+    gp.pRasterizationState = &rs;
+    gp.pMultisampleState = &ms;
+    gp.pDepthStencilState = &ds;
+    gp.pColorBlendState = &cb;
+    gp.pDynamicState = &dyn;
+    gp.layout = m_lumexVolCompLayout;
+    const VkResult compRes = vkCreateGraphicsPipelines(m_device, VK_NULL_HANDLE, 1, &gp, nullptr, &m_lumexVolCompPipeline);
+    vkDestroyShaderModule(m_device, vMod, nullptr);
+    vkDestroyShaderModule(m_device, fMod, nullptr);
+    return compRes == VK_SUCCESS;
+}
+
+void VulkanDeferredRenderer::DestroyLumeXVolumetricResources() {
+    auto killPipe = [&](VkPipeline& p) { if (p) vkDestroyPipeline(m_device, p, nullptr); p = VK_NULL_HANDLE; };
+    auto killLayout = [&](VkPipelineLayout& l) { if (l) vkDestroyPipelineLayout(m_device, l, nullptr); l = VK_NULL_HANDLE; };
+    auto killDsl = [&](VkDescriptorSetLayout& d) { if (d) vkDestroyDescriptorSetLayout(m_device, d, nullptr); d = VK_NULL_HANDLE; };
+    auto killImg = [&](VkImage& i, VkDeviceMemory& m, VkImageView& v) {
+        if (v) vkDestroyImageView(m_device, v, nullptr); v = VK_NULL_HANDLE;
+        if (i) vkDestroyImage(m_device, i, nullptr); i = VK_NULL_HANDLE;
+        if (m) vkFreeMemory(m_device, m, nullptr); m = VK_NULL_HANDLE;
+    };
+    killPipe(m_lumexVolCompPipeline);
+    killPipe(m_lumexVolRayPipeline);
+    killPipe(m_lumexVolLightPipeline);
+    killPipe(m_lumexVolAccumPipeline);
+    killPipe(m_lumexVolBinPipeline);
+    killLayout(m_lumexVolCompLayout);
+    killLayout(m_lumexVolRayLayout);
+    killLayout(m_lumexVolLightLayout);
+    killLayout(m_lumexVolAccumLayout);
+    killLayout(m_lumexVolBinLayout);
+    if (m_lumexVolPool) vkDestroyDescriptorPool(m_device, m_lumexVolPool, nullptr);
+    m_lumexVolPool = VK_NULL_HANDLE;
+    killDsl(m_lumexVolCompSetLayout);
+    killDsl(m_lumexVolRaySetLayout);
+    killDsl(m_lumexVolLightSetLayout);
+    killDsl(m_lumexVolAccumSetLayout);
+    killDsl(m_lumexVolBinSetLayout);
+    for (auto& b : m_lumexVolParticleBuffers) if (b.buffer) DestroyBuffer(m_device, b);
+    for (auto& slot : m_lumexVolRayUBOs)
+        for (auto& b : slot) if (b.buffer) DestroyBuffer(m_device, b);
+    if (m_lumexVolSampler) vkDestroySampler(m_device, m_lumexVolSampler, nullptr);
+    m_lumexVolSampler = VK_NULL_HANDLE;
+    killImg(m_lumexVolDensityImage, m_lumexVolDensityMemory, m_lumexVolDensityView);
+    killImg(m_lumexVolEmitImage, m_lumexVolEmitMemory, m_lumexVolEmitView);
+    killImg(m_lumexVolOccImage, m_lumexVolOccMemory, m_lumexVolOccView);
+    killImg(m_lumexVolHalfImage, m_lumexVolHalfMemory, m_lumexVolHalfView);
+    for (u32 v = 0; v < kMaxLumeXVolumes; ++v)
+        killImg(m_lumexVolHistoryImage[v], m_lumexVolHistoryMemory[v], m_lumexVolHistoryView[v]);
+    m_lumexVolGridRes = 0;
+    m_lumexVolHalfW = 0;
+    m_lumexVolHalfH = 0;
+    m_lumexVolSlotHistoryValid.fill(false);
+    m_lumexVolSlotUsed.fill(false);
+}
+
+void VulkanDeferredRenderer::RecordLumeXVolumetric(const SceneView& source, const Math::Mat4& viewMatrix,
+                                                   const Math::Mat4& viewProjMatrix) {
+    const u32 rawCount = std::min(source.volumetricParticleCount, kMaxLumeXVolParticles);
+    if (rawCount == 0 || m_gBuffer.width <= 0 || m_gBuffer.height <= 0) return;
+
+    const auto& vs = source.volumetricSettings;
+    u32 gridRes = std::clamp(vs.volumeResolution, 16u, 96u);
+    // Respect memory budget (2 * 3D RGBA16F = 16 bytes/voxel)
+    while (gridRes > 16u && (static_cast<u64>(gridRes) * gridRes * gridRes * 16ull) >
+                                static_cast<u64>(vs.memoryBudgetMB) * 1024ull * 1024ull) {
+        gridRes -= 8u;
+    }
+    gridRes = std::max(16u, (gridRes / 4u) * 4u);
+
+    const f32 resScale = std::clamp(vs.resolutionScale, 0.25f, 1.0f);
+    const u32 halfW = std::max(1u, static_cast<u32>(std::lround(static_cast<f32>(m_gBuffer.width) * resScale)));
+    const u32 halfH = std::max(1u, static_cast<u32>(std::lround(static_cast<f32>(m_gBuffer.height) * resScale)));
+    if (!CreateLumeXVolumetricResources(gridRes, halfW, halfH)) return;
+
+    struct VolGpuParticleCpu {
+        Math::Vec4 posRadius;
+        Math::Vec4 anisoDensity;
+        Math::Vec4 color;
+        Math::Vec4 emitTempAgeMode;
+        Math::Vec4 noiseParams;
+    };
+
+    // Separate effects get separate grids: one grid around everything would
+    // spread its voxels over the empty space between them.
+    std::vector<Math::Vec3> centers(rawCount);
+    std::vector<Math::Vec3> extents(rawCount);
+    for (u32 i = 0; i < rawCount; ++i) {
+        const auto& p = source.volumetricParticles[i];
+        const f32 r = std::max(0.05f, p.radius);
+        centers[i] = p.position;
+        extents[i] = {r * std::max(0.1f, p.anisotropicScale.x), r * std::max(0.1f, p.anisotropicScale.y),
+                      r * std::max(0.1f, p.anisotropicScale.z)};
+    }
+    constexpr f32 kClusterLinkDistance = 2.0f;
+    const std::vector<VolumeCluster> clusters =
+        BuildVolumeClusters(centers.data(), extents.data(), rawCount, kMaxLumeXVolumes, kClusterLinkDistance);
+    if (clusters.empty()) return;
+
+    // Upload particles grouped by cluster so each volume reads one contiguous range.
+    auto* pdst = static_cast<VolGpuParticleCpu*>(m_lumexVolParticleBuffers[m_frameSlot].mapped);
+    std::vector<u32> clusterFirst(clusters.size());
+    u32 cursor = 0;
+    for (usize c = 0; c < clusters.size(); ++c) {
+        clusterFirst[c] = cursor;
+        for (u32 src : clusters[c].particles) {
+            const auto& p = source.volumetricParticles[src];
+            const auto& mp = m_materials->ParticleParams(p.material);
+            const f32 r = std::max(0.05f, p.radius);
+            const f32 matDensity = mp.isVolumeDomain ? mp.density : 1.0f;
+            const f32 matScat = mp.isVolumeDomain ? mp.scattering : 1.0f;
+            const f32 matAbs = mp.isVolumeDomain ? mp.absorption : 1.0f;
+            auto& d = pdst[cursor++];
+            d.posRadius = {p.position.x, p.position.y, p.position.z, r};
+            d.anisoDensity = {p.anisotropicScale.x, p.anisotropicScale.y, p.anisotropicScale.z, p.density * matDensity};
+            d.color = {p.color.x * mp.baseColor.x, p.color.y * mp.baseColor.y, p.color.z * mp.baseColor.z, p.color.w * mp.baseColor.w};
+            d.emitTempAgeMode = {p.emission * (mp.emissive.w > 0.0f ? 1.0f + mp.emissive.w * 0.25f : 1.0f),
+                                 p.temperature, p.normalizedAge, static_cast<f32>(p.falloffMode)};
+            d.noiseParams = {p.noiseStrength, p.noiseFrequency, vs.absorptionStrength * matAbs, vs.scatteringStrength * matScat};
+        }
+    }
+
+    const Math::Mat4 invView = Math::Inverse(viewMatrix);
+    const Math::Vec3 camPos{invView.m[12], invView.m[13], invView.m[14]};
+
+    // Each cluster keeps the history slot of the nearest cluster from last
+    // frame, so temporal accumulation reprojects the same effect.
+    std::vector<u32> clusterSlot(clusters.size(), kMaxLumeXVolumes);
+    std::array<bool, kMaxLumeXVolumes> slotTaken{};
+    std::vector<Math::Vec3> clusterCenter(clusters.size());
+    std::vector<f32> clusterSpan(clusters.size());
+    for (usize c = 0; c < clusters.size(); ++c) {
+        clusterCenter[c] = (clusters[c].boundsMin + clusters[c].boundsMax) * 0.5f;
+        const Math::Vec3 sp = clusters[c].boundsMax - clusters[c].boundsMin;
+        clusterSpan[c] = std::max({sp.x, sp.y, sp.z, 0.5f});
+    }
+    for (usize c = 0; c < clusters.size(); ++c) {
+        f32 best = std::numeric_limits<f32>::max();
+        for (u32 v = 0; v < kMaxLumeXVolumes; ++v) {
+            if (!m_lumexVolSlotUsed[v] || slotTaken[v]) continue;
+            const f32 dist = Math::Length(m_lumexVolSlotCenter[v] - clusterCenter[c]);
+            if (dist < best && dist < 0.5f * std::max(clusterSpan[c], m_lumexVolSlotSpan[v])) {
+                best = dist;
+                clusterSlot[c] = v;
+            }
+        }
+        if (clusterSlot[c] < kMaxLumeXVolumes) slotTaken[clusterSlot[c]] = true;
+    }
+    for (usize c = 0; c < clusters.size(); ++c) {
+        if (clusterSlot[c] < kMaxLumeXVolumes) continue;
+        for (u32 v = 0; v < kMaxLumeXVolumes; ++v) {
+            if (slotTaken[v]) continue;
+            clusterSlot[c] = v;
+            slotTaken[v] = true;
+            m_lumexVolSlotHistoryValid[v] = false;  // a different effect now owns it
+            break;
+        }
+    }
+    for (u32 v = 0; v < kMaxLumeXVolumes; ++v) {
+        m_lumexVolSlotUsed[v] = slotTaken[v];
+        if (!slotTaken[v]) m_lumexVolSlotHistoryValid[v] = false;
+    }
+
+    // Composite back to front: farthest volume first.
+    std::vector<usize> order(clusters.size());
+    std::iota(order.begin(), order.end(), usize{0});
+    std::sort(order.begin(), order.end(), [&](usize a, usize b) {
+        return Math::Length(clusterCenter[a] - camPos) > Math::Length(clusterCenter[b] - camPos);
+    });
+
+    auto imgBarrier = [&](VkImage img, VkImageLayout oldL, VkImageLayout newL,
+                          VkAccessFlags srcA, VkAccessFlags dstA,
+                          VkPipelineStageFlags srcS, VkPipelineStageFlags dstS) {
+        VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+        b.oldLayout = oldL;
+        b.newLayout = newL;
+        b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        b.image = img;
+        b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        b.srcAccessMask = srcA;
+        b.dstAccessMask = dstA;
+        vkCmdPipelineBarrier(m_commandBuffer, srcS, dstS, 0, 0, nullptr, 0, nullptr, 1, &b);
+    };
+    VkImageSubresourceRange occRange{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+
+    for (usize oi = 0; oi < order.size(); ++oi) {
+        const usize ci = order[oi];
+        const VolumeCluster& cluster = clusters[ci];
+        const u32 slot = clusterSlot[ci];
+        const u32 first = clusterFirst[ci];
+        const u32 count = static_cast<u32>(cluster.particles.size());
+
+        // The grids and the half-res target are shared by all volumes: the
+        // previous volume's reads/writes (raymarch, composite, history copy)
+        // must finish before this one clears and rewrites them.
+        VkMemoryBarrier reuse{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+        reuse.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        reuse.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+        vkCmdPipelineBarrier(m_commandBuffer,
+                             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+                                 VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                             VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                             0, 1, &reuse, 0, nullptr, 0, nullptr);
+
+        // Pad slightly and make cubic-friendly cell size
+        const Math::Vec3 pad{0.25f, 0.25f, 0.25f};
+        Math::Vec3 bmin = cluster.boundsMin - pad;
+        Math::Vec3 bmax = cluster.boundsMax + pad;
+        const Math::Vec3 span = bmax - bmin;
+        const f32 maxSpan = std::max({span.x, span.y, span.z, 0.5f});
+        const Math::Vec3 center = (bmin + bmax) * 0.5f;
+        bmin = center - Math::Vec3{maxSpan * 0.5f, maxSpan * 0.5f, maxSpan * 0.5f};
+        bmax = center + Math::Vec3{maxSpan * 0.5f, maxSpan * 0.5f, maxSpan * 0.5f};
+        const f32 cellSize = maxSpan / static_cast<f32>(gridRes);
+        const f32 invCellSize = 1.0f / std::max(cellSize, 1e-5f);
+        m_lumexVolSlotCenter[slot] = clusterCenter[ci];
+        m_lumexVolSlotSpan[slot] = clusterSpan[ci];
+
+        // Distance-based LOD for raymarch steps
+        const f32 distToVol = Math::Length(center - camPos);
+        u32 steps = std::clamp(vs.rayMarchSteps, 12u, 128u);
+        if (vs.distanceLod && distToVol > vs.lodDistance) {
+            steps = std::max(12u, steps / 2u);
+        }
+
+        // 1. Clear occupancy grid
+        imgBarrier(m_lumexVolOccImage, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                   0, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+        VkClearColorValue zeroClear{};
+        vkCmdClearColorImage(m_commandBuffer, m_lumexVolOccImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &zeroClear, 1, &occRange);
+        imgBarrier(m_lumexVolOccImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL,
+                   VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT,
+                   VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+
+        // 2. Bin this volume's particles into 4x4x4 macro-blocks
+        struct BinPc { Math::Vec4 boundsMin; Math::Vec4 boundsMax; u32 gridDims[4]; u32 range[4]; } binPc{
+            {bmin.x, bmin.y, bmin.z, invCellSize},
+            {bmax.x, bmax.y, bmax.z, cellSize},
+            {gridRes, gridRes, gridRes, count},
+            {first, 0, 0, 0},
+        };
+        vkCmdBindPipeline(m_commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, m_lumexVolBinPipeline);
+        vkCmdBindDescriptorSets(m_commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, m_lumexVolBinLayout, 0, 1, &m_lumexVolBinSets[m_frameSlot], 0, nullptr);
+        vkCmdPushConstants(m_commandBuffer, m_lumexVolBinLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(binPc), &binPc);
+        vkCmdDispatch(m_commandBuffer, (count + 63u) / 64u, 1, 1);
+
+        imgBarrier(m_lumexVolOccImage, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
+                   VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+                   VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+        imgBarrier(m_lumexVolDensityImage, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
+                   0, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+        imgBarrier(m_lumexVolEmitImage, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
+                   0, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+
+        // 3. Sparse active-cell density + emission accumulation
+        struct AccumPc {
+            Math::Vec4 boundsMin;
+            Math::Vec4 boundsMax;
+            u32 gridDims[4];
+            Math::Vec4 globalParams;
+            u32 range[4];
+        } accumPc{
+            {bmin.x, bmin.y, bmin.z, invCellSize},
+            {bmax.x, bmax.y, bmax.z, cellSize},
+            {gridRes, gridRes, gridRes, count},
+            {vs.scatteringStrength, vs.absorptionStrength, vs.emissionMultiplier, static_cast<f32>(m_lumexVolFrameIndex) * 0.0167f},
+            {first, 0, 0, 0},
+        };
+        const u32 wg = gridRes / 4u;
+        vkCmdBindPipeline(m_commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, m_lumexVolAccumPipeline);
+        vkCmdBindDescriptorSets(m_commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, m_lumexVolAccumLayout, 0, 1, &m_lumexVolAccumSets[m_frameSlot], 0, nullptr);
+        vkCmdPushConstants(m_commandBuffer, m_lumexVolAccumLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(accumPc), &accumPc);
+        vkCmdDispatch(m_commandBuffer, wg, wg, wg);
+
+        imgBarrier(m_lumexVolDensityImage, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                   VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+                   VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+        imgBarrier(m_lumexVolEmitImage, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
+                   VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
+                   VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+
+        // 4. Volumetric shadowing pass
+        const u32 shadowSteps = vs.shadowQuality == 0 ? 0u : (vs.shadowQuality == 1 ? 4u : (vs.shadowQuality == 2 ? 8u : 16u));
+        if (shadowSteps > 0) {
+            struct LightPc {
+                Math::Vec4 boundsMin;
+                Math::Vec4 boundsSize;
+                Math::Vec4 sunDirSteps;
+                u32 gridDims[4];
+            } lightPc{
+                {bmin.x, bmin.y, bmin.z, invCellSize},
+                {maxSpan, maxSpan, maxSpan, vs.absorptionStrength},
+                {source.lighting.sunDirection.x, source.lighting.sunDirection.y, source.lighting.sunDirection.z, static_cast<f32>(shadowSteps)},
+                {gridRes, gridRes, gridRes, 0},
+            };
+            vkCmdBindPipeline(m_commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, m_lumexVolLightPipeline);
+            vkCmdBindDescriptorSets(m_commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, m_lumexVolLightLayout, 0, 1, &m_lumexVolLightSets[m_frameSlot], 0, nullptr);
+            vkCmdPushConstants(m_commandBuffer, m_lumexVolLightLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(lightPc), &lightPc);
+            vkCmdDispatch(m_commandBuffer, wg, wg, wg);
+        }
+        imgBarrier(m_lumexVolEmitImage, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                   VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+                   VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+
+        // 5. Reduced-resolution ray marching + temporal accumulation
+        const bool historyValid = m_lumexVolSlotHistoryValid[slot];
+        if (!historyValid) {
+            imgBarrier(m_lumexVolHistoryImage[slot], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                       0, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+            VkClearColorValue histClear{{0.0f, 0.0f, 0.0f, 1.0f}};
+            vkCmdClearColorImage(m_commandBuffer, m_lumexVolHistoryImage[slot], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &histClear, 1, &occRange);
+            imgBarrier(m_lumexVolHistoryImage[slot], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                       VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+        }
+
+        struct RaymarchUBOCpu {
+            Math::Mat4 invViewProj;
+            Math::Mat4 prevViewProj;
+            Math::Vec4 cameraPosNear;
+            Math::Vec4 boundsMin;
+            Math::Vec4 boundsMax;
+            Math::Vec4 sunDirIntensity;
+            Math::Vec4 skyAmbientScatter;
+            Math::Vec4 absorbStepsTemp;
+            u32 outDims[4];
+        };
+        auto* ubo = static_cast<RaymarchUBOCpu*>(m_lumexVolRayUBOs[m_frameSlot][slot].mapped);
+        ubo->invViewProj = Math::Inverse(viewProjMatrix);
+        ubo->prevViewProj = historyValid ? m_lumexVolPrevViewProj : viewProjMatrix;
+        ubo->cameraPosNear = {camPos.x, camPos.y, camPos.z, source.nearZ};
+        ubo->boundsMin = {bmin.x, bmin.y, bmin.z, vs.maxRayDistance};
+        ubo->boundsMax = {bmax.x, bmax.y, bmax.z, vs.anisotropy};
+        ubo->sunDirIntensity = {source.lighting.sunDirection.x, source.lighting.sunDirection.y,
+                                source.lighting.sunDirection.z, source.lighting.sunIntensity};
+        ubo->skyAmbientScatter = {source.lighting.skyHorizon.x * 0.55f + 0.12f,
+                                  source.lighting.skyHorizon.y * 0.55f + 0.12f,
+                                  source.lighting.skyHorizon.z * 0.55f + 0.14f, vs.scatteringStrength};
+        ubo->absorbStepsTemp = {vs.absorptionStrength, static_cast<f32>(steps),
+                                (vs.temporalAccumulation && historyValid) ? 0.8f : 0.0f,
+                                static_cast<f32>(m_lumexVolFrameIndex)};
+        ubo->outDims[0] = halfW;
+        ubo->outDims[1] = halfH;
+        ubo->outDims[2] = gridRes;
+        ubo->outDims[3] = 0;
+
+        imgBarrier(m_lumexVolHalfImage, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
+                   0, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+        vkCmdBindPipeline(m_commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, m_lumexVolRayPipeline);
+        vkCmdBindDescriptorSets(m_commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, m_lumexVolRayLayout, 0, 1, &m_lumexVolRaySets[m_frameSlot][slot], 0, nullptr);
+        vkCmdDispatch(m_commandBuffer, (halfW + 7u) / 8u, (halfH + 7u) / 8u, 1);
+
+        // Save this volume's history for next frame
+        imgBarrier(m_lumexVolHalfImage, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                   VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+        imgBarrier(m_lumexVolHistoryImage[slot], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                   VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+        VkImageCopy histCopy{};
+        histCopy.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        histCopy.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        histCopy.extent = {halfW, halfH, 1};
+        vkCmdCopyImage(m_commandBuffer, m_lumexVolHalfImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                       m_lumexVolHistoryImage[slot], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &histCopy);
+        imgBarrier(m_lumexVolHistoryImage[slot], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                   VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+        imgBarrier(m_lumexVolHalfImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                   VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+        m_lumexVolSlotHistoryValid[slot] = true;
+
+        // 6. Composite onto lightAccum (hardware Beer-Lambert blend: ONE, SRC_ALPHA);
+        //    volumes are composited back to front.
+        imgBarrier(m_gBuffer.lightAccum.image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                   VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                   VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
+        VkRenderingAttachmentInfo colorAtt{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+        colorAtt.imageView = m_gBuffer.lightAccum.view;
+        colorAtt.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        colorAtt.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+        colorAtt.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        VkRenderingInfo ren{VK_STRUCTURE_TYPE_RENDERING_INFO};
+        ren.renderArea.extent = {static_cast<u32>(m_gBuffer.width), static_cast<u32>(m_gBuffer.height)};
+        ren.layerCount = 1;
+        ren.colorAttachmentCount = 1;
+        ren.pColorAttachments = &colorAtt;
+        vkCmdBeginRendering(m_commandBuffer, &ren);
+        VkViewport viewport{0.0f, 0.0f, static_cast<f32>(m_gBuffer.width), static_cast<f32>(m_gBuffer.height), 0.0f, 1.0f};
+        VkRect2D scissor{{0, 0}, {static_cast<u32>(m_gBuffer.width), static_cast<u32>(m_gBuffer.height)}};
+        vkCmdSetViewport(m_commandBuffer, 0, 1, &viewport);
+        vkCmdSetScissor(m_commandBuffer, 0, 1, &scissor);
+        vkCmdBindPipeline(m_commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, m_lumexVolCompPipeline);
+        vkCmdBindDescriptorSets(m_commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, m_lumexVolCompLayout, 0, 1, &m_lumexVolCompSets[m_frameSlot], 0, nullptr);
+        vkCmdDraw(m_commandBuffer, 3, 1, 0, 0);
+        ++m_stats.drawCalls;
+        vkCmdEndRendering(m_commandBuffer);
+
+        imgBarrier(m_gBuffer.lightAccum.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                   VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+                   VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+    }
+
+    m_lumexVolPrevViewProj = viewProjMatrix;
+    ++m_lumexVolFrameIndex;
 }
 
 } // namespace Rendering

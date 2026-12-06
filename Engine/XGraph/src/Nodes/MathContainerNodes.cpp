@@ -46,20 +46,29 @@ void RegisterMathContainerBindings(NodeRegistry& reg) {
         f64 b = GetIn(in, "B").AsFloat();
         if (std::abs(b) < 1e-12) {
             out["Result"] = RuntimeValue(0.0);
+            out["Value"] = RuntimeValue(0.0);
             out["Valid"] = RuntimeValue(false);
         } else {
-            out["Result"] = RuntimeValue(GetIn(in, "A").AsFloat() / b);
+            const RuntimeValue quotient = RuntimeValue(GetIn(in, "A").AsFloat() / b);
+            out["Result"] = quotient;
+            out["Value"] = quotient;
             out["Valid"] = RuntimeValue(true);
         }
         return Ok();
     });
     bind("xg.scalar_math_and_trigonometry.modulo", [](ExecutionContext&, const NodeInstance&, const Inputs& in, Outputs& out) {
         f64 b = GetIn(in, "B").AsFloat();
-        out["Result"] = RuntimeValue(std::abs(b) < 1e-12 ? 0.0 : std::fmod(GetIn(in, "A").AsFloat(), b));
+        const RuntimeValue remainder =
+            RuntimeValue(std::abs(b) < 1e-12 ? 0.0 : std::fmod(GetIn(in, "A").AsFloat(), b));
+        out["Result"] = remainder;
+        out["Value"] = remainder;
+        out["Valid"] = RuntimeValue(std::abs(b) >= 1e-12);
         return Ok();
     });
     bind("xg.scalar_math_and_trigonometry.power", [](ExecutionContext&, const NodeInstance&, const Inputs& in, Outputs& out) {
-        out["Result"] = RuntimeValue(std::pow(GetIn(in, "Base").AsFloat(), GetIn(in, "Exponent").AsFloat()));
+        const RuntimeValue result = RuntimeValue(std::pow(GetIn(in, "Base").AsFloat(), GetIn(in, "Exponent").AsFloat()));
+        out["Result"] = result;
+        out["Value"] = result;
         return Ok();
     });
     bind("xg.scalar_math_and_trigonometry.square_root", [](ExecutionContext&, const NodeInstance&, const Inputs& in, Outputs& out) {
@@ -114,23 +123,35 @@ void RegisterMathContainerBindings(NodeRegistry& reg) {
         return Ok();
     });
     bind("xg.scalar_math_and_trigonometry.sin", [](ExecutionContext&, const NodeInstance&, const Inputs& in, Outputs& out) {
-        out["Result"] = RuntimeValue(std::sin(GetIn(in, "Angle").AsFloat()));
+        const RuntimeValue value = RuntimeValue(std::sin(GetIn(in, "Angle").AsFloat()));
+        out["Result"] = value;
+        out["Value"] = value;
         return Ok();
     });
     bind("xg.scalar_math_and_trigonometry.cos", [](ExecutionContext&, const NodeInstance&, const Inputs& in, Outputs& out) {
-        out["Result"] = RuntimeValue(std::cos(GetIn(in, "Angle").AsFloat()));
+        const RuntimeValue value = RuntimeValue(std::cos(GetIn(in, "Angle").AsFloat()));
+        out["Result"] = value;
+        out["Value"] = value;
         return Ok();
     });
     bind("xg.scalar_math_and_trigonometry.tan", [](ExecutionContext&, const NodeInstance&, const Inputs& in, Outputs& out) {
-        out["Result"] = RuntimeValue(std::tan(GetIn(in, "Angle").AsFloat()));
+        const RuntimeValue value = RuntimeValue(std::tan(GetIn(in, "Angle").AsFloat()));
+        out["Result"] = value;
+        out["Value"] = value;
         return Ok();
     });
     bind("xg.scalar_math_and_trigonometry.degrees_to_radians", [](ExecutionContext&, const NodeInstance&, const Inputs& in, Outputs& out) {
-        out["Radians"] = RuntimeValue(static_cast<f64>(Math::Radians(static_cast<f32>(GetIn(in, "Degrees").AsFloat()))));
+        const RuntimeValue radians =
+            RuntimeValue(static_cast<f64>(Math::Radians(static_cast<f32>(GetIn(in, "Degrees").AsFloat()))));
+        out["Radians"] = radians;
+        out["Result"] = radians;
         return Ok();
     });
     bind("xg.scalar_math_and_trigonometry.radians_to_degrees", [](ExecutionContext&, const NodeInstance&, const Inputs& in, Outputs& out) {
-        out["Degrees"] = RuntimeValue(static_cast<f64>(Math::Degrees(static_cast<f32>(GetIn(in, "Radians").AsFloat()))));
+        const RuntimeValue degrees =
+            RuntimeValue(static_cast<f64>(Math::Degrees(static_cast<f32>(GetIn(in, "Radians").AsFloat()))));
+        out["Degrees"] = degrees;
+        out["Result"] = degrees;
         return Ok();
     });
     bind("xg.scalar_math_and_trigonometry.is_nan", [](ExecutionContext&, const NodeInstance&, const Inputs& in, Outputs& out) {
@@ -144,10 +165,12 @@ void RegisterMathContainerBindings(NodeRegistry& reg) {
 
     // --- Vectors, Rotations & Transforms (Luma::Math) ---
     bind("xg.vectors_rotations_and_transforms.make_vector3", [](ExecutionContext&, const NodeInstance&, const Inputs& in, Outputs& out) {
-        out["Vector"] = RuntimeValue(Math::Vec3{
+        const RuntimeValue vector = RuntimeValue(Math::Vec3{
             static_cast<f32>(GetIn(in, "X").AsFloat()),
             static_cast<f32>(GetIn(in, "Y").AsFloat()),
             static_cast<f32>(GetIn(in, "Z").AsFloat())});
+        out["Vector"] = vector;
+        out["Value"] = vector;
         return Ok();
     });
     bind("xg.vectors_rotations_and_transforms.break_vector3", [](ExecutionContext&, const NodeInstance&, const Inputs& in, Outputs& out) {
@@ -234,9 +257,11 @@ void RegisterMathContainerBindings(NodeRegistry& reg) {
         if (arr && idx >= 0 && static_cast<usize>(idx) < arr->size()) {
             out["Item"] = (*arr)[static_cast<usize>(idx)];
             out["Valid"] = RuntimeValue(true);
+            out["Found"] = RuntimeValue(true);
         } else {
             out["Item"] = RuntimeValue{};
             out["Valid"] = RuntimeValue(false);
+            out["Found"] = RuntimeValue(false);
         }
         return Ok();
     });
@@ -273,10 +298,13 @@ void RegisterMathContainerBindings(NodeRegistry& reg) {
             }
         }
         out["Found"] = RuntimeValue(found);
+        out["Contains"] = RuntimeValue(found);
         return Ok();
     });
     bind("xg.arrays_sets_maps_and_structs.array_clear", [](ExecutionContext&, const NodeInstance&, const Inputs&, Outputs& out) {
-        out["Array"] = RuntimeValue(RuntimeArray{});
+        const RuntimeValue cleared = RuntimeValue(RuntimeArray{});
+        out["Array"] = cleared;
+        out["Empty"] = RuntimeValue(true);
         return Ok();
     });
 

@@ -52,12 +52,12 @@ PluginDescriptor LoadSampleSpinner() {
 
 }  // namespace
 
-TEST_CASE("PlanGamePackage is blocked and splits Runtime from Editor and Source",
+TEST_CASE("PlanGamePackage splits Runtime from Editor and Source",
           "[plugins][packaging]") {
     const PluginDescriptor spinner = LoadSampleSpinner();
     const GamePackagePlan plan = PlanGamePackage(std::span<const PluginDescriptor>(&spinner, 1));
-    REQUIRE(plan.blocked);
-    REQUIRE(plan.blockedReason.find("no packaging pipeline") != std::string::npos);
+    REQUIRE_FALSE(plan.blocked);
+    REQUIRE(plan.blockedReason.empty());
 
     const PackagingItem* runtime = nullptr;
     const PackagingItem* editor = nullptr;
@@ -80,6 +80,43 @@ TEST_CASE("PlanGamePackage is blocked and splits Runtime from Editor and Source"
     REQUIRE(config->inPackagedGame);
     REQUIRE(source);
     REQUIRE_FALSE(source->inPackagedGame);
+}
+
+TEST_CASE("StageGamePackage creates a portable uncooked layout", "[plugins][packaging]") {
+    const fs::path root = fs::temp_directory_path() / "LumaPackagingTest";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    fs::create_directories(root / "Project" / "Assets" / "Scenes");
+    fs::create_directories(root / "Project" / "Intermediate");
+    fs::create_directories(root / "Engine" / "Rendering" / "Vulkan" / "shaders");
+    fs::create_directories(root / "Config");
+    fs::create_directories(root / "Content");
+    const auto write = [](const fs::path& path, std::string_view text) {
+        std::ofstream out(path, std::ios::binary); out << text;
+    };
+    write(root / "Project" / "Game.luma",
+          R"({"fileVersion":2,"name":"Game","engineVersion":"0.1.0","template":"Empty","startupScene":"Assets/Scenes/Main.lscene"})");
+    write(root / "Project" / "Assets" / "Scenes" / "Main.lscene", R"({"version":3,"entities":[]})");
+    write(root / "Project" / "Intermediate" / "discard.txt", "scratch");
+    write(root / "Engine" / "Rendering" / "Vulkan" / "shaders" / "test.spv", "shader");
+    write(root / "LumaEngine.exe", "runtime");
+    write(root / "LumaRHI.dll", "dependency");
+
+    Luma::Plugins::GamePackageRequest request;
+    request.projectFile = root / "Project" / "Game.luma";
+    request.runtimeExecutable = root / "LumaEngine.exe";
+    request.engineRoot = root;
+    request.destination = root / "Package";
+    Luma::Plugins::GamePackageResult result;
+    std::string error;
+    REQUIRE(Luma::Plugins::StageGamePackage(request, &result, &error));
+    REQUIRE(fs::is_regular_file(result.executable));
+    REQUIRE(fs::is_regular_file(result.projectFile));
+    REQUIRE(fs::is_regular_file(result.manifest));
+    REQUIRE(fs::is_regular_file(root / "Package" / "LumaRHI.dll"));
+    REQUIRE(fs::is_regular_file(root / "Package" / "Engine" / "Rendering" / "Vulkan" / "shaders" / "test.spv"));
+    REQUIRE_FALSE(fs::exists(root / "Package" / "Project" / "Intermediate"));
+    fs::remove_all(root, ec);
 }
 
 TEST_CASE("LumaEngine does not static-link Editor plugin modules", "[plugins][packaging][sandbox]") {

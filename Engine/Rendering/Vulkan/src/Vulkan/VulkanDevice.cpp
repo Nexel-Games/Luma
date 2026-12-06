@@ -90,7 +90,11 @@ bool SupportsRayTracing(VkPhysicalDevice device) {
     features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
     features.pNext = &features12;
     vkGetPhysicalDeviceFeatures2(device, &features);
+    // Typeless storage image access: NRD's SPIR-V (Luminite denoising) reads
+    // and writes RWTexture2D<float4> without a declared format.
     return features.features.shaderStorageImageExtendedFormats == VK_TRUE &&
+           features.features.shaderStorageImageReadWithoutFormat == VK_TRUE &&
+           features.features.shaderStorageImageWriteWithoutFormat == VK_TRUE &&
            query.rayQuery == VK_TRUE && features.features.shaderInt64 == VK_TRUE &&
            features12.bufferDeviceAddress == VK_TRUE &&
            features12.scalarBlockLayout == VK_TRUE &&
@@ -230,6 +234,8 @@ VulkanDevice::VulkanDevice(VkInstance instance, VkSurfaceKHR surface,
     if (m_hardwareRayTracingSupported) {
         features2.features.shaderInt64 = VK_TRUE;
         features2.features.shaderStorageImageExtendedFormats = VK_TRUE;
+        features2.features.shaderStorageImageReadWithoutFormat = VK_TRUE;
+        features2.features.shaderStorageImageWriteWithoutFormat = VK_TRUE;
         enabledExtensions.insert(enabledExtensions.end(), std::begin(kRayTracingDeviceExtensions),
                                  std::end(kRayTracingDeviceExtensions));
         rayTracing.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_FEATURES_KHR;
