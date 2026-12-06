@@ -81,7 +81,6 @@
 #include "Luma/Scene/SceneSerializer.h"
 #include "Luma/Scene/ComponentRegistry.h"
 #include "Luma/Scene/SceneSystems.h"
-#include "Luma/CRXSH/PhysicsSystem.h"
 #include "Luma/Scene/EntityTemplates.h"
 #include "Luma/CRXSH/Engine/PhysicsRegistration.h"
 #include "Luma/CRXSH/Engine/PhysicsDebugDraw.h"
