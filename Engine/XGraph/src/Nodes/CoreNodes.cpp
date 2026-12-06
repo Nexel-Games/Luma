@@ -205,11 +205,8 @@ void RegisterCoreExecutionBindings(NodeRegistry& reg) {
     bind("xg.variables_literals_and_type_operations.get_variable", [](ExecutionContext& ctx, const NodeInstance& node, const Inputs&, Outputs& out) {
         std::string sym;
         if (const auto* p = node.GetProperty("symbol")) sym = p->AsString();
-        if (auto it = ctx.State().variables.find(sym); it != ctx.State().variables.end()) {
-            out["Value"] = it->second;
-        } else if (const auto* gv = ctx.GetGraph().FindVariableByName(sym)) {
-            out["Value"] = RuntimeValue::FromSerialValue(gv->defaultValue, gv->typeId);
-        }
+        RuntimeValue value;
+        if (ctx.ReadVariable(sym, value)) out["Value"] = std::move(value);
         return Ok("");
     });
 
@@ -217,7 +214,7 @@ void RegisterCoreExecutionBindings(NodeRegistry& reg) {
         std::string sym;
         if (const auto* p = node.GetProperty("symbol")) sym = p->AsString();
         RuntimeValue val = GetIn(in, "Value");
-        ctx.State().variables[sym] = val;
+        ctx.WriteVariable(sym, val);
         out["Assigned"] = val;
         return Ok("Then");
     });

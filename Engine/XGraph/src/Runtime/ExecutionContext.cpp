@@ -377,6 +377,28 @@ bool ExecutionContext::InvokeDelegate(const RuntimeValue& delegate, const std::v
     return false;
 }
 
+bool ExecutionContext::ReadVariable(const std::string& name, RuntimeValue& out) const {
+    if (auto it = m_state.variables.find(name); it != m_state.variables.end()) {
+        out = it->second;
+        return true;
+    }
+    if (m_caller) return m_caller->ReadVariable(name, out);
+    if (const GraphVariable* declared = m_graph.FindVariableByName(name)) {
+        out = RuntimeValue::FromSerialValue(declared->defaultValue, declared->typeId);
+        return true;
+    }
+    return false;
+}
+
+void ExecutionContext::WriteVariable(const std::string& name, RuntimeValue value) {
+    // Locals (function inputs + body variables) are seeded into this frame.
+    if (m_caller && !m_state.variables.contains(name)) {
+        m_caller->WriteVariable(name, std::move(value));
+        return;
+    }
+    m_state.variables[name] = std::move(value);
+}
+
 bool ExecutionContext::InvokeFunction(const Graph& target, const GraphFunction& fn,
                                       const std::vector<RuntimeValue>& args,
                                       std::vector<RuntimeValue>& results) {
@@ -424,6 +446,7 @@ bool ExecutionContext::InvokeFunction(const Graph& target, const GraphFunction& 
 
     ExecutionContext child(*body, frame, m_apiContext, m_diagnostics);
     child.m_callDepth = m_callDepth + 1;
+    child.m_caller = this;
     child.m_ownerEntity = m_ownerEntity;
     child.m_deltaSeconds = m_deltaSeconds;
 

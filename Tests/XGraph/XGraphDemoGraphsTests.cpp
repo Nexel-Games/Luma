@@ -194,7 +194,14 @@ TEST_CASE("XGraph Demo 09: Serialization round-trip and unknown node preservatio
 TEST_CASE("XGraph Demo 10: Unsupported API handling (ApiPending)", "[xgraph][demo][diagnostics]") {
     const auto& reg = NodeRegistry::Default();
     Graph g(1, "Demo10");
-    auto* gi = g.AddNode(reg, "xg.lighting_and_lumenite_gi.set_lumenite_quality");
+    // Behavior trees have no engine subsystem yet: the node stays ApiPending
+    // (a node gains Implemented status once a runtime binding is registered).
+    const char* pendingNode = "xg.ai_controllers_behavior_and_perception.run_behavior_tree";
+    const NodeDefinition* pendingDef = reg.FindNodeDefinition(pendingNode);
+    REQUIRE(pendingDef != nullptr);
+    REQUIRE(pendingDef->availability == ImplementationStatus::ApiPending);
+    REQUIRE(reg.FindRuntimeBinding(pendingNode) == nullptr);
+    auto* gi = g.AddNode(reg, pendingNode);
     REQUIRE(gi != nullptr);
 
     DiagnosticLog valDiag;
