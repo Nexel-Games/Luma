@@ -7,6 +7,7 @@
 
 #include "Luma/Asset/AssetScanner.h"
 #include "Luma/Asset/AssetType.h"
+#include "Luma/Asset/AssetTypeRegistry.h"
 
 using namespace Luma;
 namespace fs = std::filesystem;
@@ -170,6 +171,18 @@ TEST_CASE("ScanStreaming fires onEntry per row", "[asset][scan]") {
         REQUIRE(d.id.IsValid());
     });
     REQUIRE(count >= 2);
+}
+
+TEST_CASE("XGraph blueprints are a registered asset type", "[asset][scan][xgraph]") {
+    REQUIRE(AssetTypeFromExtension("lxgraph") == AssetType::XGraph);
+    REQUIRE(AssetTypeFromExtension(".LXGRAPH") == AssetType::XGraph);
+    REQUIRE(std::string(AssetTypeName(AssetType::XGraph)) == "XGraph Blueprint");
+    const auto desc = AssetTypes().FindBuiltin(AssetType::XGraph);
+    REQUIRE(desc != nullptr);
+    REQUIRE(desc->dragType == "asset/xgraph");
+    REQUIRE(desc->nativeExtension == ".lxgraph");
+    REQUIRE(desc->importSection == "Programming");
+    REQUIRE(static_cast<bool>(desc->open));
 }
 
 TEST_CASE("Import sources are not engine assets", "[asset][scan][type]") {

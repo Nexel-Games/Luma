@@ -8,6 +8,7 @@
 #include <entt/entt.hpp>
 
 #include "Luma/Core/Types.h"
+#include "Luma/Navigation/NavigationService.h"
 #include "Luma/Scene/Components.h"
 
 // Luma::Scene - the world's entity registry, backed by EnTT. Owns entities and
@@ -32,15 +33,25 @@ public:
     entt::registry& Registry() { return m_registry; }
     const entt::registry& Registry() const { return m_registry; }
 
+    // Runtime-only derived navigation state. It is deliberately not serialized:
+    // the authoring scene serializes volumes/components and every loaded or PIE
+    // clone owns a fresh build result.
+    Navigation::NavigationWorld& Navigation() noexcept { return m_navigation; }
+    const Navigation::NavigationWorld& Navigation() const noexcept { return m_navigation; }
+
     usize EntityCount() const {
         return m_registry.view<const NameComponent>().size();
     }
 
-    // `base` when that name is free; otherwise "base 1", "base 2", ...
+    // `base` when that name is free; otherwise the next in its numbered family:
+    // "base 1", "base 2", ... A base that already ends in " N" continues the
+    // same family instead of chaining, so duplicating "Cube 1" yields "Cube 2"
+    // (not "Cube 1 1"). Allocation is one past the highest existing suffix.
     std::string UniqueEntityName(const std::string& base) const;
 
 private:
     entt::registry m_registry;
+    Navigation::NavigationWorld m_navigation;
 };
 
 }  // namespace Luma

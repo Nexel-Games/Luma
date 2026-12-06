@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "Luma/Core/Types.h"
+#include "Luma/Slate/IconKind.h"
 #include "Luma/Slate/Types.h"
 
 // The abstract graph a GraphEditor edits (Unreal's UEdGraph + UEdGraphSchema
@@ -47,9 +48,11 @@ struct NodeView {
     Vec2 position{0, 0};     // graph space, top-left
     Vec2 size{0, 0};         // comments only
     Color headerColor = Color::RGB(60, 60, 60);
+    Slate::Icon icon = Slate::Icon::None;
     std::vector<PinView> inputs, outputs;
     bool removable = true;   // e.g. the material output node is not
     std::string error;       // compile error shown on the node
+    std::string tooltip;     // node description shown on hover
     bool hasPreview = false; // a colour swatch under the header (vector parameters)
     Color preview = Color::RGB(0, 0, 0);
 };
@@ -103,6 +106,13 @@ public:
     virtual NodeId AddComment(Vec2 position, Vec2 size, std::string text) = 0;
     // Commits a value typed into a pin's inline value box ("0.5", "0, 0, 1").
     virtual bool SetInlineValue(PinKey /*pin*/, const std::string& /*text*/) { return false; }
+    // Optional typed asset drop support. The graph widget forwards payloads
+    // from editor panels (for example animation clips) to domain models.
+    virtual std::vector<std::string> DropTypes() const { return {}; }
+    virtual NodeId DropAsset(const std::string& /*dragType*/, const std::string& /*assetPath*/, Vec2 /*position*/) { return 0; }
+    // Called for a double-click on a node. Models that own nested graphs can
+    // change their active graph here; ordinary graph models simply ignore it.
+    virtual bool OpenNode(NodeId /*node*/) { return false; }
 
     // Whole-graph state for undo / redo.
     virtual std::any Snapshot() const = 0;

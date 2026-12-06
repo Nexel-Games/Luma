@@ -253,7 +253,7 @@ public:
     // field rect on the right so the caller can place a control inside it.
     // `labelWidth` is the label column width in px.
     Rect PropertyRow(const Rect& rect, std::string_view label,
-                     f32 labelWidth = 120.0f);
+                     f32 labelWidth = 120.0f, f32 controlHeight = 22.0f);
     // Input + search icon + clear-X when text is non-empty. Returns true if
     // text changed (typing or clearing).
     bool SearchBox(u64 id, const Rect& rect, std::string& text,
@@ -281,6 +281,7 @@ public:
         bool enabled = true;
         bool separatorAfter = false;
     };
+    void OpenPopup(u64 id) { if (id != 0) m_openPopup = id; }
     int MenuPopup(u64 id, const Rect& anchor,
                   const std::vector<MenuItem>& items);
     // Hover tooltip (Unreal-style). Call next to the control it describes:
@@ -306,9 +307,10 @@ public:
     // EndModal every frame the dialog is up; it closes when OK / Cancel /
     // the X / Escape are used (ModalButtonRow, ModalDismissed), on
     // CloseModal, or when the caller stops drawing it. `closable` = false
-    // hides the X and ignores Escape (busy / progress dialogs).
+    // hides the X and ignores Escape (busy / progress dialogs). `accentRule`
+    // controls the thin accent strip at the very top of the dialog.
     Rect BeginModal(u64 id, std::string_view title, const Vec2& size, TextureHandle icon = {},
-                    bool closable = true);
+                    bool closable = true, bool accentRule = true);
     // True once when the open dialog `id` was dismissed with its X button or
     // Escape. ModalButtonRow reports it as Cancel; dialogs with their own
     // buttons treat it the same way.
@@ -345,6 +347,8 @@ public:
     // Target: highlights `target` while a `type` payload hovers it; returns the
     // payload on release inside it (once per drop), else nullptr.
     const DragPayload* AcceptDrop(const Rect& target, std::string_view type);
+    // Isolates drag sources and targets belonging to a floating editor window.
+    u64 SetDragDropScope(u64 scope) { const u64 previous = m_dragDropScope; m_dragDropScope = scope; return previous; }
 
     // Progress bar (determinate). Optional centered text label.
     void ProgressBar(const Rect& rect, f32 fraction, std::string_view text = {});
@@ -380,6 +384,18 @@ public:
     // True while an overlay (open menu) owns input this frame: widgets see
     // no hover, clicks, scroll, or keys.
     bool inputBlocked() const { return m_inputBlocked; }
+    // Temporarily isolates the UI being drawn underneath a higher floating
+    // window. Returns whether this call blocked input, so callers can restore
+    // it after drawing the covered region without disturbing an existing menu
+    // or modal input block.
+    bool SuspendInput() {
+        const bool wasBlocked = m_inputBlocked;
+        BlockInput();
+        return !wasBlocked;
+    }
+    void ResumeInput(bool suspended) {
+        if (suspended) RestoreInput();
+    }
 
     // --- Docking primitives -------------------------------------------------
     // Splits `region` by `ratio` (0..1) with a draggable divider. Outputs the
@@ -485,6 +501,9 @@ public:
     bool keyPressed(int glfwKey) const {
         return glfwKey >= 0 && glfwKey < kMaxKeys && m_keysPressed.test(static_cast<usize>(glfwKey));
     }
+    // Text typed this frame (ASCII and printable characters). The code editor
+    // consumes this directly for a multi-line source document.
+    std::string_view textInput() const { return m_textInput; }
     // True while a text field (TextField/SearchBox) owns keyboard focus —
     // popup menus use this to leave caret keys (Left/Right/Home/End) to the
     // field instead of hijacking them for navigation.
@@ -618,6 +637,9 @@ private:
     bool m_modalLift = false;     // lift [m_modalCmdBegin, m_modalCmdEnd) on top at EndFrame
     usize m_modalCmdBegin = 0;
     usize m_modalCmdEnd = 0;
+    bool m_popupLift = false;     // lift MenuPopup above later panel draws at EndFrame
+    usize m_popupCmdBegin = 0;
+    usize m_popupCmdEnd = 0;
     u64 m_modalDismissed = 0;     // id whose X / Escape was used this frame
     f32 m_modalFlashTime = -100.0f;
     int m_blockedClicks = 0;
@@ -634,6 +656,7 @@ private:
     // Popup menu stack + the input it hides from widgets while open.
     MenuHost m_menus;
     bool m_inputBlocked = false;
+    u64 m_dragDropScope = 0;
     std::unordered_map<u64, int> m_comboPicks;  // Combo id -> picked index
     struct InputStash {
         Vec2 mouse;

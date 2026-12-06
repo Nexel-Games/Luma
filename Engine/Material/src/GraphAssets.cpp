@@ -138,6 +138,7 @@ bool PropertyFromJson(const SerialValue& v, PropertyValue& out) {
 
 SerialValue GraphToJson(const Graph& g) {
     SerialValue out = SerialValue::MakeObject();
+    out["outputNode"] = SerialValue(static_cast<i64>(g.OutputNode()));
     out["nextId"] = SerialValue(static_cast<i64>(g.NextId()));
     SerialValue nodes = SerialValue::MakeArray();
     for (const auto& n : g.Nodes()) {
@@ -193,11 +194,13 @@ bool GraphFromJson(const SerialValue* v, Graph& g, std::string* err) {
     const SerialValue* nodes = v->Find("nodes");
     if (!nodes || !nodes->IsArray()) return fail("graph has no 'nodes' array");
     std::set<NodeId> ids;
-    // The Material Output node goes first: it re-identifies the graph's
-    // built-in output node, so no other node can collide with its old id.
+    // Restore the designated output first, including domain-specific outputs.
+    const i64 serializedOutputId = v->Find("outputNode")
+        ? v->Find("outputNode")->AsInt(0) : 0;
     std::vector<const SerialValue*> ordered;
     for (const SerialValue& nv : nodes->Elements()) {
-        const bool isOutput = nv.Find("type") && nv.Find("type")->AsString() == Graph::kOutputType;
+        const bool isOutput = (serializedOutputId > 0 && nv.Find("id") && nv.Find("id")->AsInt() == serializedOutputId) ||
+                              (serializedOutputId == 0 && nv.Find("type") && nv.Find("type")->AsString() == Graph::kOutputType);
         if (isOutput) ordered.insert(ordered.begin(), &nv);
         else ordered.push_back(&nv);
     }
@@ -210,7 +213,12 @@ bool GraphFromJson(const SerialValue* v, Graph& g, std::string* err) {
         if (!ids.insert(static_cast<NodeId>(id)).second) return fail("duplicate node id " + std::to_string(id));
         Math::Vec2 pos{0, 0};
         if (auto* p = nv.Find("position")) Json::ReadVec2(*p, pos);
-        if (!g.AddNodeWithId(static_cast<NodeId>(id), type, pos)) {
+        const bool isOutput = (serializedOutputId > 0 && id == serializedOutputId) ||
+                              (serializedOutputId == 0 && type == Graph::kOutputType);
+        const bool added = isOutput
+            ? g.AddOutputNodeWithId(static_cast<NodeId>(id), type, pos)
+            : g.AddNodeWithId(static_cast<NodeId>(id), type, pos);
+        if (!added) {
             return fail("node " + std::to_string(id) + " could not be added");
         }
         auto* node = g.Find(static_cast<NodeId>(id));

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <filesystem>
 #include <memory>
 #include <functional>
@@ -8,6 +9,7 @@
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "Luma/AssetImport/ImportMetadata.h"
@@ -18,7 +20,11 @@
 #include "Luma/Core/Registration.h"
 #include "Luma/Editor/Panels/ImportDialog.h"
 #include "Luma/Editor/AssetWindows.h"
+#include "Luma/CanvasEditor/CanvasEditor.h"
+#include "Luma/UI/RuntimeFontProvider.h"
+#include "Luma/UI/LayoutEngine.h"
 #include "Luma/Editor/MaterialSceneBridge.h"
+#include "Luma/LumeX/System/LumeXSceneSystem.h"
 #include "Luma/Editor/PanelRegistry.h"
 #include "Luma/Editor/SettingsPageRegistry.h"
 #include "Luma/Editor/Panels/BackgroundTasks.h"
@@ -29,13 +35,22 @@
 #include "Luma/Editor/Panels/ProjectSettings.h"
 #include "Luma/Editor/Panels/GraphicsPages.h"
 #include "Luma/Graphics/GraphicsSettings.h"
+#include "Luma/Material/LandscapeMaterial.h"
+#include "Luma/Serialization/SerialValue.h"
 #include "Luma/Editor/Panels/ProjectSettingsStore.h"
 #include "Luma/Editor/Panels/SettingsPages.h"
 #include "Luma/Editor/Panels/Viewport.h"
 #include "Luma/Editor/Panels/Preferences.h"
 #include "Luma/Editor/Panels/MeshPlacement.h"
 #include "Luma/Editor/Panels/WorldOutliner.h"
+#include "Luma/Editor/Panels/Landscape.h"
+#include "Luma/Core/Registration.h"
+#include "Luma/InputEditor/InputMappingEditor.h"
+#include "EditorHistory.h"
+#include "LandscapeSystem.h"
 #include "MaterialPreview.h"
+#include "AnimationBlueprintEditor.h"
+#include "XGraphEditor.h"
 #include "Luma/MaterialEditors/MaterialGraphEditor.h"
 #include "Luma/MaterialEditors/MaterialInstanceEditor.h"
 #include "PanelContext.h"
@@ -44,12 +59,17 @@
 #include "Luma/Math/Math.h"
 #include "Luma/CodeEditor/CodeEditorWindow.h"
 #include "Luma/EditorPlugins/PluginsWindow.h"
+#include "RigBuilderWindow.h"
 #include "Luma/Plugins/PluginManager.h"
+#include "Luma/CRXSH/Engine/DeformableRenderBridge.h"
+#include "Luma/Waterscape/Render/WaterRenderBridge.h"
+#include "Luma/Lumenite/System/LumeniteSystem.h"
 #include "Luma/Project/Project.h"
 #include "Luma/RHI/DebugDraw.h"
 #include "Luma/RHI/Renderer.h"
 #include "Luma/Renderer/DeferredSceneView.h"
 #include "Luma/Scene/Scene.h"
+#include "Luma/Scene/AnimationGraph.h"
 #include "Luma/Slate/Context.h"
 #include "Luma/Slate/DockSpace.h"
 #include "Luma/VFS/FileWatcher.h"
@@ -79,6 +99,7 @@ public:
     // Builds the scene view (camera + grid + entity instances + gizmo overlay).
     SceneView BuildSceneView();
     void TickSimulation(f64 seconds) { m_runner.Tick(seconds); }
+    void SetPlayMovementInput(f32 forward, f32 right);
 
     void Draw(Slate::Context& ui, f32 width, f32 height);
     enum class SettingsKind { Project, Preferences };
@@ -104,6 +125,10 @@ public:
 
     // Snapshot key the renderer uses for the selected-camera preview.
     static constexpr u64 kCameraPreviewKey = 0xCA3E12A1u;
+    static constexpr u64 kCanvasCameraPreviewKey = 0xCA3E12A2u;
+    bool BuildCanvasCameraPreviewView(Renderer2::DeferredSceneView& out, u32 width, u32 height,
+                                      std::string* name);
+    void SetCanvasCameraPreview(TextureHandle texture, std::string name, f32 aspect);
     // Fills `out` with a clean scene view (no grid/overlay) from the selected
     // camera's transform and projection, at width x height; returns false when
     // no camera is selected. Must be called after BuildDeferredSceneView, which
@@ -127,6 +152,7 @@ public:
     struct IconSet {
         TextureHandle tabOutliner = 0, tabDetails = 0, tabViewport = 0;
         TextureHandle tabContent = 0, tabOutputLog = 0, tabPlugins = 0, pluginCard = 0, brandLogo = 0, tabCode = 0;
+        TextureHandle tabRigBuilder = 0;
         TextureHandle save = 0, error = 0, warning = 0;
         Editor::Panels::ViewportIcons viewport;
     };
@@ -158,6 +184,7 @@ public:
 
     // Handle dropped files from the OS (forwarded to Content Browser)
     void HandleDroppedFiles(const std::vector<std::filesystem::path>& files);
+    void HandleInputEvent(Luma::Event& event);
 
     // "Import to Current Folder": native multi-select picker, then the import
     // window. Dropped files and folders take the same path.
@@ -213,12 +240,35 @@ public:
                                 TextureHandle openFolder,
                                 TextureHandle expandArrow,
                                 TextureHandle retractArrow) {
+        m_contentBrowserIcons = {sortUp, sortDown, searchGlass, folder, reload,
+                                 importTex, openFolder, expandArrow, retractArrow};
         m_contentBrowser.SetIcons(sortUp, sortDown, searchGlass, folder,
                                    reload, importTex, openFolder, expandArrow,
                                    retractArrow);
+        for (const auto& editor : m_animationBlueprintEditors) {
+            editor->SetContentBrowserIcons(sortUp, sortDown, searchGlass, folder,
+                                           reload, importTex, openFolder,
+                                           expandArrow, retractArrow);
+        }
     }
 
 private:
+    struct ContentBrowserIconSet {
+        TextureHandle sortUp = 0, sortDown = 0, searchGlass = 0, folder = 0;
+        TextureHandle reload = 0, importTex = 0, openFolder = 0;
+        TextureHandle expandArrow = 0, retractArrow = 0;
+    };
+    struct SkeletonPickerEntry {
+        AssetId id;
+        std::filesystem::path nativePath;
+        std::string virtualPath;
+        std::string name;
+        std::string previewMesh;
+        std::vector<std::string> additionalPreviewMeshes;
+        u64 diskSize = 0;
+        usize assetFilePathLength = 0;
+        usize cookingFilePathLength = 0;
+    };
     // Spawns a game object from the EntityTemplates() entry `templateId` (the
     // World Outliner's Place Actors menu) and selects it.
     void CreateActor(const std::string& templateId);
@@ -226,6 +276,49 @@ private:
     void ReportMissingComponentPlugins();
     bool LoadScene();
     void SaveScene();
+    void GenerateNavigation();
+    void TestSelectedNavigationAgent();
+    // File > New Scene: the kind of starting scene to build.
+    enum class SceneTemplate { Empty, Basic, Advanced };
+    // Replaces the authoring scene with a fresh one of `type`, writes it to a new
+    // .lscene under the project's Scenes folder, and makes it the active scene.
+    void NewScene(SceneTemplate type);
+    // Fills the (already-cleared) active scene with the entities for `type`.
+    void PopulateScene(SceneTemplate type);
+    // Switches the editor to the scene at `path` (loads + tracks it as recent).
+    void OpenSceneFile(const std::filesystem::path& path);
+    // Native "open .lscene" dialog, starting in the project's Scenes folder.
+    void OpenSceneDialog();
+    void DrawNewSceneDialog(Slate::Context& ui);
+    // Draws a stylized preview of a scene template into `r` (no image assets).
+    void DrawSceneThumb(Slate::Context& ui, const Slate::Rect& r, SceneTemplate type);
+    // Captures the current viewport (last camera position) into the scene's
+    // thumbnail cache so the Content Browser shows a per-scene preview. Requested
+    // on save; finalized a couple of frames later by UpdateSceneThumbnailCapture.
+    void CaptureSceneThumbnail();
+    void UpdateSceneThumbnailCapture();
+    // Recently opened scenes (persisted), most-recent first, existing files only.
+    void RegisterRecentScene(const std::filesystem::path& path);
+    void LoadRecentScenes();
+    void SaveRecentScenes() const;
+    static std::filesystem::path RecentScenesStorePath();
+    // Landscape mode (LandscapeSystem streams / sculpts; the panel holds the
+    // tool state). CreateLandscape builds one from the panel's New Landscape
+    // settings; SaveLandscapeMaterial writes the panel's auto-material spec.
+    void CreateLandscape();
+    void SaveLandscapeMaterial();
+    void LandscapeStroke(const Math::Vec3& origin, const Math::Vec3& direction, bool invert);
+    Editor::LandscapeBrushSettings LandscapeBrush() const;
+    // Undo/redo: snapshot the landscape height field before an edit, then record
+    // the changed rectangle (before/after) on the global history when it ends.
+    void LandscapeBeginHeightEdit();
+    void LandscapeRecordHeightEdit(const char* label);
+    // Create / delete recorded on the history (restoring the whole component).
+    void RecordLandscapeCreated(Entity e);
+    void RestoreLandscape(const std::string& name, const TransformComponent& tf, const LandscapeComponent& ls);
+    void RemoveCurrentLandscape();
+    // Before Create: the New Landscape layout drawn in the viewport.
+    void DrawNewLandscapePreview();
     // Writes every unsaved material asset; false if any failed.
     bool SaveMaterialAssets();
 
@@ -239,6 +332,8 @@ private:
     void RefreshThumbnailsFor(const std::string& virtualPath);
     void OnAssetFileChanged(const std::filesystem::path& file);
     void DrawClosePrompt(Slate::Context& ui);
+    void DrawAnimationBlueprintCreationDialog(Slate::Context& ui);
+    void RebuildSkeletonPreviewMeshIndex();
 
     // File ▸ Package Project — cook the project into a standalone build.
     void DrawPackagePrompt(Slate::Context& ui);
@@ -252,6 +347,22 @@ private:
     // Node-graph Material Editor / Material Instance Editor (graph assets).
     // editor: "" = default (the Instance Editor), "instance", "material".
     bool OpenGraphMaterialEditor(const std::string& assetPath, const std::string& editor = {});
+    bool OpenAnimationBlueprintEditor(const std::string& assetPath);
+    bool OpenCanvasEditor(const std::filesystem::path& file);
+    bool OpenInputMappingEditor(const std::filesystem::path& file);
+    bool SaveInputMappingEditor(const std::filesystem::path& file, std::string* error);
+    void CreateInputAsset(const std::filesystem::path& folder);
+    CanvasEditor::CanvasEditor* VisibleCanvasEditor();
+    TextureHandle CanvasPreviewTexture(std::string_view path);
+    void DrawWorldSpaceCanvases(Slate::Context& ui, const Slate::Rect& viewport);
+    bool BuildSceneCameraPreviewView(Entity camera, Renderer2::DeferredSceneView& out,
+                                     u32 width, u32 height, std::string* name);
+    bool CreateCanvasAsset(const std::filesystem::path& folder, Entity assignTo = kNullEntity,
+                           std::string name = "NewCanvas");
+    bool CreateLumeXAsset(const std::filesystem::path& folder, std::string name = "FX_NewEffect");
+    bool OpenLumeXEditor(const std::filesystem::path& file);
+    void OpenCanvasActor(Entity entity);
+    void DrawCanvasCreationDialog(Slate::Context& ui);
     MaterialEditors::MaterialEditorServices MakeMaterialEditorServices();
     void LoadMaterialEditorAssets();
     bool IsGraphEditor(const std::string& assetPath) const;
@@ -260,6 +371,10 @@ private:
     TextureHandle AssetThumbnail(const std::string& assetPath);
     // Content Browser material workflows.
     void CreateMaterialAsset(const std::filesystem::path& folder);
+    void CreateXGraphAsset(const std::filesystem::path& folder);
+    void BeginCreateAnimationBlueprintAsset(const std::filesystem::path& folder);
+    bool CreateAnimationBlueprintAsset(const std::filesystem::path& folder,
+                                       const std::string& skeletonAsset);
     void CreateMaterialInstanceAsset(const std::string& parent, const std::filesystem::path& folder);
     void CreateMaterialFromTextures(const std::filesystem::path& texture);
     void DropMaterial(const Math::Vec3& origin, const Math::Vec3& dir, const std::string& path);
@@ -279,6 +394,8 @@ private:
     // Edit → Plugins: the plugin browser in its own window (docks into the window row).
     void OpenPluginsWindow();
     void OpenCodeEditor();
+    void OpenXGraphEditor(const std::filesystem::path& file = {});
+    void OpenRigBuilder();
     // The Rubik Iso branding face ("LUMA PLUGINS", "LUMA CODE"), loaded once.
     const Slate::Font* BrandFont();
     void DropPrefab(const Math::Vec3& origin, const Math::Vec3& dir, const std::string& prefab);
@@ -313,6 +430,17 @@ public:
 private:
     void DuplicateEntity(Entity e);
     void DeleteEntity(Entity e);
+    // Records a single undoable step for entities the editor just created
+    // (place / duplicate / paste): undo removes them, redo recreates them from a
+    // by-value snapshot.
+    void RecordCreatedEntities(const std::vector<Entity>& created, const std::string& label);
+    // Renames an entity as one undoable step (routed from the Outliner).
+    void RenameEntity(Entity e, const std::string& newName);
+    // Component add / remove / reset as one undoable step (routed from the
+    // Inspector); payloads are captured by value so undo/redo restore exact state.
+    void AddComponentUndoable(Entity e, const std::string& componentId, int variant);
+    void RemoveComponentUndoable(Entity e, const std::string& componentId);
+    void ResetComponentUndoable(Entity e, const std::string& componentId);
     void FocusEntity(Entity e);
     void CutEntities(Entity clicked);
     void CopyEntities(Entity clicked);
@@ -320,8 +448,21 @@ private:
     void CreateEmptyChild(Entity parent);
     void SelectChildren(Entity parent);
     void MoveToRoot(Entity entity);
+    void ReparentEntity(Entity dragged, Entity newParent);
+    void CreateParentForSelection(Entity clicked);
     void HideEntities(Entity clicked);
     void ShowAllActors();
+    // Drive the global undo / redo stack (Ctrl+Z / Ctrl+Y and the Edit menu),
+    // then drop any selection ids the change invalidated.
+    void PerformUndo();
+    void PerformRedo();
+    void HistoryJumpTo(usize position);
+    void DrawHistoryPanel(Slate::Context& ui, const Slate::Rect& body);
+    void SyncSelectionToScene();
+    // Viewport gizmo drag transaction: snapshot the selection's transforms on
+    // drag start, record one undo step on commit (discard on cancel).
+    void BeginTransformEdit();
+    void EndTransformEdit(bool committed);
     void SelectOnly(Entity entity);
     std::vector<Entity> ActionRoots(Entity clicked) const;
     bool IsHidden(Entity entity) const;
@@ -337,6 +478,7 @@ private:
     std::filesystem::path LayoutStatePath() const;
     void LoadPanelLayout();
     void SavePanelLayout();
+    void UpdateAnimationBlueprintPreviews(f64 deltaSeconds);
 
     // ---- Shared state the panels read/write via PanelContext ----------------
     std::optional<Project> m_project;
@@ -348,6 +490,7 @@ private:
 #endif
     EditorPlugins::PluginsWindow m_pluginsWindow;
     CodeEditor::CodeEditorWindow m_codeEditor;
+    RigBuilderWindow m_rigBuilder;
     std::string m_title;
 
     Scene m_authoringScene;
@@ -402,6 +545,26 @@ private:
     // released first when the editor goes away.
     RegistrationSet m_uiRegistrations;
 
+    // CRXSH physics: the components + play-mode scene system, registered once and
+    // kept alive for the editor's lifetime; m_crxshDeformables bridges simulated
+    // cloth/soft-body surfaces to the renderer each Play frame.
+    RegistrationSet m_physicsRegistrations;
+    CrxshDeformableRenderer m_crxshDeformables;
+    RegistrationSet m_waterscapeRegistrations;
+    RegistrationSet m_waterscapeActorRegistrations;
+    Waterscape::WaterRenderBridge m_waterRender;
+    f64 m_waterTime = 0.0;
+    bool m_cameraUnderwater = false;
+    RegistrationSet m_lumeniteRegistrations;
+    RegistrationSet m_lumeniteActorRegistrations;
+    Lumenite::LumeniteSystem m_lumeniteSystem;
+    Lumenite::LumeniteRenderData m_lumeniteRenderData;
+    RegistrationSet m_lumeXRegistrations;
+    RegistrationSet m_lumeXActorRegistrations;
+    LumeX::LumeXSceneSystem m_lumeXPreviewSystem;
+    std::vector<LumeX::RenderParticleSprite> m_lumexScratchSprites;
+    std::vector<LumeXSpriteParticle> m_lumexRenderSprites;
+
     // Project Settings: the Maps & Modes page's values, the Config/ store and the
     // window (Edit -> Project Settings).
     Editor::Panels::MapsAndModesSettings m_mapsAndModes;
@@ -430,6 +593,9 @@ private:
     // Content/Engine) and the bridge that makes the scene's materials, meshes
     // and textures resident in the renderer.
     AssetPathResolver m_assetPaths;
+    // Declared after m_assetPaths so it unregisters (stopping any play session)
+    // while the resolver the XGraph scene system borrows is still alive.
+    RegistrationSet m_xgraphRegistrations;
     // Prefabs already reported missing (warned once until they are back).
     std::set<std::string> m_missingPrefabs;
     // "LUMA PLUGINS" branding face (Rubik Iso), loaded when the Plugins window first opens.
@@ -448,19 +614,62 @@ private:
     u64 m_importTotal = 0;
     Audio::AudioPreview* m_audioPreview = nullptr;
     Editor::MaterialSceneBridge m_bridge;
+    struct AnimationBlueprintPreviewRuntime {
+        Scene* scene = nullptr;
+        std::string blueprint;
+        std::string mesh;
+        LumaSkeletonData skeleton;
+        std::optional<AnimationInstance> instance;
+        std::string lastError;
+    };
+    std::unordered_map<u32, AnimationBlueprintPreviewRuntime> m_animationBlueprintPreviews;
     std::vector<LineVertex> m_overlayLines;  // gizmo + DebugDraw overlay, this frame
     std::vector<LineVertex> m_debugLines;    // DebugDraw depth-tested lines, this frame
+    std::vector<OverlaySurfaceVertex> m_navigationSurface;  // baked navmesh, this frame
     VFS::FileWatcher m_assetWatcher;
     std::unordered_set<std::string> m_watchedFiles;
     usize m_watchedRegistrySize = 0;
     f32 m_watchTimer = 0.0f;
     // Preview scene for material/mesh thumbnails and the Material Editor.
     std::unique_ptr<MaterialPreview> m_preview;
+    // A SEPARATE preview scene dedicated to the Rig Builder's character viewport,
+    // so its character/skeleton/rig rendering never shares the actor, materials
+    // or render state of the material/thumbnail preview above.
+    std::unique_ptr<MaterialPreview> m_characterPreview;
     std::vector<std::unique_ptr<Editor::Panels::MaterialEditorPanel>> m_materialEditors;
     std::vector<std::unique_ptr<MaterialEditors::MaterialGraphEditor>> m_graphEditors;
+    std::vector<std::unique_ptr<AnimationBlueprintEditor>> m_animationBlueprintEditors;
+    std::unique_ptr<XGraphEditor> m_xgraphEditor;
+    std::vector<std::unique_ptr<CanvasEditor::CanvasEditor>> m_canvasEditors;
+    std::vector<std::unique_ptr<InputEditor::InputMappingEditor>> m_inputEditors;
+    std::unique_ptr<UI::RuntimeFontProvider> m_canvasFonts;
+    std::unordered_map<std::string, TextureHandle> m_canvasTextures;
+    struct ViewportCanvas {
+        std::filesystem::file_time_type modified{};
+        std::shared_ptr<UI::CanvasAsset> asset;
+        std::unique_ptr<UI::CanvasInstance> instance;
+        UI::LayoutEngine layout;
+        UI::CanvasRenderer renderer;
+    };
+    std::unordered_map<std::string, ViewportCanvas> m_viewportCanvases;
+    std::vector<SceneInstance> m_cameraPreviewInstances;
+    bool m_showCanvasCreationDialog = false;
+    Entity m_canvasCreationEntity = kNullEntity;
+    std::string m_canvasCreationName = "NewCanvas";
+    bool m_showNewSceneDialog = false;                   // File > New Scene chooser
+    SceneTemplate m_newSceneSelection = SceneTemplate::Basic;  // highlighted option
+    std::vector<std::filesystem::path> m_recentScenes;   // most-recent first (persisted)
+    bool m_recentScenesLoaded = false;
+    // Pending viewport->scene thumbnail capture (async: CaptureFrame writes the
+    // full-window PNG a frame or two later; we then crop + downscale it).
+    bool m_scenePreviewPending = false;
+    int m_scenePreviewDelay = 0;                 // frames to wait before reading
+    int m_scenePreviewWait = 0;                  // frames left before giving up
+    std::filesystem::path m_scenePreviewFull;    // temp full-window capture
+    std::filesystem::path m_scenePreviewTarget;  // per-scene cache PNG
+    std::filesystem::path m_scenePreviewScene;   // the scene being captured
     std::vector<std::unique_ptr<MaterialEditors::MaterialInstanceEditor>> m_instanceEditors;
     MaterialEditors::EditorIconSet m_materialEditorIcons;
-    std::unique_ptr<Slate::Font> m_materialWatermarkFont;
     std::vector<std::unique_ptr<Slate::Font>> m_materialGraphFonts;
     std::string m_uiFontPath;  // the UI font file (Content/Editor/Fonts/...), for the editors' extra sizes
     bool m_materialEditorAssetsLoaded = false;
@@ -468,8 +677,18 @@ private:
     std::string m_closingWindow;                // its asset window id ("" = a dock tab)
     // Asset editor windows (window row above the toolbar; Home = level editor).
     Editor::AssetWindowManager m_windows;
+    RegistrationToken m_inputAssetRegistration;
     Slate::Rect m_windowWorkArea{0, 60, 1280, 640};  // under the row, above the status bar
     std::vector<std::string> m_editorsToDelete;  // closed tabs, freed after the dock draws
+    bool m_showAnimationBlueprintDialog = false;
+    std::filesystem::path m_animationBlueprintFolder;
+    std::string m_animationBlueprintName = "NewAnimation";
+    std::string m_animationBlueprintSkeletonSearch;
+    std::string m_selectedAnimationBlueprintSkeleton;
+    std::vector<SkeletonPickerEntry> m_animationBlueprintSkeletons;
+    std::unordered_map<std::string, std::vector<std::string>> m_skeletonPreviewMeshesByAsset;
+    bool m_skeletonPreviewMeshIndexBuilt = false;
+    f32 m_animationBlueprintSkeletonScroll = 0.0f;
     bool m_closeRequested = false;
     bool m_closeConfirmed = false;
     bool m_relaunch = false;
@@ -491,12 +710,58 @@ private:
 
     // ---- Panels (one per docked pane) ---------------------------------------
     Editor::Panels::WorldOutlinerPanel m_outlinerPanel;
+    Editor::Panels::LandscapePanel m_landscapePanel;
+    enum class LevelMode { Selection, Landscape };
+    LevelMode m_levelMode = LevelMode::Selection;
+    Editor::LandscapeSystem m_landscapeSystem;
+    Editor::EditorHistory m_history;  // global undo / redo
+    // Transforms captured at the start of a viewport gizmo drag (one undo step).
+    std::vector<std::pair<Entity, TransformComponent>> m_transformEdit;
+    bool m_transformEditing = false;
+    f32 m_historyScroll = 0.0f;  // Transaction History panel scroll offset
+    std::chrono::steady_clock::time_point m_landscapeStrokeTime{};
+    bool m_landscapeStrokeActive = false;
+    std::vector<u16> m_landscapeHeightsBefore;  // snapshot at a sculpt stroke's start
+    bool m_landscapeEditCapturing = false;      // a height edit is being captured
+    // Asset blending: the landscape height field uploaded as a bindless R16 cache
+    // (reserved path) so asset materials can sample terrain height, plus the
+    // world mapping an asset's Landscape Height Sample node needs.
+    Material::LandscapeHeightCacheParams m_landscapeHeightCacheParams;
+    bool m_landscapeHeightCacheResident = false;
+    Material::LandscapeMaterialSpec m_landscapeTerrainSpec;  // landscape surface (asset blend target)
+    bool m_landscapeTerrainSpecValid = false;
+    void SyncLandscapeHeightCache(const LandscapeComponent& ls, Entity entity, SceneRenderer& renderer);
+
+    // ---- Inspector property-edit undo ---------------------------------------
+    // Serialized component payloads of the selection, captured before the dock
+    // draws, so a finished Inspector edit (scrub / typed value / toggle / colour)
+    // becomes one undo step. See BuildPanelContext / Begin/EndPropertyEditFrame.
+    struct PropComponent {
+        std::string id;      // ComponentDesc::id
+        SerialValue payload;
+    };
+    struct PropSnapshotEntity {
+        Entity entity;
+        std::vector<PropComponent> components;
+    };
+    Editor::Panels::PropertyEditSignal m_propEdit;       // this frame's accumulated activity
+    std::vector<PropSnapshotEntity> m_propFrameBefore;   // selection payloads before this frame
+    std::vector<PropSnapshotEntity> m_propSessionBefore;  // frozen at the edit session's start
+    bool m_propSessionOpen = false;
+    bool m_propSpinDrag = false;      // a numeric scrub is in progress
+    bool m_propFrameCaptured = false;  // BeginPropertyEditFrame ran this frame
+
+    std::vector<PropSnapshotEntity> CapturePropertySnapshot() const;
+    void BeginPropertyEditFrame();
+    void EndPropertyEditFrame(Slate::Context& ui);
+    void PushPropertyEditUndo(const std::vector<PropSnapshotEntity>& before);
     Editor::Panels::ViewportPanel m_viewportPanel;
     Editor::Panels::PreferencesPanel m_preferences;
     bool m_preferencesOpen = false;
     Editor::Panels::InspectorPanel m_inspectorPanel;
     Editor::Panels::ConsolePanel m_consolePanel;
     Editor::Panels::ContentBrowserPanel m_contentBrowser;
+    ContentBrowserIconSet m_contentBrowserIcons;
     Editor::Panels::BackgroundTasksPanel m_backgroundTasks;
     Jobs::JobSystem* m_jobs = nullptr;
     Tasks::TaskManager* m_tasks = nullptr;

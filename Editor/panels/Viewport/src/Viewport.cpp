@@ -5,11 +5,15 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <unordered_set>
 
 #include "Luma/Gizmo/TransformGizmo.h"
 #include "Luma/Math/Math.h"
+#include "Luma/Math/Transform.h"
 #include "Luma/Scene/Components.h"
+#include "Luma/Scene/Hierarchy.h"
 #include "Luma/Slate/Icons.h"
+#include "Luma/Slate/ViewportToolbar.h"
 
 namespace Luma::Editor::Panels {
 
@@ -19,84 +23,16 @@ using Slate::Icon;
 
 namespace {
 
-constexpr f32 kPillH = 28.0f;
-constexpr f32 kInset = 8.0f;
-constexpr f32 kIconBtnW = 30.0f;
-// Toolbar icon sizes (Luma icon pack art carries its own padding).
-constexpr f32 kToolIcon = 22.0f;  // square tool / snap toggles
-constexpr f32 kPillIcon = 18.0f;  // leading icon of a drop-down pill
-
-// Press tracking for the toolbar's custom buttons (one pointer, one press).
-u64 g_pressed = 0;
-bool Clicked(Slate::Context& ui, u64 id, const Slate::Rect& r) {
-    const bool hovered = r.Contains(ui.mouse());
-    if (hovered && ui.mousePressed(0)) g_pressed = id;
-    bool clicked = false;
-    if (g_pressed == id && ui.mouseReleased(0)) {
-        clicked = hovered;
-        g_pressed = 0;
-    }
-    return clicked;
-}
-
-void DrawGlyph(Slate::Context& ui, const Slate::Rect& box, TextureHandle tex, Icon fallback,
-               Color tint) {
-    if (tex) {
-        ui.Image(tex, box, tint);
-    } else if (fallback != Icon::None) {
-        Slate::DrawIcon(ui, box, fallback, tint);
-    }
-}
-
-// Translucent toolbar chrome shared by every control (pill background).
-void PillChrome(Slate::Context& ui, const Slate::Rect& r, bool hot, bool open, u64 animId) {
-    Slate::Theme& t = ui.theme();
-    const f32 hoverT = ui.Animate(animId ^ 0x7001BA2ull, hot || open, t.motion.hover);
-    const Color fill = Slate::Mix(t.surface0.WithAlpha(205), t.buttonHover.WithAlpha(235), hoverT);
-    ui.drawList().AddRectShadow(r, t.radius.sm, 0.35f, 4.0f);
-    ui.drawList().AddRectFilledRounded(r, open ? t.focusRing : t.menu.outline.WithAlpha(200),
-                                       t.radius.sm);
-    ui.drawList().AddRectFilledRounded(r.Inset(1.0f, 1.0f), fill, t.radius.sm - 1.0f);
-}
-
-// Pill with an optional leading icon, a label and a drop-down chevron.
-bool DropPill(Slate::Context& ui, u64 id, const Slate::Rect& r, TextureHandle tex, Icon icon,
-              std::string_view label, bool open, f32 iconW = kPillIcon) {
-    Slate::Theme& t = ui.theme();
-    const bool clicked = Clicked(ui, id, r);
-    PillChrome(ui, r, r.Contains(ui.mouse()), open, id);
-    f32 x = r.x + 7.0f;
-    if (tex || icon != Icon::None) {
-        DrawGlyph(ui, {x, r.y + (r.h - kPillIcon) * 0.5f, iconW, kPillIcon}, tex, icon, t.text);
-        x += iconW + 6.0f;
-    }
-    const Slate::Font& f = ui.uiFont();
-    ui.drawList().AddText(f, {x, r.y + (r.h - f.LineHeight()) * 0.5f}, label, t.text);
-    Slate::DrawIcon(ui, {r.Right() - 20.0f, r.y + (r.h - 14.0f) * 0.5f, 14.0f, 14.0f},
-                    Icon::ChevronDown, t.textDim);
-    return clicked;
-}
-
-f32 DropPillWidth(Slate::Context& ui, std::string_view label, f32 iconW) {
-    return 7.0f + (iconW > 0.0f ? iconW + 6.0f : 0.0f) + ui.uiFont().Measure(label).x + 8.0f +
-           20.0f;
-}
-
-// Square icon button; `active` = selected tool / enabled toggle (accent fill).
-bool IconToggle(Slate::Context& ui, u64 id, const Slate::Rect& r, TextureHandle tex,
-                Icon fallback, bool active) {
-    Slate::Theme& t = ui.theme();
-    const bool clicked = Clicked(ui, id, r);
-    const bool hot = r.Contains(ui.mouse());
-    if (active) {
-        ui.drawList().AddRectFilledRounded(r.Inset(2.0f, 2.0f), t.selectionBg, t.radius.sm);
-    } else if (hot) {
-        ui.drawList().AddRectFilledRounded(r.Inset(2.0f, 2.0f), t.buttonHover, t.radius.sm);
-    }
-    DrawGlyph(ui, {r.x + (r.w - kToolIcon) * 0.5f, r.y + (r.h - kToolIcon) * 0.5f, kToolIcon, kToolIcon}, tex,
-              fallback, active ? t.selectionText : (hot ? t.text : t.textDim));
-    return clicked;
-}
+// Shared viewport pill-toolbar widgets (also used by the Rig Builder viewport).
+using Slate::ViewportToolbar::Clicked;
+using Slate::ViewportToolbar::DropPill;
+using Slate::ViewportToolbar::DropPillWidth;
+using Slate::ViewportToolbar::IconToggle;
+using Slate::ViewportToolbar::kIconBtnW;
+using Slate::ViewportToolbar::kInset;
+using Slate::ViewportToolbar::kPillH;
+using Slate::ViewportToolbar::kPillIcon;
+using Slate::ViewportToolbar::PillChrome;
 
 std::string FormatStep(f32 v) {
     char buf[24];
@@ -119,6 +55,12 @@ const char* ViewportPanel::ViewModeName(ViewMode mode) {
         case ViewMode::WorldNormal: return "World Normal";
         case ViewMode::Roughness: return "Roughness";
         case ViewMode::Metallic: return "Metallic";
+        case ViewMode::IndirectLightingOnly: return "GI: Indirect Only";
+        case ViewMode::ProbeCoverage: return "GI: Probe Coverage";
+        case ViewMode::RadianceRepresentation: return "GI: Radiance";
+        case ViewMode::GIUpdateRegions: return "GI: Update Regions";
+        case ViewMode::TemporalHistory: return "GI: Temporal History";
+        case ViewMode::PerformanceMetrics: return "GI: Performance";
     }
     return "Lit";
 }
@@ -195,6 +137,13 @@ std::vector<Slate::MenuEntry> ViewportPanel::BuildViewModeMenu() {
     mode(ViewMode::WorldNormal, Icon::Image, "World-space normals (XYZ as RGB).");
     mode(ViewMode::Roughness, Icon::Image, "G-buffer roughness (black = smooth).");
     mode(ViewMode::Metallic, Icon::Image, "G-buffer metallic (white = metal).");
+    b.BeginSection("Lumenite GI");
+    mode(ViewMode::IndirectLightingOnly, Icon::Light, "Lumenite indirect diffuse illumination only.");
+    mode(ViewMode::ProbeCoverage, Icon::Sphere, "Lumenite probe grid coverage (green = valid, red = excluded).");
+    mode(ViewMode::RadianceRepresentation, Icon::Light, "Lumenite probe radiance field.");
+    mode(ViewMode::GIUpdateRegions, Icon::Image, "Lumenite probe grid cells and update regions.");
+    mode(ViewMode::TemporalHistory, Icon::Image, "Lumenite temporal and screen-space bounce history.");
+    mode(ViewMode::PerformanceMetrics, Icon::Image, "Lumenite GI probe density / cost heatmap.");
     return b.Build();
 }
 
@@ -209,6 +158,14 @@ std::vector<Slate::MenuEntry> ViewportPanel::BuildShowMenu() {
     b.BeginSection("Show");
     flag("Grid", &m_settings.showGrid, "The ground reference grid.");
     flag("Stats", &m_settings.showStats, "Frame time and FPS in the viewport corner.");
+    b.BeginSection("Physics Debug");
+    flag("Collision Shapes", &m_settings.showPhysicsColliders,
+         "Wireframes for CRXSH colliders, character capsules, vehicle wheels and suspension.");
+    flag("Deformable Points & Edges", &m_settings.showPhysicsDeformables,
+         "Cloth and soft-body simulation points and structural surface edges.");
+    b.BeginSection("Navigation Debug");
+    flag("Navigation", &m_settings.showNavigation,
+         "Generated navigation cells: green walkable and red blocked.");
     b.BeginSection("Post Processing");
     flag("Bloom", &m_settings.showBloom, "Scene bloom (from the active post-process volume).");
     flag("Eye Adaptation", &m_settings.showEyeAdaptation,
@@ -534,6 +491,33 @@ void ViewportPanel::Navigate(Slate::Context& ui, const Slate::Rect& body, PanelC
     }
 }
 
+void ViewportPanel::RestoreDrag(PanelContext& ctx) {
+    auto write = [&](Entity e, const GizmoTransform& t) {
+        if (!ctx.scene->IsValid(e)) return;
+        auto* tf = ctx.scene->Registry().try_get<TransformComponent>(e);
+        if (!tf) return;
+        tf->position = t.position;
+        tf->rotationEuler = t.rotationEuler;
+        tf->scale = t.scale;
+    };
+    const Entity sel = *ctx.selected;
+    // The active object's start is a world transform for skeleton joints (whose
+    // component is local to a parent bone) and a plain local transform otherwise.
+    if (ctx.scene->IsValid(sel) &&
+        ctx.scene->Registry().all_of<SkeletonJointComponent>(sel)) {
+        const Math::Mat4 world =
+            Math::Translate(m_primaryStart.position) *
+            Math::RotateY(Math::Radians(m_primaryStart.rotationEuler.y)) *
+            Math::RotateX(Math::Radians(m_primaryStart.rotationEuler.x)) *
+            Math::RotateZ(Math::Radians(m_primaryStart.rotationEuler.z)) *
+            Math::Scale(m_primaryStart.scale);
+        SetSkeletonJointWorldMatrix(*ctx.scene, sel, world);
+    } else {
+        write(sel, m_primaryStart);
+    }
+    for (auto& [e, start] : m_groupStart) write(e, start);
+}
+
 void ViewportPanel::Draw(Slate::Context& ui, const Slate::Rect& body, PanelContext& ctx) {
     Slate::Theme& t = ui.theme();
     m_rect = body;
@@ -553,6 +537,7 @@ void ViewportPanel::Draw(Slate::Context& ui, const Slate::Rect& body, PanelConte
         ui.Panel(body, t.surface0);
         ui.LabelIn(body, "3D Viewport", t.textDim, Align::Center);
     }
+    if (ctx.drawViewportCanvas) ctx.drawViewportCanvas(ui, body);
 
     const Slate::Rect leftBar = DrawToolbar(ui, body, ctx);
     const Slate::Rect rightBar = DrawTransformToolbar(ui, body, leftBar, ctx);
@@ -593,9 +578,29 @@ void ViewportPanel::Draw(Slate::Context& ui, const Slate::Rect& body, PanelConte
     // Transform gizmo (left mouse) on the selected actor.
     TransformGizmo& gizmo = *ctx.gizmo;
     bool gizmoBusy = false;
-    if (ctx.scene->IsValid(*ctx.selected) &&
-        ctx.scene->Registry().all_of<TransformComponent>(*ctx.selected)) {
-        auto& tf = ctx.scene->Registry().get<TransformComponent>(*ctx.selected);
+    const Entity primary = *ctx.selected;
+    const bool canGizmo = !ctx.landscapeMode && ctx.scene->IsValid(primary) &&
+                          ctx.scene->Registry().all_of<TransformComponent>(primary);
+
+    // Escape cancels an active drag: restore every captured transform and close
+    // the transaction without recording it.
+    if (m_gizmoDragging && ui.keyEscape()) {
+        RestoreDrag(ctx);
+        gizmo.Cancel();
+        m_gizmoDragging = false;
+        m_groupStart.clear();
+        if (ctx.onTransformEnd) ctx.onTransformEnd(false);
+    }
+    // The active object vanished mid-drag (e.g. deleted): abandon safely.
+    if (m_gizmoDragging && !canGizmo) {
+        gizmo.Cancel();
+        m_gizmoDragging = false;
+        m_groupStart.clear();
+        if (ctx.onTransformEnd) ctx.onTransformEnd(false);
+    }
+
+    if (canGizmo) {
+        auto& tf = ctx.scene->Registry().get<TransformComponent>(primary);
         GizmoInput in;
         in.view = *ctx.view;
         in.proj = proj;
@@ -609,13 +614,91 @@ void ViewportPanel::Draw(Slate::Context& ui, const Slate::Rect& body, PanelConte
         in.leftDown = (inView || gizmo.Dragging()) && ui.isMouseDown(0) && !m_altOrbit;
         in.leftPressed = inView && !navigating && ui.mousePressed(0);
         GizmoTransform cur{tf.position, tf.rotationEuler, tf.scale};
+        const bool skeletonJoint =
+            ctx.scene->Registry().all_of<SkeletonJointComponent>(primary);
+        if (skeletonJoint) {
+            const Math::Mat4 world = SkeletonJointWorldMatrix(*ctx.scene, primary);
+            Math::Vec3 position, scale;
+            Math::Quat rotation;
+            if (Math::DecomposeTRS(world, position, rotation, scale)) {
+                cur = {position, Math::EulerYXZDegrees(rotation), scale};
+            }
+        }
         GizmoTransform next;
-        if (gizmo.Update(cur, in, next)) {
-            tf.position = next.position;
-            tf.rotationEuler = next.rotationEuler;
-            tf.scale = next.scale;
+        const bool changed = gizmo.Update(cur, in, next);
+
+        // A drag just began (the hit-test accepted a handle this frame): snapshot
+        // the active object and every co-selected actor, and open an undo
+        // transaction. Group manipulation does not apply to skeleton joints,
+        // whose transforms are local to a parent bone.
+        if (!m_gizmoDragging && gizmo.Dragging()) {
+            m_gizmoDragging = true;
+            m_primaryStart = cur;
+            m_groupStart.clear();
+            // Entities that move rigidly with this drag: every selected actor and
+            // all of their descendants. The Outliner hierarchy is world-space, so
+            // a parent's transform does not move its children automatically; we
+            // move the whole subtree here so parenting behaves as expected. Each
+            // entity is captured once, and the active object (driven directly) and
+            // skeleton joints (whose children follow via the joint world matrix)
+            // are excluded.
+            if (!skeletonJoint) {
+                auto& reg = ctx.scene->Registry();
+                std::unordered_set<Entity> seen;
+                seen.insert(primary);
+                auto consider = [&](Entity e) {
+                    if (!ctx.scene->IsValid(e) || !seen.insert(e).second) return;
+                    if (!reg.all_of<TransformComponent>(e) ||
+                        reg.all_of<SkeletonJointComponent>(e))
+                        return;
+                    const auto& etf = reg.get<TransformComponent>(e);
+                    m_groupStart.push_back({e, {etf.position, etf.rotationEuler, etf.scale}});
+                };
+                std::vector<Entity> roots;
+                if (ctx.selection && !ctx.selection->empty())
+                    roots = *ctx.selection;
+                else
+                    roots.push_back(primary);
+                for (Entity root : roots) {
+                    consider(root);
+                    for (Entity d : DescendantsOf(*ctx.scene, root)) consider(d);
+                }
+            }
+            if (ctx.onTransformBegin) ctx.onTransformBegin();
+        }
+
+        if (changed) {
+            if (skeletonJoint) {
+                const Math::Mat4 desiredWorld =
+                    Math::Translate(next.position) * Math::RotateY(Math::Radians(next.rotationEuler.y)) *
+                    Math::RotateX(Math::Radians(next.rotationEuler.x)) *
+                    Math::RotateZ(Math::Radians(next.rotationEuler.z)) * Math::Scale(next.scale);
+                SetSkeletonJointWorldMatrix(*ctx.scene, primary, desiredWorld);
+            } else {
+                tf.position = next.position;
+                tf.rotationEuler = next.rotationEuler;
+                tf.scale = next.scale;
+            }
+            // Mirror the same manipulation onto the co-selected actors, around the
+            // active object's pivot.
+            for (auto& [e, start] : m_groupStart) {
+                if (!ctx.scene->IsValid(e)) continue;
+                const GizmoTransform r =
+                    ApplyGizmoGroupDelta(gizmo.Mode(), m_primaryStart, next, start);
+                auto& etf = ctx.scene->Registry().get<TransformComponent>(e);
+                etf.position = r.position;
+                etf.rotationEuler = r.rotationEuler;
+                etf.scale = r.scale;
+            }
         }
         gizmoBusy = gizmo.Dragging() || gizmo.Hovered() != GizmoHandle::None;
+    }
+
+    // A drag just finished (released without cancelling): commit one undo step.
+    if (m_gizmoDragging && !gizmo.Dragging()) {
+        m_gizmoDragging = false;
+        m_groupStart.clear();
+        if (ctx.onTransformEnd) ctx.onTransformEnd(true);
     }
 
     // World ray through a viewport pixel.
@@ -633,6 +716,28 @@ void ViewportPanel::Draw(Slate::Context& ui, const Slate::Rect& body, PanelConte
         origin = unproject(0.0f);
         dir = Math::Normalize(unproject(1.0f) - origin);
     };
+    // Landscape mode owns left-drag input: a stroke starts with a left press
+    // inside the viewport and runs until release; every frame of it applies the
+    // active tool along the pointer ray. The hover ray drives the brush cursor.
+    if (ctx.landscapeMode && body.w > 0.0f && body.h > 0.0f) {
+        Math::Vec3 origin, direction;
+        rayThrough(ui.mouse(), origin, direction);
+        // A zero direction = the pointer is off the landscape view (hides the brush).
+        if (ctx.onLandscapeHover) {
+            ctx.onLandscapeHover(origin, inView && !navigating ? direction : Math::Vec3(0.0f, 0.0f, 0.0f));
+        }
+        if (inView && !navigating && ui.mousePressed(0)) m_landscapeStroke = true;
+        if (m_landscapeStroke && ui.isMouseDown(0) && !navigating && ctx.onLandscapeStroke) {
+            ctx.onLandscapeStroke(origin, direction, ui.shiftDown());
+        }
+        if (m_landscapeStroke && (!ui.isMouseDown(0) || navigating)) {
+            m_landscapeStroke = false;
+            if (ctx.onLandscapeStrokeEnd) ctx.onLandscapeStrokeEnd();
+        }
+    } else if (m_landscapeStroke) {
+        m_landscapeStroke = false;
+        if (ctx.onLandscapeStrokeEnd) ctx.onLandscapeStrokeEnd();
+    }
     // A material dropped from the Content Browser goes on the actor under the
     // cursor.
     if (body.w > 0.0f && body.h > 0.0f) {
@@ -677,7 +782,7 @@ void ViewportPanel::Draw(Slate::Context& ui, const Slate::Rect& body, PanelConte
 
     // Click-select: a left press that is released without dragging picks the
     // actor under the cursor (empty space clears the selection).
-    if (ui.mousePressed(0) && inView && !navigating && !gizmoBusy) {
+    if (!ctx.landscapeMode && ui.mousePressed(0) && inView && !navigating && !gizmoBusy) {
         m_pickArmed = true;
         m_pressPos = ui.mouse();
     }

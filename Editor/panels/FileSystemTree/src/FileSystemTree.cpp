@@ -3,6 +3,7 @@
 #include "Luma/Asset/AssetRegistry.h"
 #include "Luma/Asset/AssetData.h"
 #include "Luma/Core/Log.h"
+#include "Luma/Slate/Icons.h"
 #include "Luma/Slate/Theme.h"
 
 using namespace Luma::Slate;
@@ -89,7 +90,7 @@ void FileSystemTreePanel::Draw(Slate::Context& ui, const Slate::Rect& body) {
     // Scroll region spans the folder list area below the header. Content
     // height is recovered from where the row cursor ended.
     f32 contentH = (y - treeRect.y) + m_scroll;
-    m_scroll = ui.VerticalScroll(Slate::Context::ID("fs.tree"), treeRect,
+    m_scroll = ui.VerticalScroll(WidgetId("scroll"), treeRect,
                                  contentH, m_scroll);
 }
 
@@ -178,16 +179,19 @@ void FileSystemTreePanel::DrawFolderRow(Slate::Context& ui,
     }
     
     // Selectable handles hover + click for the label area
-    if (ui.Selectable(Slate::Context::ID(path.string().c_str()), labelR, label, selected)) {
+    if (ui.Selectable(WidgetId(path.string()), labelR, label, selected)) {
         m_currentFolder = path;
         if (OnFolderSelected) OnFolderSelected(path);
     }
     
-    // Folder icon
-    if (m_openFolderTex) {
-        ui.Image(m_openFolderTex, iconR);
-    } else if (m_folderTex) {
-        ui.Image(m_folderTex, iconR, kFolderOrange);
+    // Use the matching closed / open folder image, with a glyph fallback so
+    // embedded Content Browsers remain legible before host icons are wired.
+    const TextureHandle folderTexture = expanded ? m_openFolderTex : m_folderTex;
+    if (folderTexture) {
+        ui.Image(folderTexture, iconR, kFolderOrange);
+    } else {
+        Slate::DrawIcon(ui, iconR, expanded ? Slate::Icon::FolderOpen : Slate::Icon::Folder,
+                        kFolderOrange);
     }
     
     y += kRowH + 1.0f;

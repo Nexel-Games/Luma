@@ -5,6 +5,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -40,7 +41,7 @@ namespace Luma::Editor::Panels {
 
 class ContentBrowserPanel {
 public:
-    ContentBrowserPanel();
+    explicit ContentBrowserPanel(std::string idPrefix = "cb");
 
     // Wire a registry pointer. The panel does not own the registry; the
     // caller (EditorScreen) decides when to Scan() / RefreshPath().
@@ -88,6 +89,7 @@ public:
     // result would be stale).
     void InvalidateThumbnail(const AssetId& id) {
         m_thumbnailCache.erase(id);
+        m_thumbnailRetryAfter.erase(id);
         m_thumbJobs.erase(id);
     }
     // Thumbnails still loading on worker threads (tests / status).
@@ -139,7 +141,9 @@ public:
     std::vector<Slate::MenuEntry> BuildFilterMenu();
 
 private:
+    u64 WidgetId(std::string_view key) const { return Slate::Context::ID(m_idPrefix + "." + std::string(key)); }
     // Per-frame state mutated by Draw.
+    std::string m_idPrefix;
     AssetRegistry* m_registry = nullptr;
     bool m_showPluginContent = false;
     std::filesystem::path m_currentFolder;  // empty = root of first root
@@ -210,6 +214,10 @@ private:
     
     // Thumbnail cache (asset ID -> texture handle)
     std::unordered_map<AssetId, u64> m_thumbnailCache;
+    // Failed or deferred loads are retried after a short delay. Keeping a
+    // failure here prevents a transient first-frame miss from hiding a
+    // thumbnail for the lifetime of the editor session.
+    std::unordered_map<AssetId, f64> m_thumbnailRetryAfter;
     struct ThumbJob {
         std::atomic<bool> done{false};
         std::optional<ThumbnailData> data;  // set by the worker before `done`

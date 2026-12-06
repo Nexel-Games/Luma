@@ -9,7 +9,7 @@
 
 namespace Luma::Import {
 
-enum class NodeKind : u8 { File, Mesh, Material, Texture, Sound };
+enum class NodeKind : u8 { File, Mesh, SkeletalMesh, Skeleton, AnimationClip, Material, Texture, Sound };
 
 using NodeId = u32;
 inline constexpr NodeId kNone = static_cast<NodeId>(-1);
@@ -39,6 +39,8 @@ struct ImportNode {
     std::string name;
     std::filesystem::path sourceFile;
     NodeId parent = kNone;
+    NodeId skeleton = kNone;
+    NodeId sourceIndex = kNone;
     bool enabled = true;
     std::string error;
     std::vector<NodeId> meshMaterials;

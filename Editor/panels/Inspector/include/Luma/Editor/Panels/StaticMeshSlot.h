@@ -14,7 +14,8 @@ namespace Luma::Editor::Panels {
 
 // Assigns `meshPath` (a virtual path), or clears it (empty) so the component
 // draws its primitive again. Material overrides are kept.
-void AssignStaticMesh(MeshRendererComponent& mesh, std::string_view meshPath);
+void AssignStaticMesh(MeshRendererComponent& mesh, std::string_view meshPath,
+                      bool skeletal = false);
 
 // "Use Selected Asset": assigns `selectedPath` (the Content Browser
 // selection) when `isMesh` says it is a static mesh; false and unchanged

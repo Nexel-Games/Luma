@@ -5,6 +5,73 @@
 #include <vector>
 
 namespace Luma::Slate {
+
+void DrawList::AppendSurface(const UIDrawData& surface, Vec2 origin, f32 scale) {
+    if (!surface.vertexCount || !surface.indexCount || !surface.commandCount || scale <= 0.0f) return;
+    const auto vertexBase = static_cast<u32>(m_vertices.size());
+    m_vertices.reserve(m_vertices.size() + surface.vertexCount);
+    for (u32 i = 0; i < surface.vertexCount; ++i) {
+        auto vertex = surface.vertices[i];
+        vertex.x = origin.x + vertex.x * scale;
+        vertex.y = origin.y + vertex.y * scale;
+        m_vertices.push_back(vertex);
+    }
+    const auto indexBase = static_cast<u32>(m_indices.size());
+    m_indices.reserve(m_indices.size() + surface.indexCount);
+    for (u32 i = 0; i < surface.indexCount; ++i)
+        m_indices.push_back(vertexBase + surface.indices[i]);
+    for (u32 i = 0; i < surface.commandCount; ++i) {
+        auto command = surface.commands[i];
+        PushClip({origin.x + command.clipX * scale, origin.y + command.clipY * scale,
+                  command.clipW * scale, command.clipH * scale});
+        const auto clip = CurrentClip();
+        PopClip();
+        if (clip.w > 0.0f && clip.h > 0.0f) {
+            command.indexOffset += indexBase;
+            command.clipX = clip.x;
+            command.clipY = clip.y;
+            command.clipW = clip.w;
+            command.clipH = clip.h;
+            m_commands.push_back(command);
+        }
+    }
+    BreakBatch();
+}
+
+void DrawList::AppendSurfaceTransformed(const UIDrawData& surface,
+                                        const std::function<Vec2(Vec2)>& transform,
+                                        Rect clip) {
+    if (!surface.vertexCount || !surface.indexCount || !surface.commandCount || !transform)
+        return;
+    const auto vertexBase = static_cast<u32>(m_vertices.size());
+    m_vertices.reserve(m_vertices.size() + surface.vertexCount);
+    for (u32 i = 0; i < surface.vertexCount; ++i) {
+        auto vertex = surface.vertices[i];
+        const Vec2 projected = transform({vertex.x, vertex.y});
+        vertex.x = projected.x;
+        vertex.y = projected.y;
+        m_vertices.push_back(vertex);
+    }
+    const auto indexBase = static_cast<u32>(m_indices.size());
+    m_indices.reserve(m_indices.size() + surface.indexCount);
+    for (u32 i = 0; i < surface.indexCount; ++i)
+        m_indices.push_back(vertexBase + surface.indices[i]);
+
+    PushClip(clip);
+    const Rect viewportClip = CurrentClip();
+    PopClip();
+    if (viewportClip.w <= 0.0f || viewportClip.h <= 0.0f) return;
+    for (u32 i = 0; i < surface.commandCount; ++i) {
+        auto command = surface.commands[i];
+        command.indexOffset += indexBase;
+        command.clipX = viewportClip.x;
+        command.clipY = viewportClip.y;
+        command.clipW = viewportClip.w;
+        command.clipH = viewportClip.h;
+        m_commands.push_back(command);
+    }
+    BreakBatch();
+}
 namespace {
 constexpr f32 kPi = 3.14159265358979323846f;
 }  // namespace

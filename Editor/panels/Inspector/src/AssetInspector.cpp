@@ -14,6 +14,7 @@
 #include "Luma/Asset/AssetRegistry.h"
 #include "Luma/Asset/AssetTypeRegistry.h"
 #include "Luma/Asset/ImageDecode.h"
+#include "Luma/Asset/LumaAnimation.h"
 #include "Luma/Asset/LumaMesh.h"
 #include "Luma/AssetImport/Pipelines/ImportPlan.h"
 #include "Luma/Audio/AudioDecode.h"
@@ -22,6 +23,7 @@
 #include "Luma/Core/Log.h"
 #include "Luma/Editor/Panels/Inspector.h"
 #include "Luma/Editor/Panels/PrefabAssetEditor.h"
+#include "Luma/LumeX/Assets/LumeXAssets.h"
 #include "Luma/Editor/Panels/SlotParameters.h"
 #include "Luma/Scene/ComponentRegistry.h"
 #include "Luma/Scene/Components.h"
@@ -210,7 +212,10 @@ void DrawImportSettings(InspectorRows& rows, const AssetData& asset) {
     if (!meta) return;  // not imported (no source): nothing to re-run
     Import::PipelineStack stack;
     stack.FromJson(meta->settings);
-    Import::SettingsBlock* block = asset.type == AssetType::Mesh      ? &stack.Meshes()
+    Import::SettingsBlock* block = (asset.type == AssetType::Mesh || asset.type == AssetType::SkeletalMesh ||
+                                    asset.type == AssetType::Skeleton)
+                                       ? &stack.Meshes()
+                                   : asset.type == AssetType::AnimationClip ? &stack.Animations()
                                    : asset.type == AssetType::Texture ? &stack.Textures()
                                    : asset.type == AssetType::Sound   ? &stack.Audio()
                                                                       : nullptr;
@@ -251,7 +256,8 @@ const std::vector<std::string> kShadingModels{"Default Lit", "Unlit", "Subsurfac
                                               "Two-Sided Foliage"};
 
 bool Importable(AssetType type) {
-    return type == AssetType::Mesh || type == AssetType::Texture || type == AssetType::Sound;
+    return type == AssetType::Mesh || type == AssetType::SkeletalMesh || type == AssetType::Skeleton ||
+           type == AssetType::AnimationClip || type == AssetType::Texture || type == AssetType::Sound;
 }
 
 }  // namespace
@@ -386,6 +392,28 @@ void InspectorPanel::DrawMeshAsset(InspectorRows& rows, const AssetData& asset) 
                 cache.mtime = -1;  // re-read the new file
             }
         }
+    }
+    DrawImportSettings(rows, asset);
+}
+
+void DrawSkeletalAsset(InspectorRows& rows, const AssetData& asset) {
+    rows.SubHeading(asset.type == AssetType::Skeleton ? "Skeleton" : "Skeletal Mesh");
+    rows.Note("Skeletal asset preview is not available in the inspector yet.", rows.ui.theme().textDim);
+    DrawImportSettings(rows, asset);
+}
+
+void DrawAnimationAsset(InspectorRows& rows, const AssetData& asset) {
+    static FileCache<LumaAnimationClipData> cache;
+    const auto& animation = cache.Get(asset, [](const std::filesystem::path& file) {
+        return LumaAnimationIO::ReadAnimation(file);
+    });
+    rows.SubHeading("Animation Clip");
+    if (!animation) {
+        rows.Note("This animation clip could not be read.", rows.ui.theme().error);
+    } else {
+        rows.ReadOnly("Duration", FormatDuration(animation->durationSeconds));
+        rows.ReadOnly("Joint Tracks", std::to_string(animation->tracks.size()));
+        rows.ReadOnly("Skeleton Asset ID", ToString(animation->skeletonAsset));
     }
     DrawImportSettings(rows, asset);
 }
@@ -645,6 +673,13 @@ void InspectorPanel::DrawAsset(Slate::Context& ui, const Slate::Rect& body, Pane
         case AssetType::Mesh:
             DrawMeshAsset(rows, asset);
             break;
+        case AssetType::Skeleton:
+        case AssetType::SkeletalMesh:
+            DrawSkeletalAsset(rows, asset);
+            break;
+        case AssetType::AnimationClip:
+            DrawAnimationAsset(rows, asset);
+            break;
         case AssetType::Texture:
             DrawTextureAsset(rows, asset);
             break;
@@ -657,6 +692,48 @@ void InspectorPanel::DrawAsset(Slate::Context& ui, const Slate::Rect& body, Pane
         case AssetType::Prefab:
             DrawPrefabAsset(rows, ctx, asset, path);
             break;
+        case AssetType::LumeX: {
+            std::ifstream in(asset.packagePath, std::ios::binary);
+            LumeX::LumeXSystemAsset sys;
+            bool loaded = false;
+            if (in) {
+                std::ostringstream ss;
+                ss << in.rdbuf();
+                std::string err;
+                if (auto parsed = ParseJson(ss.str(), &err)) {
+                    loaded = LumeX::LumeXSystemAsset::Deserialize(*parsed, sys);
+                }
+            }
+            rows.SubHeading("LumeX Effect");
+            rows.ReadOnly("Asset Name", loaded ? sys.name : asset.assetName);
+            rows.ReadOnly("Emitters", std::to_string(sys.emitters.size()));
+            if (loaded && !sys.emitters.empty()) {
+                auto& e0 = sys.emitters[0];
+                rows.ReadOnly("Primary Emitter", e0.name);
+                Slate::SpinBoxOptions rateOpt;
+                rateOpt.delta = 1.0;
+                rateOpt.min = 0.0;
+                rateOpt.max = 10000.0;
+                rows.Float("Spawn Rate", "lumex.asset.spawnRate", e0.spawnRate, rateOpt);
+                Slate::SpinBoxOptions lifeOpt;
+                lifeOpt.delta = 0.05;
+                lifeOpt.min = 0.01;
+                lifeOpt.max = 60.0;
+                rows.Float("Lifetime Min", "lumex.asset.lifeMin", e0.lifetimeMin, lifeOpt);
+                rows.Float("Lifetime Max", "lumex.asset.lifeMax", e0.lifetimeMax, lifeOpt);
+                rows.Check("Looping", "lumex.asset.looping", e0.looping);
+                const f32 btnW = std::min(rows.w, 160.0f);
+                if (rows.ui.Button(Slate::Context::ID("lumex.asset.save"), {rows.x, rows.y + 4.0f, btnW, 24.0f}, "Save .lumex")) {
+                    const std::string outJson = WriteJson(sys.Serialize(), true);
+                    std::ofstream out(asset.packagePath, std::ios::binary | std::ios::trunc);
+                    if (out) {
+                        out.write(outJson.data(), static_cast<std::streamsize>(outJson.size()));
+                    }
+                }
+                rows.Space(32.0f);
+            }
+            break;
+        }
         default:
             break;
     }

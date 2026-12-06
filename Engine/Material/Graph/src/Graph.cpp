@@ -93,6 +93,20 @@ bool Graph::AddNodeWithId(NodeId id, std::string type, Math::Vec2 position) {
     return true;
 }
 
+bool Graph::AddOutputNodeWithId(NodeId id, std::string type, Math::Vec2 position) {
+    if (id == 0 || type.empty()) return false;
+    Node* output = Find(m_output);
+    if (!output || (id != m_output && Find(id))) return false;
+    const NodeId old = m_output;
+    output->id = id;
+    output->type = std::move(type);
+    output->position = position;
+    for (Link& link : m_links) if (link.to.node == old) link.to.node = id;
+    m_output = id;
+    m_nextId = std::max(m_nextId, id + 1);
+    return true;
+}
+
 bool Graph::RemoveNode(NodeId id) {
     if (id == m_output) return false;
     auto it = std::find_if(m_nodes.begin(), m_nodes.end(), [id](const Node& n) { return n.id == id; });
@@ -121,6 +135,31 @@ bool Graph::Connect(PinRef from, PinRef to, std::string* error) {
     if (from.node == to.node) return fail("a node can't be linked to itself");
     Disconnect(to);
     m_links.push_back({from, to});
+    return true;
+}
+
+bool Graph::ConnectAdditional(PinRef from, PinRef to, std::string* error) {
+    auto fail = [error](std::string msg) {
+        if (error) *error = std::move(msg);
+        return false;
+    };
+    if (!Find(from.node)) return fail("unknown source node " + std::to_string(from.node));
+    if (!Find(to.node)) return fail("unknown target node " + std::to_string(to.node));
+    if (from.node == to.node) return fail("a node can't be linked to itself");
+    const auto duplicate = std::find_if(m_links.begin(), m_links.end(), [&](const Link& link) {
+        return link.from == from && link.to == to;
+    });
+    if (duplicate == m_links.end()) m_links.push_back({from, to});
+    return true;
+}
+
+bool Graph::RetargetLink(PinRef from, PinRef oldTo, PinRef newTo) {
+    if (!Find(from.node) || !Find(oldTo.node) || !Find(newTo.node)) return false;
+    const auto link = std::find_if(m_links.begin(), m_links.end(), [&](const Link& item) {
+        return item.from == from && item.to == oldTo;
+    });
+    if (link == m_links.end()) return false;
+    link->to = newTo;
     return true;
 }
 

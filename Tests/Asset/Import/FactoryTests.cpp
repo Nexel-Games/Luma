@@ -13,6 +13,7 @@
 #include "Luma/AssetImport/Translators/ImageTranslator.h"
 #include "Luma/AssetImport/Translators/ModelTranslator.h"
 #include "Luma/Asset/LumaMesh.h"
+#include "Luma/Asset/LumaSkeletalMesh.h"
 #include "Luma/Material/MaterialLibrary.h"
 #include "Luma/Material/MaterialTypes.h"
 
@@ -24,6 +25,16 @@ namespace {
 
 std::filesystem::path Fixture(const char* name) {
     return std::filesystem::path(LUMA_SOURCE_DIR) / "Tests" / "Fixtures" / "Import" / name;
+}
+
+std::filesystem::path SkinFixture() {
+    return std::filesystem::path(LUMA_SOURCE_DIR) / "ThirdParty" / "assimp" / "test" / "models" /
+           "glTF2" / "simple_skin" / "simple_skin.gltf";
+}
+
+std::filesystem::path AnimationFixture() {
+    return std::filesystem::path(LUMA_SOURCE_DIR) / "ThirdParty" / "assimp" / "test" / "models" /
+           "FBX" / "animation_with_skeleton.fbx";
 }
 
 struct Project {
@@ -188,6 +199,131 @@ TEST_CASE("A cancelled import leaves no files or temp files", "[import][factory]
     }
 }
 
+TEST_CASE("Skeletal import writes matching skeleton and skinned mesh assets", "[import][factory][skeletal]") {
+    Project project("luma-factory-skin");
+    ImportScene scene;
+    std::string error;
+    REQUIRE(ModelTranslator{}.Translate(SkinFixture(), scene, &error));
+    PipelineStack settings;
+    const ImportPlan plan = settings.BuildPlan(scene, project.assets);
+    FactoryContext context = project.Context(scene, settings);
+
+    const AssetRequest* skeletonRequest = nullptr;
+    const AssetRequest* meshRequest = nullptr;
+    for (const AssetRequest& request : plan.requests) {
+        if (request.type == AssetType::Skeleton) skeletonRequest = &request;
+        if (request.type == AssetType::SkeletalMesh) meshRequest = &request;
+    }
+    REQUIRE(skeletonRequest != nullptr);
+    REQUIRE(meshRequest != nullptr);
+    REQUIRE(meshRequest->skeletonAsset.IsValid());
+
+    const FactoryResult skeletonResult = CreateAsset(*skeletonRequest, context);
+    INFO(skeletonResult.error);
+    REQUIRE(skeletonResult.ok);
+    const FactoryResult meshResult = CreateAsset(*meshRequest, context);
+    INFO(meshResult.error);
+    REQUIRE(meshResult.ok);
+
+    const auto skeleton = LumaSkeletonIO::ReadSkeleton(skeletonResult.file);
+    REQUIRE(skeleton);
+    const auto mesh = LumaSkinnedMeshIO::ReadSkinnedMesh(meshResult.file, *skeleton, &error);
+    INFO(error);
+    REQUIRE(mesh);
+    const auto skeletonMetadata = ReadMetadata(skeletonResult.file);
+    const auto meshMetadata = ReadMetadata(meshResult.file);
+    REQUIRE(skeletonMetadata);
+    REQUIRE(meshMetadata);
+    REQUIRE(mesh->skin.skeletonAsset == skeletonMetadata->guid);
+    REQUIRE(skeletonMetadata->type == AssetType::Skeleton);
+    REQUIRE(meshMetadata->type == AssetType::SkeletalMesh);
+}
+
+TEST_CASE("Combining skeletal parts writes one skinned mesh with a section per part",
+          "[import][factory][skeletal]") {
+    Project project("luma-factory-skin-combine");
+    ImportScene scene;
+    std::string error;
+    REQUIRE(ModelTranslator{}.Translate(Fixture("skinned_two_parts.gltf"), scene, &error));
+    REQUIRE(scene.OfKind(NodeKind::SkeletalMesh).size() == 2);
+
+    PipelineStack settings;  // skeletal combine is on by default
+    REQUIRE(settings.Meshes().GetBool("combineSkeletalMeshes"));
+    const ImportPlan plan = settings.BuildPlan(scene, project.assets);
+    FactoryContext context = project.Context(scene, settings);
+
+    const AssetRequest* skeletonRequest = nullptr;
+    const AssetRequest* meshRequest = nullptr;
+    int skeletalMeshCount = 0;
+    for (const AssetRequest& request : plan.requests) {
+        if (request.type == AssetType::Skeleton) skeletonRequest = &request;
+        if (request.type == AssetType::SkeletalMesh) {
+            meshRequest = &request;
+            ++skeletalMeshCount;
+        }
+    }
+    REQUIRE(skeletonRequest != nullptr);
+    REQUIRE(meshRequest != nullptr);
+    REQUIRE(skeletalMeshCount == 1);              // the two parts collapsed into one asset
+    REQUIRE(meshRequest->sources.size() == 2);    // ... built from both source nodes
+
+    const FactoryResult skeletonResult = CreateAsset(*skeletonRequest, context);
+    INFO(skeletonResult.error);
+    REQUIRE(skeletonResult.ok);
+    const FactoryResult meshResult = CreateAsset(*meshRequest, context);
+    INFO(meshResult.error);
+    REQUIRE(meshResult.ok);
+
+    const auto skeleton = LumaSkeletonIO::ReadSkeleton(skeletonResult.file);
+    REQUIRE(skeleton);
+    const auto mesh = LumaSkinnedMeshIO::ReadSkinnedMesh(meshResult.file, *skeleton, &error);
+    INFO(error);
+    REQUIRE(mesh);
+    CHECK(mesh->mesh.submeshes.size() == 2);      // a section per merged part
+    CHECK(mesh->skin.vertexInfluenceRanges.size() == mesh->mesh.vertices.size());
+    REQUIRE(mesh->IsValid(*skeleton, &error));
+}
+
+TEST_CASE("Animated FBX import writes a clip bound to its planned skeleton",
+          "[import][factory][animation][skeletal]") {
+    Project project("luma-factory-animation");
+    ImportScene scene;
+    std::string error;
+    REQUIRE(ModelTranslator{}.Translate(AnimationFixture(), scene, &error));
+    PipelineStack settings;
+    settings.Meshes().Set("importMeshes", false);
+    settings.Materials().Set("materialMode", "Do Not Import");
+    const ImportPlan plan = settings.BuildPlan(scene, project.assets);
+    const AssetRequest* skeletonRequest = nullptr;
+    const AssetRequest* clipRequest = nullptr;
+    for (const AssetRequest& request : plan.requests) {
+        if (request.type == AssetType::Skeleton) skeletonRequest = &request;
+        if (request.type == AssetType::AnimationClip) clipRequest = &request;
+    }
+    REQUIRE(skeletonRequest);
+    REQUIRE(clipRequest);
+
+    ModelPayloadCache modelCache;
+    FactoryContext context = project.Context(scene, settings);
+    context.modelCache = &modelCache;
+    const FactoryResult skeletonResult = CreateAsset(*skeletonRequest, context);
+    INFO(skeletonResult.error);
+    REQUIRE(skeletonResult.ok);
+    const FactoryResult clipResult = CreateAsset(*clipRequest, context);
+    INFO(clipResult.error);
+    REQUIRE(clipResult.ok);
+
+    const auto skeleton = LumaSkeletonIO::ReadSkeleton(skeletonResult.file);
+    REQUIRE(skeleton);
+    const auto clip = LumaAnimationIO::ReadAnimation(clipResult.file, &error);
+    INFO(error);
+    REQUIRE(clip);
+    const auto skeletonMetadata = ReadMetadata(skeletonResult.file);
+    REQUIRE(skeletonMetadata);
+    CHECK(clip->skeletonAsset == skeletonMetadata->guid);
+    CHECK(clip->IsValidForJointCount(skeleton->joints.size(), &error));
+}
+
 TEST_CASE("PSD imports as PNG and maxSize downscales only when needed", "[import][factory]") {
     Project project("luma-factory-images");
     std::string error;
@@ -224,7 +360,8 @@ TEST_CASE("PSD imports as PNG and maxSize downscales only when needed", "[import
 
 TEST_CASE("Asset factories register by asset type id", "[import][factory][registry]") {
     // Built-ins register through the same API plugins use.
-    for (const char* id : {"mesh", "material", "texture", "sound"}) CHECK(AssetFactories().Find(id) != nullptr);
+    for (const char* id : {"mesh", "skeleton", "skeletal-mesh", "material", "texture", "sound"})
+        CHECK(AssetFactories().Find(id) != nullptr);
 
     bool called = false;
     std::string error;

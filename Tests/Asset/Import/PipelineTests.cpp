@@ -37,6 +37,11 @@ int Count(const ImportPlan& plan, AssetType type) {
     return count;
 }
 
+std::filesystem::path SkinFixture() {
+    return std::filesystem::path(LUMA_SOURCE_DIR) / "ThirdParty" / "assimp" / "test" / "models" /
+           "glTF2" / "simple_skin" / "simple_skin.gltf";
+}
+
 bool HasFile(const ImportPlan& plan, const char* name) {
     for (const AssetRequest& request : plan.requests) {
         if (request.destFile.filename() == name) {
@@ -85,6 +90,82 @@ TEST_CASE("Robot glTF plans meshes, materials, and textures", "[import][pipeline
     REQUIRE(HasFile(combined, "SM_robot.lmesh"));
     REQUIRE(Count(combined, AssetType::Material) == 2);
     REQUIRE(Count(combined, AssetType::Texture) == 2);
+}
+
+TEST_CASE("Skinned model plans its skeleton before its skeletal mesh", "[import][pipeline][skeletal]") {
+    ImportScene scene;
+    std::string error;
+    REQUIRE(ModelTranslator{}.Translate(SkinFixture(), scene, &error));
+    REQUIRE(scene.OfKind(NodeKind::Skeleton).size() == 1);
+    REQUIRE(scene.OfKind(NodeKind::SkeletalMesh).size() == 1);
+
+    const ImportPlan plan = PipelineStack{}.BuildPlan(scene, kDest);
+    REQUIRE(Count(plan, AssetType::Skeleton) == 1);
+    REQUIRE(Count(plan, AssetType::SkeletalMesh) == 1);
+    REQUIRE(plan.requests.size() >= 2);
+    REQUIRE(plan.requests[0].type == AssetType::Skeleton);
+    REQUIRE(plan.requests[0].destFile.extension() == ".lskeleton");
+    REQUIRE(plan.requests[1].type == AssetType::SkeletalMesh);
+    REQUIRE(plan.requests[1].destFile.extension() == ".lskmesh");
+    REQUIRE(plan.requests[1].skeletonAsset.IsValid());
+}
+
+TEST_CASE("Combining merges skeletal parts sharing a skeleton into one planned asset",
+          "[import][pipeline][skeletal]") {
+    ImportScene scene;
+    std::string error;
+    REQUIRE(ModelTranslator{}.Translate(Fixture("skinned_two_parts.gltf"), scene, &error));
+    REQUIRE(scene.OfKind(NodeKind::Skeleton).size() == 1);
+    REQUIRE(scene.OfKind(NodeKind::SkeletalMesh).size() == 2);
+
+    // Default: the parts collapse into a single asset bound to the one skeleton.
+    const ImportPlan combined = PipelineStack{}.BuildPlan(scene, kDest);
+    REQUIRE(Count(combined, AssetType::Skeleton) == 1);
+    REQUIRE(Count(combined, AssetType::SkeletalMesh) == 1);
+
+    // Opt out: one skeletal mesh asset per source part.
+    PipelineStack split;
+    split.Meshes().Set("combineSkeletalMeshes", false);
+    const ImportPlan separate = split.BuildPlan(scene, kDest);
+    REQUIRE(Count(separate, AssetType::SkeletalMesh) == 2);
+}
+
+TEST_CASE("Animation import plans its local skeleton first or requires an explicit target",
+          "[import][pipeline][animation]") {
+    ImportScene local;
+    ImportNode skeleton;
+    skeleton.kind = NodeKind::Skeleton;
+    skeleton.name = "Hero_Skeleton";
+    const NodeId skeletonId = local.AddNode(skeleton);
+    ImportNode clip;
+    clip.kind = NodeKind::AnimationClip;
+    clip.name = "Run";
+    clip.skeleton = skeletonId;
+    clip.sourceIndex = 0;
+    local.AddNode(clip);
+
+    PipelineStack localSettings;
+    localSettings.Meshes().Set("importMeshes", false);
+    const ImportPlan localPlan = localSettings.BuildPlan(local, kDest);
+    REQUIRE(Count(localPlan, AssetType::Skeleton) == 1);
+    REQUIRE(Count(localPlan, AssetType::AnimationClip) == 1);
+    REQUIRE(localPlan.requests[0].type == AssetType::Skeleton);
+    REQUIRE(localPlan.requests[1].type == AssetType::AnimationClip);
+    CHECK(localPlan.requests[1].skeletonAsset.IsValid());
+    CHECK(localPlan.requests[1].skeletonFile == localPlan.requests[0].destFile);
+
+    ImportScene external;
+    ImportNode externalClip;
+    externalClip.kind = NodeKind::AnimationClip;
+    externalClip.name = "Idle";
+    externalClip.sourceIndex = 0;
+    external.AddNode(externalClip);
+    PipelineStack externalSettings;
+    externalSettings.Animations().Set("skeletonAsset", "/Game/Skeletons/SKEL_Hero");
+    const ImportPlan externalPlan = externalSettings.BuildPlan(external, kDest);
+    REQUIRE(Count(externalPlan, AssetType::AnimationClip) == 1);
+    CHECK(externalPlan.requests[0].skeletonVirtualPath == "/Game/Skeletons/SKEL_Hero");
+    CHECK(externalPlan.warnings.empty());
 }
 
 TEST_CASE("Disabling a node drops only what nothing else uses", "[import][pipeline]") {

@@ -68,7 +68,10 @@ VulkanRenderer::VulkanRenderer(Window& window, const RendererConfig& config)
         window.CreateVulkanSurface(reinterpret_cast<void*>(m_instance->Handle())));
     LUMA_ASSERT(m_surface != VK_NULL_HANDLE, "failed to create Vulkan surface");
 
-    m_device = std::make_unique<VulkanDevice>(m_instance->Handle(), m_surface);
+    // The project browser is UI-only and must not enable heavyweight optional
+    // device features.  Scene-rendering editor/runtime instances negotiate RT.
+    m_device = std::make_unique<VulkanDevice>(m_instance->Handle(), m_surface,
+                                              config.enableSceneRendering);
     m_swapchain = std::make_unique<VulkanSwapchain>(
         *m_device, m_surface, window.Width(), window.Height(), config.presentMode);
 
@@ -92,7 +95,7 @@ VulkanRenderer::VulkanRenderer(Window& window, const RendererConfig& config)
     m_vulkanDeferredRenderer = std::make_unique<Rendering::VulkanDeferredRenderer>(
         m_device->Physical(), m_device->Logical(), m_device->GraphicsQueue(),
         m_device->Queues().graphics.value(), *m_uiPass, LUMA_SHADER_DIR, false, "",
-        config.maxAnisotropy, config.textureMipBias);
+        config.maxAnisotropy, config.textureMipBias, m_device->SupportsHardwareRayTracing());
 
     if (!m_vulkanDeferredRenderer->Initialize(1920, 1080)) {
         LUMA_LOG_ERROR("Vulkan", "Failed to initialize Vulkan deferred renderer");
@@ -110,7 +113,8 @@ VulkanRenderer::VulkanRenderer(Window& window, const RendererConfig& config)
             m_device->GraphicsQueue(), m_device->Queues().graphics.value(),
             *m_uiPass, LUMA_SHADER_DIR, /*useEnvironment=*/true,
             std::string(LUMA_CONTENT_DIR) + "/skybox/DayEnvironmentHDRI089_4K_HDR.exr",
-            config.maxAnisotropy, config.textureMipBias);
+            config.maxAnisotropy, config.textureMipBias,
+            m_device->SupportsHardwareRayTracing());
     // The material preview shows the HDRI (blurred) as its backdrop and lights
     // with it (Unreal's preview scene).
 

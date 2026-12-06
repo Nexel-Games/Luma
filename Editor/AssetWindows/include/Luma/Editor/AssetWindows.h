@@ -24,6 +24,7 @@ struct AssetWindowDesc {
     std::string id;     // unique ("material:/Game/Materials/M_Wood")
     std::string title;  // initial title; `liveTitle` (if set) wins each frame
     TextureHandle icon = 0;
+    u64 dragDropScope = 0; // nonzero isolates asset drags to this editor window
     std::function<void(Slate::Context&, const Slate::Rect&)> draw;
     // Popups the window owns (colour pickers, context palettes), drawn above every window.
     std::function<void(Slate::Context&)> drawFloating;

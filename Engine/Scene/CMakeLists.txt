@@ -1,7 +1,21 @@
 # Luma::Scene - the ECS world (entities + components), backed by EnTT.
 
 add_library(LumaScene ${LUMA_LIBRARY_TYPE}
+    src/AnimationSystem.cpp
+    src/AnimationBlueprintDocument.cpp
+    src/AnimationBlueprintCompiler.cpp
+    src/AnimationGraphCompiler.cpp
+    src/AnimationBlueprintCompiler.cpp
+    src/AnimationInstance.cpp
+    src/AnimationPoseBlending.cpp
+    src/AnimationNodeRegistry.cpp
+    src/AnimationPlaybackNodeRegistration.cpp
+    src/AnimationBlendingNodeRegistration.cpp
+    src/AnimationStateMachineNodeRegistration.cpp
+    src/AnimationParameterNodeRegistration.cpp
+    src/AnimationOutputNodeRegistration.cpp
     src/Scene.cpp
+    src/NavigationSceneSystem.cpp
     src/SceneSystems.cpp
     src/Hierarchy.cpp
     src/Prefab.cpp
@@ -21,6 +35,6 @@ target_include_directories(LumaScene
 target_include_directories(LumaScene SYSTEM
     PUBLIC ${PROJECT_SOURCE_DIR}/ThirdParty/entt/single_include)
 
-target_link_libraries(LumaScene PUBLIC Luma::Core Luma::Math Luma::RHI Luma::Serialization Luma::Asset Luma::Material)
+target_link_libraries(LumaScene PUBLIC Luma::Core Luma::Math Luma::RHI Luma::Serialization Luma::Asset Luma::Material Luma::Navigation Luma::Terrain)
 
 set_target_properties(LumaScene PROPERTIES FOLDER "Engine")

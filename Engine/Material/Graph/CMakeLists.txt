@@ -8,7 +8,8 @@ add_library(LumaMaterialGraph ${LUMA_LIBRARY_TYPE}
     src/Expressions/ConstantsParameters.cpp
     src/Expressions/Math.cpp
     src/Expressions/TextureCoordinates.cpp
-    src/Expressions/UtilityFunctionsOutput.cpp)
+    src/Expressions/UtilityFunctionsOutput.cpp
+    src/Expressions/Landscape.cpp)
 
 add_library(Luma::MaterialGraph ALIAS LumaMaterialGraph)
 

@@ -1,0 +1,1971 @@
+Task 010 — CRXSH Physics Framework
+Development type: SDK migration, engine integration and new feature implementation
+Priority: Critical
+Existing physics SDK: D:\Luma Physics SDK
+Target: Luma Engine 1.0 Beta
+
+We are not building CRXSH from scratch. The existing standalone Luma Physics SDK will become the foundation of the CRXSH Physics Framework, integrated directly into Luma Engine.
+
+The agent must inspect the SDK, understand its existing algorithms and architecture, port the relevant source code, resolve dependencies, integrate the physics simulation into the engine, and implement missing physics capabilities.
+
+CRXSH should become Luma Engine's comprehensive physics framework, not simply a rigid-body simulation library.
+1. Framework architecture
+Target architecture, including proposed physics capabilities. Existing SDK functionality must be established through source inspection.
+2. Required physics capabilities
+Physics subsystem	Target functionality
+Rigid Body Dynamics	Static, dynamic and kinematic bodies
+Collision Detection	Broad phase, narrow phase, contact generation and continuous collision detection
+Collision Shapes	Box, sphere, capsule, cylinder, convex hull, triangle mesh, compound and heightfield
+Constraint Solver	Contact resolution, friction, restitution and joint constraints
+Physics Materials	Friction, restitution, density and material combination rules
+Soft Body Physics	Deformable bodies and elastic simulation
+Cloth Physics	Fabric simulation, attachments, wind and collisions
+Destruction Physics	Fractured rigid bodies, breakable constraints and debris
+Vehicle Physics	Wheels, suspension, steering, braking and tire friction
+Character Physics	Collision-based character controller, grounding, slopes and steps
+Fluid Physics	Particle-based fluid simulation and physical interaction
+Physics Fields	Gravity fields, radial forces, wind and force volumes
+Spatial Queries	Raycasts, shape casts, overlaps and sweeps
+Physics Events	Collision, contact, trigger, sleep and wake events
+Ragdoll Physics	Skeletal rigid bodies, anatomical constraints and physical animation
+Physics Debugging	Colliders, contacts, forces, constraints and simulation statistics
+
+These capabilities represent the proposed full CRXSH scope, rather than a verified inventory of the standalone SDK.
+
+3. Complete implementation prompt for the AI agent
+LUMA ENGINE — DEVELOPMENT TASK 010
+Port, Integrate and Complete CRXSH Physics Framework
+Framework name: CRXSH Physics Framework
+Previous name: Luma Physics SDK
+Existing SDK source location: D:\Luma Physics SDK
+Destination: Existing Luma Engine repository
+Programming language: C++
+Assignment type: SDK migration, framework implementation and engine integration
+Priority: Critical
+
+1. PRIMARY OBJECTIVE
+Port the existing standalone Luma Physics SDK located at:
+
+D:\Luma Physics SDK
+
+Into the current Luma Engine repository and transform it into the official CRXSH Physics Framework.
+
+CRXSH will become Luma Engine's unified physics simulation framework.
+
+Do not start a completely new physics engine when an existing physics SDK is available.
+
+The existing SDK contains previously developed physics functionality that must be inspected, understood, preserved, migrated, and extended.
+
+Your responsibilities are to:
+1. Inspect the complete standalone SDK.
+2. Understand its architecture and physics algorithms.
+3. Identify its existing dependencies.
+4. Identify implemented and missing physics capabilities.
+5. Port the relevant SDK source code into Luma Engine.
+6. Establish the CRXSH framework architecture.
+7. Resolve integration and compatibility issues.
+8. Complete missing physics functionality.
+9. Integrate CRXSH with Luma Engine's runtime and editor.
+10. Expose physics capabilities through the Unified Engine API.
+11. Verify actual simulation behavior.
+Do not return a roadmap instead of implementing the framework.
+
+Begin development immediately.
+
+2. PROTECT THE EXISTING SDK
+The standalone source SDK must remain intact at:
+
+D:\Luma Physics SDK
+
+Treat this directory as the migration source.
+
+Requirements:
+- Do not delete the original SDK.
+- Do not rename the original SDK directory.
+- Do not remove original source files.
+- Do not overwrite its working implementation.
+- Do not modify its Git history.
+- Do not migrate generated build artifacts unnecessarily.
+- Do not migrate obsolete demonstrations unless useful as regression fixtures.
+- Do not leave Luma Engine dependent on the original absolute SDK path.
+Copy or migrate the required source files into the Luma Engine repository.
+
+The completed CRXSH framework must build independently of the original standalone SDK directory.
+
+A developer cloning the Luma Engine repository should not be required to have D:\Luma Physics SDK on their machine.
+
+Preserve applicable third-party license notices and dependency attribution.
+
+3. SOURCE SDK INSPECTION
+Perform a focused source inspection of the complete Luma Physics SDK.
+
+Inspect its:
+- CMake configuration.
+- Public headers.
+- Private implementations.
+- Physics world architecture.
+- Rigid body implementation.
+- Collision shape implementation.
+- Collision detection algorithms.
+- Broad-phase algorithms.
+- Narrow-phase algorithms.
+- Contact manifold generation.
+- Constraint solvers.
+- Integration algorithms.
+- Physics materials.
+- Spatial acceleration structures.
+- Mathematical types.
+- Memory management.
+- Multithreading architecture.
+- Serialization.
+- Existing physics tests.
+- Benchmarks.
+- Demonstration applications.
+- Third-party dependencies.
+- Existing documentation.
+Determine which systems are:
+- Fully implemented.
+- Partially implemented.
+- Experimental.
+- Disconnected.
+- Defective.
+- Missing.
+Do not assume functionality exists merely because a header, class, enum, or directory exists.
+
+Trace actual execution paths.
+
+Produce a concise internal migration inventory and proceed directly with implementation.
+
+Do not spend the entire assignment writing another audit.
+
+4. MIGRATION STRATEGY
+Perform the migration incrementally.
+Stage 1 — Preserve the physics core
+Port the working standalone physics algorithms and foundational simulation code.
+
+Initially preserve numerical behavior and existing test expectations.
+Stage 2 — Establish CRXSH
+Integrate the migrated code into Luma Engine's module architecture.
+
+Rename the public framework identity to CRXSH.
+Stage 3 — Resolve dependencies
+Connect the migrated framework to Luma Engine's existing:
+- Math library.
+- Memory allocators.
+- Logging system.
+- Jobs and Tasks system.
+- Profiling infrastructure.
+- Serialization.
+- Asset Registry.
+- Resource Management.
+- Component Registry.
+- Reflection.
+- Unified Engine API.
+Stage 4 — Complete simulation capabilities
+Implement missing physics functionality within the required framework scope.
+Stage 5 — Engine and editor integration
+Connect the physics simulation to ECS entities, scene lifecycle, components, assets, Play Mode, physics settings, and visualization.
+Stage 6 — Verification
+Verify real simulation behavior, integration, performance, ownership, and numerical stability.
+
+Complete these stages as one CRXSH development assignment.
+
+Do not proceed to Gameplay Input or another framework independently.
+
+5. FRAMEWORK NAMING
+The official framework name is:
+
+CRXSH Physics Framework
+
+Replace migrated Luma Physics branding where appropriate.
+
+Suggested conventions:
+- CRXSH.
+- CRXSHWorld.
+- CRXSHBody.
+- CRXSHCollider.
+- CRXSHConstraint.
+- CRXSHMaterial.
+- CRXSHScene.
+- CRXSHSettings.
+- CRXSHDebugRenderer.
+These names are illustrative.
+
+Follow existing Luma Engine naming conventions and avoid unnecessary renaming of internal algorithm classes.
+
+Suggested C++ namespace:
+
+Luma::CRXSH
+
+Maintain compatibility with existing engine namespace conventions.
+
+Do not perform an uncontrolled global search-and-replace that breaks includes, dependencies, serialized data, or third-party library references.
+
+6. MODULAR SOURCE ARCHITECTURE
+Do not place the entire physics framework inside one large source file.
+
+Use clearly separated modules.
+
+Suggested directory organization:
+Engine/
+└── CRXSH/
+    ├── CMakeLists.txt
+    ├── Public/
+    │   ├── Core/
+    │   ├── World/
+    │   ├── Dynamics/
+    │   ├── Collision/
+    │   ├── Shapes/
+    │   ├── BroadPhase/
+    │   ├── NarrowPhase/
+    │   ├── Solver/
+    │   ├── Constraints/
+    │   ├── Materials/
+    │   ├── Queries/
+    │   ├── Character/
+    │   ├── Vehicle/
+    │   ├── SoftBody/
+    │   ├── Cloth/
+    │   ├── Destruction/
+    │   ├── Fluid/
+    │   ├── Fields/
+    │   ├── Events/
+    │   └── Debug/
+    ├── Private/
+    │   ├── Core/
+    │   ├── World/
+    │   ├── Dynamics/
+    │   ├── Collision/
+    │   ├── Shapes/
+    │   ├── BroadPhase/
+    │   ├── NarrowPhase/
+    │   ├── Solver/
+    │   ├── Constraints/
+    │   ├── Materials/
+    │   ├── Queries/
+    │   ├── Character/
+    │   ├── Vehicle/
+    │   ├── SoftBody/
+    │   ├── Cloth/
+    │   ├── Destruction/
+    │   ├── Fluid/
+    │   ├── Fields/
+    │   ├── Events/
+    │   └── Debug/
+    ├── Integration/
+    │   ├── ECS/
+    │   ├── Scene/
+    │   ├── Assets/
+    │   ├── API/
+    │   └── Runtime/
+    └── Tests/
+Adapt this organization to the current repository conventions.
+
+Do not create empty directories and placeholder modules merely to match this structure.
+
+Each module must have a real responsibility and functional implementation.
+
+Maintain separation between simulation algorithms, engine integration, and editor tooling.
+
+7. BUILD SYSTEM INTEGRATION
+Integrate CRXSH with Luma Engine's existing CMake build architecture.
+
+Requirements:
+- Dedicated CRXSH module target.
+- Correct public and private include directories.
+- Explicit dependency declarations.
+- Correct compiler configuration.
+- Correct library linkage.
+- Debug build support.
+- Development build support.
+- Release build support.
+- Automated test integration.
+- Appropriate symbol exports where required.
+Remove unnecessary standalone SDK application dependencies.
+
+The runtime physics framework must not depend on editor UI libraries.
+
+Ensure CRXSH can be used by the editor and future standalone game runtime.
+
+Inspect any existing PhysX or other physics dependencies already present in Luma Engine.
+
+Do not introduce a competing physics runtime without a demonstrated requirement.
+
+The migrated Luma Physics SDK must remain the primary foundation of CRXSH.
+
+8. PHYSICS WORLD
+Implement or complete the CRXSH physics world.
+
+Each active simulation world must own its:
+- Physics bodies.
+- Collision shapes.
+- Constraints.
+- Broad-phase structures.
+- Contact manifolds.
+- Simulation settings.
+- Physics events.
+- Spatial queries.
+- Simulation state.
+Support:
+- World creation.
+- World initialization.
+- World destruction.
+- World reset.
+- Simulation start.
+- Simulation stop.
+- Simulation pause.
+- Simulation resume.
+- Single simulation step.
+- Fixed timestep simulation.
+- Multiple simulation worlds where required by engine lifecycle.
+Keep the authored editor scene separate from the active Play Mode physics world.
+
+Physics objects belonging to one scene must not accidentally interact with another scene.
+
+9. FIXED TIMESTEP AND SIMULATION LOOP
+Implement a stable physics simulation scheduler.
+
+Do not tie physics simulation directly to variable rendering frame times.
+
+Support:
+- Fixed physics timestep.
+- Time accumulator.
+- Configurable simulation frequency.
+- Maximum substeps.
+- Maximum accumulated frame time.
+- Simulation interpolation.
+- Pause and resume.
+- Single-step debugging.
+- Time scaling where supported.
+Recommended default simulation frequency: 60 Hz.
+
+Make the frequency configurable.
+
+A conceptual simulation pipeline is:
+1. Process pending physics commands.
+2. Synchronize kinematic bodies.
+3. Apply external forces.
+4. Integrate velocities.
+5. Update spatial acceleration structures.
+6. Perform broad-phase collision detection.
+7. Perform narrow-phase collision detection.
+8. Generate contact manifolds.
+9. Build simulation islands.
+10. Solve contacts and constraints.
+11. Integrate and correct body positions.
+12. Update sleeping states.
+13. Synchronize dynamic transforms.
+14. Dispatch buffered physics events.
+15. Update debug information.
+Adapt the actual ordering to the existing SDK's integration and solver algorithms.
+
+Do not introduce incompatible integration behavior merely to follow this illustrative sequence.
+
+Prevent runaway substepping and unstable behavior during low frame rates.
+
+10. RIGID BODY DYNAMICS
+Complete the rigid body simulation system.
+
+Support three primary body types:
+Static bodies
+- Fixed position.
+- Infinite effective mass.
+- Collision participation.
+- No force-driven movement.
+Dynamic bodies
+- Mass.
+- Linear velocity.
+- Angular velocity.
+- Acceleration.
+- Gravity.
+- Forces.
+- Torques.
+- Impulses.
+- Collision response.
+- Sleeping.
+- Constraints.
+Kinematic bodies
+- Explicit transform-driven movement.
+- Collision participation.
+- Appropriate interaction with dynamic bodies.
+- Kinematic target movement.
+- Derived velocity where required by contact resolution.
+Implement:
+- Linear integration.
+- Angular integration.
+- Mass properties.
+- Center of mass.
+- Inertia tensors.
+- Inverse inertia tensors.
+- Linear damping.
+- Angular damping.
+- Gravity scaling.
+- Maximum linear velocity.
+- Maximum angular velocity.
+- Axis locking.
+- Automatic mass calculation.
+- Manual mass configuration.
+- Sleep and wake behavior.
+Prevent invalid masses, invalid inertia tensors, and numerical corruption.
+
+Use the existing SDK's working rigid body algorithms as the foundation.
+
+11. FORCES AND IMPULSES
+Provide complete force application functionality.
+
+Support:
+- Add Force.
+- Add Torque.
+- Add Impulse.
+- Add Angular Impulse.
+- Add Force at Position.
+- Add Impulse at Position.
+- Add Relative Force.
+- Add Relative Torque.
+- Clear Forces.
+- Clear Torques.
+- Set Linear Velocity.
+- Set Angular Velocity.
+Support force application modes equivalent to:
+- Force.
+- Acceleration.
+- Impulse.
+- Velocity Change.
+Clearly define each mode's mass and timestep behavior.
+
+Apply forces and impulses consistently in world or local coordinates.
+
+Expose the functionality through the Unified Engine API.
+
+12. COLLISION SHAPES
+Implement or complete supported collision geometry.
+Primitive shapes
+- Box.
+- Sphere.
+- Capsule.
+- Cylinder.
+- Plane.
+Complex shapes
+- Convex hull.
+- Triangle mesh.
+- Heightfield.
+- Compound collider.
+Shape properties
+- Local position.
+- Local rotation.
+- Supported scale.
+- Contact offset.
+- Collision margin.
+- Trigger state.
+- Physics material.
+- Collision layer.
+- Collision mask.
+Support multiple colliders attached to one rigid body.
+
+Ensure collision shapes remain correctly positioned relative to their owning entity.
+
+Handle unsupported shape combinations and scaling operations explicitly.
+
+Do not silently treat a convex mesh or triangle mesh as a box collider.
+
+13. COLLISION DETECTION
+Complete the collision detection pipeline.
+Broad phase
+Inspect the existing SDK's broad-phase algorithms.
+
+Preserve and improve the existing implementation where necessary.
+
+Support:
+- AABB updates.
+- Dynamic object insertion.
+- Object removal.
+- Moving objects.
+- Candidate collision pair generation.
+- Spatial query acceleration.
+- Collision layer filtering.
+- Large-world spatial management.
+Potential acceleration structures include:
+- Dynamic AABB trees.
+- Bounding volume hierarchies.
+- Sweep and prune.
+- Spatial hashing.
+Do not implement every acceleration structure unnecessarily.
+
+Select or preserve an appropriate implementation based on the existing SDK architecture and measured requirements.
+Narrow phase
+Complete shape-pair collision detection.
+
+Inspect existing implementations of algorithms such as:
+- Separating Axis Theorem.
+- GJK.
+- EPA.
+- Analytic primitive collision tests.
+- Mesh collision tests.
+- BVH-assisted triangle intersection.
+Reuse functioning algorithms.
+
+Generate valid collision contact data:
+- Contact points.
+- Collision normals.
+- Penetration depth.
+- Feature identifiers where supported.
+- Relative velocities.
+- Contact manifold information.
+Handle degenerate geometry and numerical tolerances safely.
+
+14. CONTACT MANIFOLDS
+Implement or complete persistent contact manifold handling.
+
+Requirements:
+- Stable contact point generation.
+- Contact point reduction.
+- Persistent contact caching.
+- Contact lifetime tracking.
+- Contact refresh.
+- Contact removal.
+- Contact normal consistency.
+- Warm starting where supported.
+- Resting contact stability.
+Prevent excessive contact jitter.
+
+Ensure stacked and resting bodies remain stable.
+
+Do not generate entirely unrelated contact points every frame when persistent contacts can be maintained.
+
+15. CONSTRAINT SOLVER
+Complete the existing collision and constraint solver.
+
+Inspect the SDK's solver architecture before selecting additional algorithms.
+
+Support:
+- Non-penetration constraints.
+- Normal impulses.
+- Friction impulses.
+- Restitution.
+- Positional correction.
+- Angular constraints.
+- Linear constraints.
+- Warm starting.
+- Configurable iteration counts.
+- Simulation island processing.
+- Constraint stabilization.
+- Constraint breaking.
+Where appropriate, preserve existing sequential impulse, projected Gauss-Seidel, XPBD, or other validated solver implementations.
+
+Do not combine incompatible solver methods without establishing a consistent mathematical contract.
+
+Verify:
+- Resting bodies.
+- Stacked bodies.
+- Sliding bodies.
+- Rolling bodies.
+- Bouncing bodies.
+- Connected bodies.
+- Bodies with significantly different masses.
+Avoid unstable energy injection, excessive penetration, and uncontrolled numerical explosions.
+
+16. CONTINUOUS COLLISION DETECTION
+Implement or complete continuous collision detection.
+
+Prevent high-speed objects from passing through thin collision geometry.
+
+Support applicable:
+- Swept collision tests.
+- Time of impact.
+- Conservative advancement.
+- Speculative contacts.
+- Per-body CCD configuration.
+Provide collision detection modes such as:
+- Discrete.
+- Continuous.
+- Continuous Dynamic where supported.
+Use algorithms appropriate to each supported collision shape.
+
+Verify fast-moving bodies against:
+- Static objects.
+- Dynamic objects.
+- Thin surfaces.
+- Small collision shapes.
+Avoid unnecessary continuous collision processing for every body when discrete collision detection is sufficient.
+
+17. PHYSICS MATERIALS
+Create a complete native physics material asset.
+
+Supported properties:
+- Static friction.
+- Dynamic friction.
+- Restitution.
+- Density.
+- Rolling friction where supported.
+- Friction combine mode.
+- Restitution combine mode.
+Combination modes:
+- Average.
+- Minimum.
+- Maximum.
+- Multiply where appropriate.
+Integrate physics materials with the existing Asset Registry and Resource Management system.
+
+Allow physics materials to be created, saved, assigned, duplicated, and referenced using existing asset workflows.
+
+A physics material must be separate from a rendering material.
+
+Changes to friction or restitution must not modify rendering shader properties.
+
+18. COLLISION LAYERS AND FILTERING
+Implement collision filtering.
+
+Support:
+- Named collision layers.
+- Collision masks.
+- Layer-to-layer collision matrix.
+- Per-body filtering.
+- Per-collider filtering.
+- Trigger filtering.
+- Query filtering.
+- Ignored body pairs.
+- Ignored collider pairs.
+Provide a configurable collision matrix through project physics settings.
+
+Example categories:
+- Default.
+- Static World.
+- Dynamic Objects.
+- Characters.
+- Vehicles.
+- Projectiles.
+- Triggers.
+- Debris.
+- Water.
+Allow users to define project-specific layers.
+
+Do not permanently hardcode every collision category.
+
+Ensure filtering is applied before expensive collision processing whenever possible.
+
+19. TRIGGERS AND OVERLAPS
+Implement trigger colliders.
+
+Trigger volumes must detect overlapping bodies without applying ordinary collision response.
+
+Support events equivalent to:
+- On Trigger Enter.
+- On Trigger Stay.
+- On Trigger Exit.
+Requirements:
+- Accurate overlap tracking.
+- Multiple overlapping bodies.
+- Correct overlap lifetime.
+- Collision filtering.
+- Safe removal of destroyed bodies.
+- Safe removal of disabled colliders.
+- Correct scene shutdown behavior.
+Trigger events must be available through the Unified Engine API.
+
+Do not implement scripting-language-specific callbacks during this assignment.
+
+20. PHYSICS CONSTRAINTS AND JOINTS
+Complete a comprehensive constraint and joint system.
+
+Required joint types:
+Fixed Joint
+Locks relative position and orientation.
+Distance Joint
+Maintains a specified distance or distance range.
+Ball-and-Socket Joint
+Allows angular movement around a connected anchor.
+Hinge Joint
+Allows rotation around a specified axis.
+Slider Joint
+Allows translation along a specified axis.
+Cone Twist Joint
+Supports constrained angular movement suitable for skeletal joints.
+Spring Joint
+Supports spring stiffness, damping, and rest distance.
+Six Degrees of Freedom Joint
+Supports configurable linear and angular motion limits.
+
+Additional constraints may be migrated from the existing SDK.
+
+Common joint properties:
+- Connected body.
+- Local anchor.
+- Connected anchor.
+- Joint axis.
+- Linear limits.
+- Angular limits.
+- Stiffness.
+- Damping.
+- Motor configuration.
+- Target velocity.
+- Target position.
+- Maximum motor force.
+- Break force.
+- Break torque.
+- Connected-body collision policy.
+Integrate joints with scene serialization and component reflection.
+
+21. CHARACTER PHYSICS CONTROLLER
+Implement the physics-level character controller.
+
+This is the physical movement foundation, not the future gameplay Character class.
+
+Support:
+- Capsule-based character collision.
+- Kinematic movement.
+- Shape sweeping.
+- Ground detection.
+- Ground normals.
+- Slope limits.
+- Step height.
+- Step climbing.
+- Sliding along surfaces.
+- Collision recovery.
+- Gravity.
+- Moving platforms.
+- Ground snapping.
+- Crouch resizing.
+- Standing clearance checks.
+- Jump-related vertical motion.
+- Character-to-body interaction.
+Expose configurable movement and collision parameters.
+
+Do not bind this controller directly to keyboard or gamepad input.
+
+Gameplay Input is the next separate assignment.
+
+Do not implement player controllers, game modes, or gameplay-specific character classes during this task.
+
+22. SOFT BODY PHYSICS
+Inspect and migrate existing deformable-body functionality.
+
+Complete a usable soft body simulation system.
+
+Support applicable:
+- Particle or node-based body representation.
+- Mass distribution.
+- Elastic deformation.
+- Structural constraints.
+- Volume preservation.
+- Material stiffness.
+- Damping.
+- Gravity.
+- External forces.
+- Attachments.
+- Rigid-body collision.
+- Soft-body collision.
+- Self-collision where supported.
+- Mesh deformation synchronization.
+Evaluate existing SDK techniques before introducing new algorithms.
+
+Suitable methods may include:
+- Position-Based Dynamics.
+- Extended Position-Based Dynamics.
+- Mass-spring methods.
+- Finite element methods where already supported or justified.
+Select an appropriate implementation rather than implementing every method.
+
+Provide a native soft body configuration and component.
+
+Ensure actual renderable mesh deformation follows simulation results.
+
+23. CLOTH PHYSICS
+Implement or complete cloth simulation.
+
+Support:
+- Cloth simulation particles.
+- Structural constraints.
+- Shear constraints.
+- Bending constraints.
+- Gravity.
+- Wind.
+- Damping.
+- Stretch resistance.
+- Attachment constraints.
+- Pinned vertices.
+- Rigid-body collision.
+- Self-collision.
+- Mesh deformation.
+- Configurable simulation quality.
+- Configurable solver iterations.
+Support applicable cloth authoring parameters:
+- Mass.
+- Thickness.
+- Stretch stiffness.
+- Bend stiffness.
+- Shear stiffness.
+- Drag.
+- Lift.
+- Collision distance.
+- Simulation frequency.
+Allow cloth to attach to supported animated or skeletal meshes through established animation interfaces.
+
+Do not redesign Rig Builder or the Animation Blueprint system.
+
+Use existing asset and mesh deformation contracts.
+
+24. RAGDOLL PHYSICS
+Integrate CRXSH with existing skeletal mesh and skeleton functionality.
+
+Support:
+- Physics bodies associated with bones.
+- Bone-specific collision shapes.
+- Bone mass distribution.
+- Anatomical joint constraints.
+- Angular limits.
+- Ragdoll activation.
+- Ragdoll deactivation.
+- Bone transform synchronization.
+- Animation-to-physics transitions.
+- Physics-to-animation transitions.
+- Partial ragdoll simulation where supported.
+- Physical animation blending where supported.
+Create a Physics Asset representation containing:
+- Body definitions.
+- Collider definitions.
+- Bone assignments.
+- Joint definitions.
+- Joint limits.
+- Mass properties.
+- Collision filtering rules.
+Allow Physics Assets to be assigned to compatible skeletal meshes.
+
+Preserve existing skeleton and animation data.
+
+Do not require a separate incompatible skeleton format.
+
+25. DESTRUCTION PHYSICS
+Inspect existing destruction functionality in the SDK.
+
+Implement a usable destruction simulation foundation.
+
+Support:
+- Pre-fractured mesh representations.
+- Connected rigid-body fragments.
+- Breakable constraints.
+- Fracture thresholds.
+- Impact-based fracture activation.
+- Fragment separation.
+- Debris simulation.
+- Fragment sleeping.
+- Debris collision filtering.
+- Configurable debris lifetime.
+- Destruction events.
+Provide a Destructible Asset or equivalent native asset representation.
+
+Where procedural fracture generation is implemented, support valid generated fragments and collision geometry.
+
+Do not implement fake destruction by simply hiding the original object and spawning unrelated geometry.
+
+Visible fracture results must correspond to the actual configured destructible asset and simulation behavior.
+
+Keep advanced fracture authoring and any future dedicated fracture editor modular.
+
+26. VEHICLE PHYSICS
+Implement or complete vehicle simulation using the existing rigid body and spatial query systems.
+
+Required functionality:
+- Vehicle chassis.
+- Wheel configuration.
+- Suspension.
+- Spring stiffness.
+- Suspension damping.
+- Wheel radius.
+- Wheel width.
+- Steering.
+- Acceleration.
+- Braking.
+- Handbrake.
+- Tire friction.
+- Ground contact.
+- Wheel rotation.
+- Wheel visual synchronization.
+- Weight transfer where supported.
+Provide a usable vehicle drive model, including applicable:
+- Engine torque.
+- Transmission.
+- Gear ratios.
+- Differential behavior.
+- Drive-wheel configuration.
+Support common configurations:
+- Front-wheel drive.
+- Rear-wheel drive.
+- All-wheel drive.
+Use raycast-wheel or shape-cast suspension techniques where appropriate.
+
+Do not directly bind vehicle controls to keyboard input.
+
+Expose throttle, steering, braking, and other control interfaces through the Unified Engine API.
+
+Gameplay Input and gameplay vehicle controllers will be integrated in later assignments.
+
+27. FLUID PHYSICS
+Inspect any existing fluid simulation algorithms within the standalone SDK.
+
+Implement or complete the physical fluid simulation foundation.
+
+Support applicable:
+- Fluid particles.
+- Density constraints.
+- Pressure.
+- Viscosity.
+- Gravity.
+- Particle interaction.
+- Collision boundaries.
+- Rigid-body interaction.
+- Fluid emission.
+- Fluid removal.
+- Configurable simulation resolution.
+Use suitable algorithms based on existing architecture, such as SPH, position-based fluids, or another validated method.
+
+Define clear separation between physical fluid simulation and rendering.
+
+CRXSH will provide physical fluid capabilities.
+
+The future Luma Water System will provide:
+- Water bodies.
+- Oceans.
+- Lakes.
+- Rivers.
+- Water rendering.
+- Large-scale water surfaces.
+- Water-specific authoring.
+- Water material integration.
+Do not develop the Luma Water System during this assignment.
+
+Provide an integration contract for its future use.
+
+28. BUOYANCY
+Provide reusable buoyancy capabilities for future water and fluid interactions.
+
+Support:
+- Buoyant rigid bodies.
+- Fluid density.
+- Displaced volume estimation.
+- Buoyancy forces.
+- Linear water resistance.
+- Angular water resistance.
+- Partial submersion.
+- Configurable buoyancy points or volumes.
+- External fluid-surface queries.
+Define an interface through which the future Luma Water System can supply water-surface heights, normals, flow velocities, and fluid properties.
+
+Do not hardcode a dependency on an unfinished water renderer.
+
+29. PHYSICS FIELDS AND FORCE VOLUMES
+Implement reusable force-field functionality.
+
+Support applicable:
+- Uniform gravity.
+- Local gravity volumes.
+- Directional force fields.
+- Radial force fields.
+- Radial impulses.
+- Attraction fields.
+- Repulsion fields.
+- Wind fields.
+- Vortex fields.
+- Custom force falloff.
+Configurable properties:
+- Field shape.
+- Strength.
+- Direction.
+- Radius.
+- Falloff.
+- Affected collision layers.
+- Affected body types.
+- Enabled state.
+Force fields must act on actual simulated bodies.
+
+Future Lume VFX and Luma Water integrations should be able to consume relevant field-query interfaces.
+
+Do not build the VFX framework during this assignment.
+
+30. PHYSICS QUERIES
+Implement a comprehensive spatial query interface.
+Raycasts
+- First hit.
+- Closest hit.
+- Multiple hits.
+- Maximum distance.
+- Layer filtering.
+- Ignored entities.
+- Trigger inclusion or exclusion.
+Shape casts
+- Sphere cast.
+- Capsule cast.
+- Box cast.
+- Convex shape cast where supported.
+Overlap queries
+- Sphere overlap.
+- Box overlap.
+- Capsule overlap.
+- Shape overlap.
+- AABB overlap.
+Additional queries
+- Closest point.
+- Distance between shapes.
+- Penetration query.
+- Contact query where supported.
+Return accurate hit information:
+- Hit status.
+- Entity handle.
+- Body handle.
+- Collider handle.
+- Hit position.
+- Hit normal.
+- Hit distance.
+- Hit fraction.
+- Physics material.
+- Triangle or feature identifier where applicable.
+Integrate all implemented query functionality with the Unified Engine API.
+
+These queries will be important for gameplay, AI navigation, vehicles, VFX, and future scripting.
+
+31. PHYSICS EVENTS
+Implement language-independent physics events.
+
+Required events:
+- Collision Enter.
+- Collision Stay.
+- Collision Exit.
+- Trigger Enter.
+- Trigger Stay.
+- Trigger Exit.
+- Contact Created where supported.
+- Contact Removed where supported.
+- Body Sleep.
+- Body Wake.
+- Constraint Broken.
+- Destruction Event.
+Collision event payloads should contain applicable:
+- Participating entities.
+- Participating bodies.
+- Participating colliders.
+- Contact points.
+- Contact normals.
+- Relative velocity.
+- Collision impulse.
+- Physics material information.
+Buffer events during physics processing.
+
+Dispatch them at a safe simulation boundary.
+
+Do not allow event callbacks to invalidate collision or solver data structures while they are being processed.
+
+Support safe subscription and unsubscription through the Unified Engine API.
+
+32. ECS COMPONENT INTEGRATION
+Register CRXSH components using the existing Component Registry.
+
+Required component categories include:
+Rigid Body Component
+Properties:
+- Body Type.
+- Mass.
+- Density.
+- Automatic Mass.
+- Use Gravity.
+- Gravity Scale.
+- Linear Damping.
+- Angular Damping.
+- Linear Velocity.
+- Angular Velocity.
+- Center of Mass.
+- Sleep Threshold.
+- Collision Detection Mode.
+- Position Axis Locks.
+- Rotation Axis Locks.
+- Enabled State.
+Collider components
+- Box Collider Component.
+- Sphere Collider Component.
+- Capsule Collider Component.
+- Cylinder Collider Component.
+- Mesh Collider Component.
+- Convex Collider Component.
+- Compound Collider Component.
+Constraint components
+- Fixed Joint Component.
+- Distance Joint Component.
+- Hinge Joint Component.
+- Ball Joint Component.
+- Slider Joint Component.
+- Spring Joint Component.
+- Cone Twist Joint Component.
+- Six Degrees of Freedom Joint Component.
+Advanced components
+- Character Controller Component.
+- Soft Body Component.
+- Cloth Component.
+- Vehicle Component.
+- Ragdoll Component.
+- Destructible Component.
+- Physics Field Component.
+- Buoyancy Component.
+- Fluid Emitter Component where applicable.
+Use existing engine naming and reflection conventions.
+
+Do not register components backed only by empty implementation classes.
+
+Each exposed component must connect to functional physics behavior.
+
+33. PHYSICS BODY AND COLLIDER HANDLES
+Implement safe physics object handles.
+
+Support:
+- Physics world ownership.
+- Body identity.
+- Collider identity.
+- Constraint identity.
+- Generation or equivalent stale-handle protection.
+- Validity checking.
+- Destruction detection.
+- Invalid handle representation.
+Prevent:
+- Access to destroyed bodies.
+- Access to recycled body identifiers.
+- Cross-world handle resolution.
+- Dangling collider references.
+- Unsafe component pointers.
+Integrate the handle system with the Unified Engine API.
+
+Do not expose raw CRXSH object pointers as persistent gameplay references.
+
+34. TRANSFORM SYNCHRONIZATION
+Integrate CRXSH with Luma Engine's existing ECS transform system.
+
+Define transform ownership for each body type.
+Static bodies
+Use authored scene transforms.
+
+Update physics representation when valid authoring changes occur.
+Kinematic bodies
+Receive movement targets from the scene or runtime API.
+Dynamic bodies
+CRXSH becomes the authoritative source of simulated position and rotation during physics execution.
+
+Synchronize physics transforms back to ECS.
+
+Support:
+- World transforms.
+- Local transforms.
+- Parented entities.
+- Rotation conversion.
+- Scale validation.
+- Teleportation.
+- Interpolation.
+- Transform dirty-state handling.
+Do not create feedback loops in which ECS and physics repeatedly overwrite each other's transforms.
+
+Reject hierarchy or scale configurations that cannot be represented safely.
+
+Preserve the engine's established coordinate system and mathematical conventions.
+
+35. SCENE AND PLAY MODE INTEGRATION
+Connect CRXSH to the existing scene lifecycle.
+
+When entering Play Mode:
+1. Initialize the runtime physics world.
+2. Discover active physics components.
+3. Create required simulation bodies.
+4. Create collision shapes.
+5. Calculate mass properties.
+6. Create constraints.
+7. Initialize simulation state.
+8. Begin fixed-step simulation.
+During Play Mode:
+- Process physics commands.
+- Update kinematic bodies.
+- Simulate dynamic bodies.
+- Synchronize runtime transforms.
+- Dispatch physics events.
+- Process runtime component additions and removals.
+When exiting Play Mode:
+- Stop simulation.
+- Complete or cancel pending physics work safely.
+- Release runtime physics objects.
+- Clear runtime events.
+- Destroy the runtime physics world.
+- Restore the authored scene according to the existing Play Mode architecture.
+Physics simulation must not permanently modify the authored scene when Play Mode ends unless an explicitly supported apply-simulation operation is invoked.
+
+Do not redesign unrelated Play Mode infrastructure.
+
+36. INSPECTOR INTEGRATION
+Use the existing reflection-driven Inspector system.
+
+Expose physics component properties through existing component registration and metadata.
+
+Provide appropriate controls for:
+- Body type selection.
+- Mass.
+- Gravity.
+- Damping.
+- Collision shape dimensions.
+- Physics material assignment.
+- Collision layers.
+- Collision masks.
+- Trigger states.
+- Joint settings.
+- Character controller settings.
+- Cloth properties.
+- Vehicle properties.
+- Other implemented physics properties.
+Ensure property changes update the corresponding physics configuration correctly.
+
+Support multi-object editing through existing Inspector functionality where compatible.
+
+Do not redesign the Inspector Panel.
+
+Only create specialized physics property drawers when necessary.
+
+37. PHYSICS ACTORS AND CREATION MENU
+Integrate supported physics objects with existing entity creation workflows.
+
+Provide applicable creation entries:
+- Physics Cube.
+- Physics Sphere.
+- Physics Capsule.
+- Static Physics Plane.
+- Trigger Volume.
+- Physics Constraint.
+- Physics Field.
+- Character Controller.
+- Vehicle Actor.
+- Soft Body Actor.
+- Cloth Actor.
+- Destructible Actor.
+- Fluid Emitter.
+Creation commands must instantiate real entities with correctly configured components.
+
+Do not introduce an independent Actor framework competing with the existing ECS.
+
+The full Gameplay Framework will receive a separate assignment.
+
+38. PHYSICS ASSETS
+Integrate native physics asset types with the existing asset system.
+
+Required applicable asset types:
+- Physics Material.
+- Physics Asset.
+- Collision Mesh.
+- Cloth Configuration.
+- Soft Body Configuration.
+- Vehicle Configuration.
+- Destructible Asset.
+- Other necessary CRXSH configuration assets.
+Each asset type must support:
+- Stable asset identifier.
+- Registration.
+- Serialization.
+- Deserialization.
+- Dependency tracking.
+- Asset reference validation.
+- Resource loading.
+- Resource ownership.
+- Version compatibility.
+Use existing native asset naming and extension conventions.
+
+Do not redesign the Asset Registry or Resource Manager.
+
+39. COLLISION MESH GENERATION
+Provide functional collision geometry generation from compatible mesh assets.
+
+Support:
+- Bounding box fitting.
+- Bounding sphere fitting.
+- Capsule fitting.
+- Convex hull generation.
+- Triangle mesh collision generation.
+- Compound collision geometry.
+- Convex decomposition where supported.
+Store generated collision information using existing asset and caching conventions.
+
+Prevent expensive collision geometry reconstruction every simulation frame.
+
+Handle invalid and degenerate meshes safely.
+
+Avoid using unsupported concave triangle mesh colliders on dynamic bodies.
+
+Provide a documented supported-shape matrix.
+
+40. LANDSCAPE INTEGRATION BOUNDARY
+Another development agent is responsible for Landscape and Terrain.
+
+Do not modify:
+- Landscape source files.
+- Landscape shaders.
+- Landscape material expressions.
+- Terrain editing tools.
+- Terrain rendering.
+- Landscape tests.
+- Another agent's uncommitted changes.
+CRXSH may implement generic heightfield collision support.
+
+Provide a public interface allowing the Landscape agent to supply:
+- Height samples.
+- Heightfield dimensions.
+- Cell spacing.
+- World transform.
+- Heightfield scale.
+- Collision material information.
+- Dirty regions.
+- Updated collision data.
+Document how Landscape can register, update, and remove its collision representation.
+
+Do not directly implement the Landscape integration by modifying the other agent's subsystem.
+
+41. PHYSICS PROJECT SETTINGS
+Integrate CRXSH with existing Project Settings.
+
+Create a Physics settings category.
+Simulation settings
+- Gravity vector.
+- Fixed timestep.
+- Simulation frequency.
+- Maximum substeps.
+- Solver iterations.
+- Velocity solver iterations where applicable.
+- Position solver iterations where applicable.
+- Simulation interpolation.
+- CCD configuration.
+Collision settings
+- Collision layers.
+- Collision matrix.
+- Contact offsets.
+- Collision tolerances.
+- Broad-phase configuration where appropriate.
+Dynamics settings
+- Default sleep threshold.
+- Maximum body velocity.
+- Default damping.
+- Default physics material.
+- Relevant stabilization settings.
+Performance settings
+- Worker thread configuration.
+- Parallel simulation.
+- Physics memory budgets where applicable.
+- Simulation quality presets.
+- Debug visualization settings.
+Only expose settings that control actual implemented behavior.
+
+Persist settings through the existing project configuration system.
+
+42. PHYSICS DEBUG VISUALIZATION
+Integrate debug rendering through existing engine visualization services.
+
+Support visualization of:
+- Collision shapes.
+- Collider bounds.
+- Broad-phase AABBs.
+- Contact points.
+- Contact normals.
+- Penetration depth.
+- Linear velocities.
+- Angular velocities.
+- Centers of mass.
+- Joint anchors.
+- Joint axes.
+- Joint limits.
+- Character grounding.
+- Vehicle suspension.
+- Wheel contact points.
+- Cloth particles.
+- Soft body nodes.
+- Physics fields.
+- Sleeping bodies.
+- Active bodies.
+- Simulation islands where appropriate.
+Provide independently configurable visualization flags.
+
+Physics debugging must remain editor-only or explicitly enabled for development builds.
+
+Do not permanently render debug geometry into packaged games.
+
+Preserve the existing viewport architecture.
+
+43. PHYSICS DEBUGGER PANEL
+Implement a focused CRXSH Physics Debugger using existing Luma Slate controls.
+
+Display actual runtime statistics:
+- Total body count.
+- Static body count.
+- Dynamic body count.
+- Kinematic body count.
+- Active body count.
+- Sleeping body count.
+- Collider count.
+- Trigger count.
+- Constraint count.
+- Broad-phase candidate pairs.
+- Narrow-phase collision pairs.
+- Contact manifold count.
+- Contact point count.
+- Simulation island count.
+- Physics step duration.
+- Broad-phase duration.
+- Narrow-phase duration.
+- Solver duration.
+- Physics memory usage.
+- Worker thread activity where measurable.
+Provide controls for:
+- Pause simulation.
+- Resume simulation.
+- Single physics step.
+- Reset simulation where appropriate.
+- Debug visualization flags.
+- Selected body inspection.
+Do not fabricate performance statistics.
+
+Do not build a separate unrelated profiler application.
+
+44. UNIFIED ENGINE API INTEGRATION
+Integrate CRXSH with the newly developed Unified Engine API.
+
+Register a dedicated Physics API domain.
+
+Provide real callable functions for applicable:
+World operations
+- Get Physics World.
+- Get Gravity.
+- Set Gravity.
+- Get Simulation State.
+- Get Physics Timestep.
+Body operations
+- Create Body.
+- Destroy Body.
+- Get Body Type.
+- Set Body Type.
+- Get Mass.
+- Set Mass.
+- Get Linear Velocity.
+- Set Linear Velocity.
+- Get Angular Velocity.
+- Set Angular Velocity.
+- Add Force.
+- Add Torque.
+- Add Impulse.
+- Add Force at Position.
+- Set Kinematic Target.
+- Sleep Body.
+- Wake Body.
+- Is Sleeping.
+- Teleport Body.
+Collider operations
+- Get Collider.
+- Enable Collider.
+- Disable Collider.
+- Set Trigger State.
+- Set Physics Material.
+- Set Collision Layer.
+- Set Collision Mask.
+Query operations
+- Raycast.
+- Raycast All.
+- Sphere Cast.
+- Box Cast.
+- Capsule Cast.
+- Overlap Sphere.
+- Overlap Box.
+- Overlap Capsule.
+Constraint operations
+- Create Constraint.
+- Destroy Constraint.
+- Set Constraint Limits.
+- Set Motor Target.
+- Set Break Threshold.
+Advanced simulation operations
+- Character controller movement.
+- Character grounding queries.
+- Vehicle control parameters.
+- Ragdoll activation.
+- Destruction activation.
+- Physics field queries.
+- Supported soft body and cloth controls.
+Register corresponding types, enums, handles, result structures, metadata, and events.
+
+Use stable API identifiers.
+
+Do not implement separate physics bindings for C++, Lua, or XGraph yet.
+
+All future language bindings must consume this shared API.
+
+45. MULTITHREADING
+Inspect the SDK's existing parallel physics implementation.
+
+Integrate appropriate workloads with Luma Engine's Jobs and Tasks system.
+
+Parallelize suitable operations, including:
+- Broad-phase processing.
+- Narrow-phase collision tests.
+- Independent contact generation.
+- Independent simulation islands.
+- Physics queries where safe.
+- Cloth simulation.
+- Soft body simulation.
+- Fluid simulation.
+- Collision mesh preparation.
+Prevent:
+- Concurrent unsafe world modification.
+- Data races.
+- Deadlocks.
+- Invalid contact references.
+- Constraint corruption.
+- Unsafe event dispatch.
+- Premature resource destruction.
+Respect simulation barriers and dependency ordering.
+
+Do not create one thread per physics body.
+
+Use appropriate job scheduling and workload partitioning.
+
+46. MEMORY MANAGEMENT
+Integrate CRXSH with existing memory ownership and allocation infrastructure.
+
+Manage:
+- Body storage.
+- Collider storage.
+- Contact manifolds.
+- Constraints.
+- Broad-phase nodes.
+- Spatial query buffers.
+- Simulation islands.
+- Physics event buffers.
+- Temporary solver data.
+- Deformable simulation data.
+Use suitable techniques:
+- Object pools.
+- Contiguous storage.
+- Temporary frame allocators.
+- Reusable buffers.
+- Cache-friendly data organization.
+Avoid unnecessary heap allocations during every simulation step.
+
+Do not replace working SDK data structures without evidence that replacement is necessary.
+
+Provide safe resource destruction.
+
+47. NUMERICAL STABILITY
+Define and document the physics numerical conventions.
+
+Include:
+- World units.
+- Time units.
+- Mass units.
+- Force units.
+- Torque units.
+- Angular units.
+- Coordinate handedness.
+- Up axis.
+- Gravity direction.
+- Floating-point precision.
+- Collision tolerances.
+Validate:
+- Invalid masses.
+- Zero or negative dimensions.
+- Degenerate geometry.
+- Invalid inertia tensors.
+- Invalid quaternions.
+- NaN values.
+- Infinite values.
+- Singular transforms.
+- Extremely large velocities.
+- Excessive penetration.
+- Invalid constraint limits.
+A malformed physics component must not destabilize the entire simulation world.
+
+Where deterministic simulation is supported, define the guarantees and limitations precisely.
+
+Do not claim cross-platform bitwise determinism without evidence.
+
+48. PERFORMANCE IMPLEMENTATION
+Optimize CRXSH as part of its implementation.
+
+Focus on:
+- Broad-phase efficiency.
+- Contact generation efficiency.
+- Solver convergence.
+- Sleeping bodies.
+- Simulation islands.
+- Memory locality.
+- Parallel processing.
+- Reduced unnecessary allocations.
+- Collision filtering.
+- Spatial query acceleration.
+- Efficient collision mesh traversal.
+Use reproducible test workloads.
+
+Suggested workloads:
+- 100 dynamic rigid bodies.
+- 1,000 dynamic rigid bodies.
+- 10,000 simple rigid bodies where practical.
+- Large static collision environments.
+- Stacked rigid bodies.
+- Constraint chains.
+- Ragdoll simulations.
+- Cloth simulations.
+- Soft body simulations.
+- Vehicle simulations.
+- Fluid simulations.
+Record actual simulation times and hardware.
+
+Do not guarantee arbitrary body counts at 60 FPS without measured evidence.
+
+Do not develop the separate Advanced Optimization Framework during this assignment.
+
+49. AUTOMATED TESTING
+Preserve meaningful tests from the original Luma Physics SDK.
+
+Adapt them to the CRXSH build architecture.
+
+Add focused implementation tests for:
+Rigid body dynamics
+- Gravity.
+- Force integration.
+- Impulse application.
+- Angular motion.
+- Mass properties.
+- Damping.
+- Sleeping.
+- Kinematic movement.
+Collision detection
+- Primitive collision pairs.
+- Convex collisions.
+- Mesh collisions.
+- Heightfield collisions.
+- Contact manifold generation.
+- Collision filtering.
+- Continuous collision detection.
+Solver
+- Resting contacts.
+- Friction.
+- Restitution.
+- Stable stacking.
+- Constraint limits.
+- Motor behavior.
+- Joint breaking.
+Spatial queries
+- Raycasts.
+- Shape casts.
+- Overlaps.
+- Query filtering.
+- Closest hit.
+- Multiple hits.
+Advanced physics
+- Character movement.
+- Ground detection.
+- Slope handling.
+- Step climbing.
+- Soft body deformation.
+- Cloth constraints.
+- Ragdoll constraints.
+- Vehicle suspension.
+- Destruction activation.
+- Fluid simulation.
+- Buoyancy.
+Engine integration
+- ECS body creation.
+- Component removal.
+- Transform synchronization.
+- Scene serialization.
+- Physics asset loading.
+- Play Mode initialization.
+- Play Mode cleanup.
+- API registration.
+- API invocation.
+- Physics event dispatch.
+- Invalid handle detection.
+Do not spend excessive development resources performing unrelated full-engine audits.
+
+Prioritize physics implementation tests and essential integration regression testing.
+
+50. INTERACTIVE VERIFICATION
+Verify CRXSH through actual Luma Editor workflows.
+
+Create representative physics test scenes.
+Scene A — Rigid Body Dynamics
+- Static ground plane.
+- Dynamic cubes.
+- Dynamic spheres.
+- Stacked objects.
+- Objects with different masses.
+Verify gravity, contacts, friction, restitution, and sleeping.
+Scene B — Constraints
+- Hanging chain.
+- Hinged door.
+- Spring-connected bodies.
+- Motor-driven joint.
+Verify joint behavior and breaking thresholds.
+Scene C — Character Physics
+- Flat ground.
+- Stairs.
+- Slopes.
+- Obstacles.
+- Moving platforms.
+Drive the physics controller using a controlled native test interface.
+
+Do not implement the future Gameplay Input System.
+Scene D — Advanced Physics
+- Cloth flag.
+- Deformable soft body.
+- Skeletal ragdoll.
+- Destructible structure.
+- Vehicle suspension.
+- Fluid container.
+Verify actual simulation and visible mesh synchronization.
+Scene E — Engine Integration
+- Create physics components through the Inspector.
+- Assign physics materials.
+- Save the scene.
+- Enter Play Mode.
+- Observe simulation.
+- Exit Play Mode.
+- Confirm authored scene restoration.
+- Reopen the saved scene.
+- Verify component and asset persistence.
+Use project-local test assets and existing engine primitives.
+
+Do not modify Landscape.
+
+Do not fabricate interactive verification results.
+
+51. DEVELOPMENT ORDER WITHIN CRXSH
+Follow this internal implementation sequence:
+Milestone A — SDK migration
+- Inspect source SDK.
+- Migrate existing physics core.
+- Resolve build dependencies.
+- Establish CRXSH module.
+Milestone B — Core simulation
+- Physics world.
+- Rigid bodies.
+- Collision shapes.
+- Collision detection.
+- Contact manifolds.
+- Constraint solver.
+- Fixed timestep.
+- Physics materials.
+Milestone C — Physics functionality
+- CCD.
+- Collision filtering.
+- Triggers.
+- Joints.
+- Spatial queries.
+- Events.
+- Physics fields.
+Milestone D — Engine integration
+- ECS components.
+- Scene lifecycle.
+- Transform synchronization.
+- Asset integration.
+- Inspector integration.
+- Play Mode.
+- Unified Engine API.
+Milestone E — Advanced simulation
+- Character physics.
+- Ragdoll.
+- Cloth.
+- Soft bodies.
+- Vehicles.
+- Destruction.
+- Fluid physics.
+- Buoyancy.
+Milestone F — Production completion
+- Physics settings.
+- Debug visualization.
+- Physics Debugger.
+- Performance implementation.
+- Focused testing.
+- Developer documentation.
+Do not implement all subsystems simultaneously without validating their underlying dependencies.
+
+Complete each internal milestone before building dependent functionality.
+
+Continue directly to the next CRXSH milestone without waiting for a separate assignment.
+
+52. PROTECTED SYSTEMS
+Do not independently implement or redesign:
+- Gameplay Input System.
+- Lume VFX Framework.
+- Gameplay Framework.
+- Luma Water System.
+- Runtime Audio System.
+- Navigation and Pathfinding.
+- Localization System.
+- Advanced Optimization Framework.
+- C++ gameplay scripting.
+- Lua scripting.
+- XGraph visual scripting.
+- Networking and multiplayer.
+- Landscape and Terrain.
+- Unrelated completed editor panels.
+Minimal integration changes are permitted where directly required for CRXSH.
+
+Do not use physics integration as authorization to rebuild unrelated engine modules.
+
+53. MANDATORY DEVELOPMENT RULES
+- Do not build CRXSH from scratch without inspecting the existing SDK.
+- Do not destroy or modify the original standalone SDK.
+- Do not create a dependency on the original SDK's absolute path.
+- Do not create production placeholders.
+- Do not create fake collision responses.
+- Do not create fake physics events.
+- Do not create nonfunctional components.
+- Do not expose disconnected Inspector properties.
+- Do not create empty advanced simulation modules.
+- Do not falsely advertise unsupported physics functionality.
+- Do not create separate competing physics worlds for the same runtime scene.
+- Do not expose unsafe persistent native pointers.
+- Do not fabricate simulation statistics.
+- Do not weaken existing tests.
+- Do not introduce unnecessary external physics dependencies.
+- Do not place the entire framework into one monolithic source file.
+- Do not modify Landscape.
+- Do not implement scripting-language bindings yet.
+- Do not proceed to another engine framework.
+Prioritize actual feature implementation.
+
+Inspect only what is necessary to build and integrate CRXSH.
+
+If an advanced subsystem cannot be completed because of a genuine external dependency, report the exact limitation and continue implementing all independent CRXSH capabilities.
+
+Do not stop the entire assignment unnecessarily.
+
+54. COMPLETION GATE
+SDK migration
+- [ ] Existing SDK inspected.
+- [ ] Working algorithms preserved.
+- [ ] Required source files migrated.
+- [ ] CRXSH identity established.
+- [ ] Standalone SDK preserved.
+- [ ] Absolute source-path dependency eliminated.
+- [ ] Build integration complete.
+Core physics
+- [ ] Physics world.
+- [ ] Fixed timestep.
+- [ ] Rigid body dynamics.
+- [ ] Forces and impulses.
+- [ ] Collision shapes.
+- [ ] Broad-phase collision detection.
+- [ ] Narrow-phase collision detection.
+- [ ] Contact manifolds.
+- [ ] Constraint solver.
+- [ ] Continuous collision detection.
+- [ ] Physics materials.
+- [ ] Collision filtering.
+- [ ] Sleeping and activation.
+Physics functionality
+- [ ] Triggers.
+- [ ] Physics events.
+- [ ] Physics constraints and joints.
+- [ ] Raycasts.
+- [ ] Shape casts.
+- [ ] Overlap queries.
+- [ ] Physics fields.
+- [ ] Character physics controller.
+Advanced physics
+- [ ] Ragdoll physics.
+- [ ] Cloth simulation.
+- [ ] Soft body simulation.
+- [ ] Vehicle physics.
+- [ ] Destruction physics.
+- [ ] Fluid simulation.
+- [ ] Buoyancy.
+Engine integration
+- [ ] ECS components.
+- [ ] Component reflection.
+- [ ] Physics handles.
+- [ ] Transform synchronization.
+- [ ] Scene lifecycle.
+- [ ] Play Mode simulation.
+- [ ] Physics assets.
+- [ ] Inspector integration.
+- [ ] Project physics settings.
+- [ ] Physics Debugger.
+- [ ] Debug visualization.
+- [ ] Unified Engine API.
+- [ ] Generic heightfield integration contract.
+Quality assurance
+- [ ] Existing SDK tests preserved.
+- [ ] CRXSH tests pass.
+- [ ] Required engine builds succeed.
+- [ ] Interactive simulation verified.
+- [ ] Memory ownership verified.
+- [ ] Numerical stability verified.
+- [ ] Performance measurements recorded.
+- [ ] No production placeholders.
+- [ ] No unauthorized subsystem modifications.
+- [ ] Landscape remains untouched.
+
+55. COMPLETION DELIVERABLES
+Create:
+
+BETA_TASK_010_CRXSH_PHYSICS_FRAMEWORK.md
+
+Include:
+1. Original SDK architecture.
+2. Existing SDK functionality.
+3. Migration strategy.
+4. Migrated source modules.
+5. New CRXSH modules.
+6. Physics world architecture.
+7. Simulation pipeline.
+8. Collision detection architecture.
+9. Constraint solver architecture.
+10. Rigid body implementation.
+11. Advanced physics implementations.
+12. ECS integration.
+13. Physics asset architecture.
+14. Transform synchronization.
+15. Play Mode integration.
+16. Unified Engine API inventory.
+17. Multithreading architecture.
+18. Memory management.
+19. Build results.
+20. Physics test results.
+21. Interactive verification.
+22. Performance measurements.
+23. Remaining genuine dependencies.
+24. Completed acceptance checklist.
+25. Final assignment status.
+Additionally, produce developer documentation for:
+- CRXSH architecture.
+- Physics component usage.
+- Physics materials.
+- Collision configuration.
+- Physics queries.
+- Physics events.
+- Constraints.
+- Advanced physics simulation.
+- Unified Engine API integration.
+- Future Gameplay Framework integration.
+- Future Lume VFX integration.
+- Future Luma Water integration.
+- Future Landscape heightfield integration.
+All documentation must reflect actual implemented functionality.
+
+56. FINAL EXECUTION DIRECTIVE
+Begin by accessing the existing standalone physics SDK at:
+
+D:\Luma Physics SDK
+
+Inspect its source code and identify the working physics foundation.
+
+Port the required implementation into the current Luma Engine repository.
+
+Establish the official CRXSH Physics Framework.
+
+Complete the missing physics capabilities and engine integration.
+
+Continue implementing, compiling, testing, and correcting until the assigned framework is complete or a genuine blocker prevents completion.
+
+Do not return another general audit.
+
+Do not spend the assignment refining unrelated engine systems.
+
+Do not proceed to Gameplay Input.
+
+Once CRXSH is complete, provide the implementation report and await Task 011.
+
+END OF TASK 010.

@@ -14,8 +14,8 @@ const char* EditorIconFile(EditorIcon icon) {
     switch (icon) {
         // Luma icon packs (full colour): core pack + V2 utility pack.
         case EditorIcon::Apply: return "Luma_Icons_V2/PNG/32x32/025_apply_compile.png";
-        case EditorIcon::Save: return "Luma_Icons/PNG/32x32/01_Main_Editor_Toolbar/004_save.png";
-        case EditorIcon::Browse: return "Luma_Icons_V2/PNG/32x32/023_find_content_browser.png";
+        case EditorIcon::Save: return "Luma_Icons/PNG/24x24/01_Main_Editor_Toolbar/004_save.png";
+        case EditorIcon::Browse: return "Luma_Icons_V2/PNG/24x24/023_find_content_browser.png";
         case EditorIcon::Home: return "Luma_Icons_V2/PNG/32x32/020_home.png";
         case EditorIcon::Palette: return "Luma_Icons_V2/PNG/32x32/026_node_palette.png";
         case EditorIcon::LiveUpdate: return "Luma_Icons_V2/PNG/32x32/021_live_update.png";
@@ -28,6 +28,7 @@ const char* EditorIconFile(EditorIcon icon) {
         case EditorIcon::Search: return "Luma_Icons/PNG/32x32/01_Main_Editor_Toolbar/016_search.png";
         case EditorIcon::Details: return "Luma_Icons_V2/PNG/32x32/027_details_panel.png";
         case EditorIcon::Stats: return "Luma_Icons/PNG/32x32/10_Debugging_Engine_Systems/146_profiler.png";
+        case EditorIcon::Compile: return "Luma_Icons/PNG/24x24/01_Main_Editor_Toolbar/014_compile.png";
         case EditorIcon::Count: break;
     }
     return "";

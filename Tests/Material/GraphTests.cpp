@@ -48,6 +48,17 @@ TEST_CASE("Connect replaces an existing link into the same input", "[graph]") {
     CHECK_FALSE(g.Source({g.OutputNode(), 0}).has_value());
 }
 
+TEST_CASE("ConnectAdditional preserves an existing input link", "[graph]") {
+    Graph g;
+    const NodeId first = g.AddNode("Constant", {});
+    const NodeId second = g.AddNode("Constant", {});
+    REQUIRE(g.Connect({first, 0}, {g.OutputNode(), 0}, nullptr));
+    REQUIRE(g.ConnectAdditional({second, 0}, {g.OutputNode(), 0}, nullptr));
+    CHECK(g.Links().size() == 2);
+    REQUIRE(g.Source({g.OutputNode(), 0}));
+    CHECK(g.Source({g.OutputNode(), 0})->node == first);
+}
+
 TEST_CASE("Removing a node removes its links", "[graph]") {
     Graph g;
     const NodeId a = g.AddNode("Constant", {});

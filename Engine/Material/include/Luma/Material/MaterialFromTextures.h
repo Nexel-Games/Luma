@@ -3,6 +3,7 @@
 #include <string>
 #include <vector>
 
+#include "Luma/Material/GraphAssets.h"
 #include "Luma/Material/Material.h"
 
 // "Create Material from Textures": wires a texture set into a new Material by
@@ -36,6 +37,21 @@ struct MaterialFromTexturesResult {
 };
 
 MaterialFromTexturesResult BuildMaterialFromTextures(
+    const std::vector<std::string>& textureVirtualPaths);
+
+struct GraphMaterialFromTexturesResult {
+    GraphMaterial material;              // a clean node graph, editor-native
+    std::vector<std::string> ignored;    // virtual paths that matched no input
+    std::vector<std::string> redundant;  // recognized, but a better map won
+    std::string suggestedName;         // "M_<shared prefix>"
+};
+
+// Same detection as BuildMaterialFromTextures, but produces a node graph with
+// exactly one Texture Sample node per detected map, wired straight to the
+// matching Material Output pin — no switches, constants or UV nodes for maps
+// that are not present. This is what "Create Material from Textures" saves, so
+// the new material opens showing only the nodes its textures need.
+GraphMaterialFromTexturesResult BuildGraphMaterialFromTextures(
     const std::vector<std::string>& textureVirtualPaths);
 
 }  // namespace Luma::Material

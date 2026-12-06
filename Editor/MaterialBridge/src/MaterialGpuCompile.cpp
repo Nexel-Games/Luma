@@ -87,6 +87,20 @@ GpuMaterialBuild PrepareGpuMaterial(const Material::GraphMaterial& material, Mat
     gpu.ppLocation = static_cast<GpuPostProcessLocation>(s.ppLocation);
     gpu.ppPriority = s.ppPriority;
 
+    for (const MC::ParameterInfo& parameter : compiled.parameters) {
+        if ((parameter.name != "BaseColor" && parameter.name != "Base Color") || parameter.kind != MC::ParameterInfo::Kind::Vector) continue;
+        Math::Vec4 color = parameter.defaultValue;
+        for (const Material::ParameterOverride& overrideValue : overrides) {
+            if (overrideValue.name == parameter.name &&
+                overrideValue.kind == Material::ParameterOverride::Kind::Vector) {
+                color = overrideValue.vector;
+                break;
+            }
+        }
+        gpu.rayAlbedo = {color.x, color.y, color.z};
+        break;
+    }
+
     for (const MC::TextureSlot& slot : compiled.layout.textures) {
         std::string texture = slot.defaultTexture;
         for (const Material::ParameterOverride& o : overrides) {

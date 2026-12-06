@@ -321,7 +321,23 @@ void MaterialGraphEditor::DrawMaterialSettings(Context& ui, f32 x, f32& y, f32 w
     changed |= ui.SpinBox(Context::ID(k + ".clip"), Row(ui, "Opacity Mask Clip", x, y, w, false, 12.0f),
                           s.opacityMaskClip, o)
                    .changed;
-    if (s.blendMode == Material::BlendMode::Translucent) {
+    if (s.domain == Material::MaterialDomain::PostProcess) {
+        changed |= EnumCombo(ui, Context::ID(k + ".ppLocation"),
+                             Row(ui, "Post Process Location", x, y, w, false, 12.0f),
+                             {"Before Tonemapping", "After Tonemapping"}, s.ppLocation);
+        Slate::SpinBoxOptions priorityOptions;
+        priorityOptions.min = -2147483648.0;
+        priorityOptions.max = 2147483647.0;
+        priorityOptions.delta = 1.0;
+        priorityOptions.speed = 1.0;
+        changed |= ui.SpinBoxInt(Context::ID(k + ".ppPriority"),
+                                 Row(ui, "Post Process Priority", x, y, w, false, 12.0f),
+                                 s.ppPriority, priorityOptions)
+                       .changed;
+    }
+    if (s.blendMode == Material::BlendMode::Translucent ||
+        s.blendMode == Material::BlendMode::Additive ||
+        s.blendMode == Material::BlendMode::Modulate) {
         changed |= EnumCombo(ui, Context::ID(k + ".tl"), Row(ui, "Lighting Mode", x, y, w, false, 12.0f),
                              {"Surface Per Pixel", "Unlit"}, s.translucencyLighting);
         changed |= EnumCombo(ui, Context::ID(k + ".refr"), Row(ui, "Refraction", x, y, w, false, 12.0f),

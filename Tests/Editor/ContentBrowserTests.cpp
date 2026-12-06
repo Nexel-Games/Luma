@@ -457,6 +457,7 @@ TEST_CASE("Thumbnails load on worker threads; GPU-rendered types stay on the mai
     CHECK_FALSE(manager.GeneratesOnMainThread(dir.Path() / "T_Rock.png"));
     CHECK(manager.GeneratesOnMainThread(dir.Path() / "M_Rock.lmat"));
     CHECK(manager.GeneratesOnMainThread(dir.Path() / "SM_Rock.lmesh"));
+    CHECK_FALSE(manager.GeneratesOnMainThread(dir.Path() / "SK_Hero.lskmesh"));
 
     Jobs::JobSystem jobs(2);
     CountingRenderer renderer;

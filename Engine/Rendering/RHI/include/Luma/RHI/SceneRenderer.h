@@ -20,6 +20,19 @@ public:
 
     virtual MeshHandle UploadMesh(u64 key, const MeshData& mesh) = 0;
     virtual void ReleaseMesh(MeshHandle mesh) = 0;
+
+    // Rewrites an uploaded mesh's geometry in place, for CPU-simulated dynamic
+    // meshes (cloth, soft bodies, fluid surfaces) that change every frame. The
+    // handle stays valid; vertex/index counts may change. Old GPU buffers are
+    // retired safely once no in-flight frame can still draw them. Returns false
+    // if the backend has no dynamic-mesh support (the default) or the handle is
+    // invalid — callers that need deformables check the result. Create the mesh
+    // first with UploadMesh, then update it each frame with this.
+    virtual bool UpdateDynamicMesh(MeshHandle mesh, const MeshData& data) {
+        (void)mesh;
+        (void)data;
+        return false;
+    }
     // Gives an uploaded mesh its LOD chain (LOD1..; empty = LOD0 only), e.g.
     // once a background job built it. False when the LODs don't fit the mesh.
     virtual bool SetMeshLods(MeshHandle mesh, const std::vector<MeshLodData>& lods) {

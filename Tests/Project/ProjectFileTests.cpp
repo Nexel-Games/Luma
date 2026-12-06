@@ -115,7 +115,14 @@ TEST_CASE("Unknown keys survive load and save in order", "[project][projectfile]
     REQUIRE(project.has_value());
     REQUIRE(project->Find("plugins") != nullptr);
     REQUIRE(project->Save());
-    REQUIRE(ReadFile(file) == Luma::WriteJson(*Luma::ParseJson(original), true));
+    // A project id is assigned to a descriptor that lacks one; it is appended at
+    // the end so the unknown sections (plugins, zzz) keep their original order.
+    SerialValue expected = *Luma::ParseJson(original);
+    expected["id"] = project->Id();
+    REQUIRE(ReadFile(file) == Luma::WriteJson(expected, true));
+    // The unknown sections survived unchanged.
+    REQUIRE(project->Find("zzz") != nullptr);
+    REQUIRE(project->Find("plugins")->Find("enabled") != nullptr);
 }
 
 TEST_CASE("Project sections can be set and saved; reserved keys are protected",

@@ -14,6 +14,7 @@ const Table& BuildTable() {
         RegisterUtility(t);
         RegisterFunctions(t);
         RegisterCollections(t);
+        RegisterLandscape(t);
         return t;
     }();
     return table;

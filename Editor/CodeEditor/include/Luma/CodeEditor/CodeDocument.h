@@ -25,7 +25,7 @@ struct Token {
 std::vector<Token> TokenizeLine(CodeLanguage language, std::string_view line);
 
 struct CodeDocument {
-    std::string name;             // tab title ("Untitled1.lua")
+    std::string name;             // tab title ("New1.lua")
     std::filesystem::path path;   // empty until saved
     CodeLanguage language = CodeLanguage::Cpp;
     std::vector<std::string> lines{std::string{}};
@@ -33,10 +33,21 @@ struct CodeDocument {
     // View state.
     usize caretLine = 0;
     usize caretColumn = 0;
+    usize anchorLine = 0;
+    usize anchorColumn = 0;
     f32 scrollY = 0.0f;
+
+    std::vector<std::string> undoStates;
+    std::vector<std::string> redoStates;
 
     void SetText(std::string_view text);
     std::string Text() const;
+    bool HasSelection() const;
+    std::string SelectedText() const;
+    void ReplaceSelection(std::string_view replacement);
+    void PushUndo();
+    bool Undo();
+    bool Redo();
 };
 
 }  // namespace Luma::CodeEditor

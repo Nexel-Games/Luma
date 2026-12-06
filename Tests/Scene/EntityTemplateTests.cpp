@@ -17,6 +17,12 @@ std::vector<std::string> TemplateIds(const EntityTemplateRegistry& reg) {
     return ids;
 }
 
+// Helper: create an entity whose name is the unique-name for `base`, as the
+// editor does when duplicating.
+Entity NameFamily(Scene& scene, const std::string& base) {
+    return scene.CreateEntity(scene.UniqueEntityName(base));
+}
+
 EntityTemplate SimpleTemplate(std::string id) {
     EntityTemplate t;
     t.id = std::move(id);
@@ -36,12 +42,16 @@ TEST_CASE("Built-in entity templates are registered in menu order", "[scene][tem
     RegistrationSet set = RegisterBuiltinEntityTemplates(reg);
     REQUIRE(TemplateIds(reg) ==
             std::vector<std::string>{"Empty", "Cube", "Plane", "Sphere", "Cylinder",
+                                     "Canvas",
                                      "DirectionalLight", "PointLight", "SpotLight", "TubeLight",
-                                     "Environment", "PostProcessVolume"});
+                                     "VolumetricFog", "Environment", "PostProcessVolume"});
     REQUIRE(reg.Find("Cube")->category == "Geometry");
     REQUIRE(reg.Find("PointLight")->category == "Lights");
+    REQUIRE(reg.Find("Canvas")->category == "User Interface");
     REQUIRE(reg.Find("Environment")->singletonComponent == "Environment");
     REQUIRE(reg.Find("Environment")->autoCreate);
+    REQUIRE(reg.Find("VolumetricFog")->singletonComponent == "VolumetricFog");
+    REQUIRE_FALSE(reg.Find("VolumetricFog")->autoCreate);
     for (const EntityTemplate* t : reg.All()) REQUIRE(t->owner == "Engine");
     set.Reset();
     REQUIRE(reg.All().empty());
@@ -67,6 +77,10 @@ TEST_CASE("Instantiating templates builds configured entities with unique names"
     Entity empty = Instantiate(scene, *EntityTemplates().Find("Empty"), {1});
     REQUIRE(scene.Registry().get<NameComponent>(empty).name == "Empty Actor");
     REQUIRE(ComponentsOf(scene, empty).size() == 2);  // Name + Transform
+
+    Entity canvas = Instantiate(scene, *EntityTemplates().Find("Canvas"), {1});
+    REQUIRE(scene.Registry().all_of<CanvasComponent>(canvas));
+    REQUIRE(scene.Registry().get<NameComponent>(canvas).name == "Canvas");
 }
 
 TEST_CASE("A singleton template selects the existing holder", "[scene][templates]") {
@@ -133,4 +147,77 @@ TEST_CASE("One-per-scene components are found on an entity", "[scene][templates]
     REQUIRE(single != nullptr);
     REQUIRE(single->id == "Environment");
     REQUIRE(OnePerSceneComponentOf(scene, cube) == nullptr);
+}
+
+// --- Duplication naming (sequential, non-chaining) --------------------------------
+
+TEST_CASE("UniqueEntityName produces sequential, non-chaining duplicate names",
+          "[scene][naming]") {
+    Scene scene;
+    // Cube, then duplicate it repeatedly like the editor does: each new name is
+    // the family's next number, never a suffix chained onto a suffix.
+    Entity cube = scene.CreateEntity("Cube");
+    (void)cube;
+    CHECK(scene.UniqueEntityName("Cube") == "Cube 1");
+    scene.CreateEntity("Cube 1");
+    // Duplicating "Cube 1" must continue the Cube family, not make "Cube 1 1".
+    CHECK(scene.UniqueEntityName("Cube 1") == "Cube 2");
+    scene.CreateEntity("Cube 2");
+    CHECK(scene.UniqueEntityName("Cube 2") == "Cube 3");
+    scene.CreateEntity("Cube 3");
+    // Re-duplicating an earlier member jumps past the highest existing suffix.
+    CHECK(scene.UniqueEntityName("Cube 1") == "Cube 4");
+}
+
+TEST_CASE("UniqueEntityName allocates one past the highest existing suffix (gaps kept)",
+          "[scene][naming]") {
+    Scene scene;
+    scene.CreateEntity("Cube");
+    scene.CreateEntity("Cube 1");
+    scene.CreateEntity("Cube 3");  // a gap at "Cube 2"
+    CHECK(scene.UniqueEntityName("Cube") == "Cube 4");
+    CHECK(scene.UniqueEntityName("Cube 3") == "Cube 4");
+}
+
+TEST_CASE("UniqueEntityName preserves meaningful numbers in the base", "[scene][naming]") {
+    Scene scene;
+    // A trailing number with no separating space is part of the name, not a
+    // duplication suffix, so the whole name becomes the family base.
+    scene.CreateEntity("Vehicle2026");
+    CHECK(scene.UniqueEntityName("Vehicle2026") == "Vehicle2026 1");
+    scene.CreateEntity("Character LOD0");
+    CHECK(scene.UniqueEntityName("Character LOD0") == "Character LOD0 1");
+    scene.CreateEntity("Building_A");
+    CHECK(scene.UniqueEntityName("Building_A") == "Building_A 1");
+}
+
+TEST_CASE("UniqueEntityName collapses legacy chained suffixes to one family",
+          "[scene][naming]") {
+    Scene scene;
+    // A scene that already contains a legacy chained name: duplicating it must
+    // not extend the chain. "Cube 1 1" has family "Cube 1" (its trailing " 1"
+    // is stripped), so the next is "Cube 1 2" — but duplicating the clean
+    // "Cube" family stays correct and never reproduces the chain.
+    scene.CreateEntity("Cube");
+    scene.CreateEntity("Cube 1");
+    scene.CreateEntity("Cube 1 1");  // legacy artifact
+    // The clean family keeps counting from its own highest ("Cube 1").
+    CHECK(scene.UniqueEntityName("Cube") == "Cube 2");
+    // Duplicating the clean "Cube 1" continues the Cube family, not the chain.
+    CHECK(scene.UniqueEntityName("Cube 1") == "Cube 2");
+}
+
+TEST_CASE("UniqueEntityName reserves names across a multi-object duplication batch",
+          "[scene][naming]") {
+    Scene scene;
+    scene.CreateEntity("Rock");
+    // Duplicating three times in one transaction: each created name is taken
+    // before the next lookup, so the batch never collides.
+    std::vector<std::string> names;
+    for (int i = 0; i < 3; ++i) {
+        std::string n = scene.UniqueEntityName("Rock");
+        scene.CreateEntity(n);
+        names.push_back(n);
+    }
+    CHECK(names == std::vector<std::string>{"Rock 1", "Rock 2", "Rock 3"});
 }

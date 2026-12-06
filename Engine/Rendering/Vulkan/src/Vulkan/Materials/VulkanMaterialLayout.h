@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "Luma/Math/Math.h"
+#include "Luma/RHI/MeshData.h"
 #include "Vulkan/VulkanMemory.h"
 
 // The one pipeline layout every material pipeline shares (material_frame.glsl
@@ -13,7 +14,8 @@
 //   set 0  per view   0 frame UBO (dynamic offset per view), 1 per-object
 //                       buffer, 2 scene textures [7], 3 lighting UBO,
 //                       4 shadow map, 5 environment map, 6 sky light cube,
-//                       7 sky light SH
+//                       7 sky light SH, 8 skin ranges, 9 skin influences,
+//                       10 per-instance skin matrices
 //   set 1  textures   VulkanTextureCache (sampled images, sampler table, cubes)
 //   set 2  params     one storage buffer of vec4s; each draw pushes its offset
 //   push   128 bytes  model, normal matrix, param offset, object id, flags, clip
@@ -49,8 +51,9 @@ public:
         Math::Mat4 worldToLocal;
         f32 boundsCenterRadius[4];
         f32 boundsExtent[4];
+        u32 skinInfo[4];  // range base, influence base, palette base, joint count
     };
-    static_assert(sizeof(ObjectData) == 96);
+    static_assert(sizeof(ObjectData) == 112);
 
     // Mirrors LumaPush.
     struct Push {
@@ -93,7 +96,9 @@ public:
     // Adds a view; returns the dynamic offset to bind set 0 with.
     u32 AddView(const FrameData& view);
     // Adds a draw's object data; returns its object id.
-    u32 AddObject(const ObjectData& object);
+    u32 AddObject(ObjectData object, std::span<const SkinInfluenceRange> ranges,
+                  std::span<const SkinInfluence> influences,
+                  std::span<const Math::Mat4> skinMatrices);
     // Appends a parameter block; returns its first vec4 (the draw's paramOffset).
     u32 AddParams(std::span<const Math::Vec4> block);
     // Copies the slot's objects and blocks to the GPU (growing buffers as
@@ -118,11 +123,17 @@ private:
         GpuBuffer views;    // kViewsPerFrame aligned FrameData
         GpuBuffer objects;  // ObjectData[]
         GpuBuffer params;   // vec4[]
+        GpuBuffer skinRanges;
+        GpuBuffer skinInfluences;
+        GpuBuffer skinMatrices;
         VkDescriptorSet frameSet = VK_NULL_HANDLE;
         VkDescriptorSet paramSet = VK_NULL_HANDLE;
         u32 viewCount = 0;
         std::vector<ObjectData> objectData;
         std::vector<Math::Vec4> paramData;
+        std::vector<SkinInfluenceRange> skinRangeData;
+        std::vector<SkinInfluence> skinInfluenceData;
+        std::vector<Math::Mat4> skinMatrixData;
     };
 
     bool CreateLayouts(VkDescriptorSetLayout textureSetLayout);

@@ -2,6 +2,8 @@
 
 #include <filesystem>
 #include <functional>
+#include <span>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -40,6 +42,18 @@ struct MeshSlotInfo {
     std::string name;             // "Paint", "Element 0"
     std::string defaultMaterial;  // the mesh's own material (virtual path) or ""
 };
+
+// Inspector property-edit activity accumulated over one frame: InspectorRows ORs
+// into it as it draws each property row. EditorScreen resets it before the dock
+// draws and reads it afterwards, turning one finished edit (a scrub, a typed
+// value, a toggle, a colour pick) into a single global undo step.
+struct PropertyEditSignal {
+    bool changed = false;      // a property row's value changed this frame
+    bool dragStarted = false;  // a numeric scrub began
+    bool dragEnded = false;    // a numeric scrub ended
+    bool active = false;       // an edit is still in progress (e.g. colour picker open)
+};
+
 struct PanelContext {
     // Renderer for uploading dynamic textures (e.g. asset thumbnails).
     Renderer* renderer = nullptr;
@@ -66,12 +80,23 @@ struct PanelContext {
 
     // Gizmo (viewport hosts it; selection feeds it).
     GizmoPtr gizmo = nullptr;
+    // Scene-authored UI drawn over the rendered scene but beneath viewport
+    // chrome and gizmos.
+    std::function<void(Slate::Context&, const Slate::Rect&)> drawViewportCanvas;
 
     // EditorScreen hooks (lightweight callbacks so panels don't have to
     // know about the EditorScreen type).
     // Outliner's Place Actors menu: instantiate the EntityTemplates() entry `id`.
     std::function<void(const std::string& templateId)> onCreateEntity;
     std::function<void()> onSaveScene;     // File menu "Save Scene"
+    std::function<void()> onCreateLandscape;
+    bool landscapeMode = false;
+    // Landscape mode viewport input: the pointer ray every frame it is over the
+    // viewport (brush cursor), each frame of a left-drag stroke (`invert` =
+    // Shift held: lower / the tool's opposite, as in Unreal), and the release.
+    std::function<void(const Math::Vec3& origin, const Math::Vec3& direction)> onLandscapeHover;
+    std::function<void(const Math::Vec3& origin, const Math::Vec3& direction, bool invert)> onLandscapeStroke;
+    std::function<void()> onLandscapeStrokeEnd;
 
     // Content Browser right-click menu "GET > Import to Current Folder":
     // opens a native file picker and imports the chosen files into `folder`
@@ -101,6 +126,8 @@ struct PanelContext {
     std::function<void(Entity)> onDuplicateEntity;
     std::function<void(Entity)> onDeleteEntity;
     std::function<void(Entity)> onFocusEntity;
+    // Double-click an actor to open its dedicated asset editor, when one exists.
+    std::function<void(Entity)> onOpenEntity;
     std::function<void(Entity)> onCutEntities;
     std::function<void(Entity)> onCopyEntities;
     // `asChild` pastes under the actor; otherwise as a sibling (or at the root
@@ -110,6 +137,22 @@ struct PanelContext {
     std::function<void(Entity)> onCreateChild;
     std::function<void(Entity)> onSelectChildren;
     std::function<void(Entity)> onMoveToRoot;
+    // Commit an inline rename through the editor so it becomes one undoable step
+    // (the panel must not write NameComponent directly). No-op for an empty or
+    // unchanged name.
+    std::function<void(Entity, const std::string& newName)> onRenameEntity;
+    // Component add / remove / reset routed through the editor so each is one
+    // undoable step (`variant` < 0 = the component's default add, else a variant
+    // index). The Inspector falls back to a direct edit when a hook is unset.
+    std::function<void(Entity, const std::string& componentId, int variant)> onAddComponent;
+    std::function<void(Entity, const std::string& componentId)> onRemoveComponent;
+    std::function<void(Entity, const std::string& componentId)> onResetComponent;
+    // Drag-and-drop / context parenting. onReparentEntity makes `child` (and the
+    // rest of the current selection) a child of `newParent` (kNullEntity = scene
+    // root), preserving world transforms. onCreateParent groups the selected
+    // actor(s) under a new empty parent.
+    std::function<void(Entity child, Entity newParent)> onReparentEntity;
+    std::function<void(Entity)> onCreateParent;
     std::function<void(Entity)> onHideEntities;
     std::function<void()> onShowAllActors;
     std::function<bool(Entity)> isEntityHidden;
@@ -117,11 +160,26 @@ struct PanelContext {
     std::function<bool(Entity)> entityIsRoot;
     // Actors highlighted together. Null keeps the single `selected` entity.
     std::vector<Entity>* selection = nullptr;
+    // Inspector property-edit activity this frame (host-owned; InspectorRows
+    // accumulates, EditorScreen records the undo step). Null disables tracking.
+    PropertyEditSignal* propertyEdit = nullptr;
     // Viewport camera: back to the default orbit around the origin.
     std::function<void()> onResetCamera;
     // Viewport click-select: a world-space ray through the clicked pixel.
     // EditorScreen selects the nearest actor it hits (or clears selection).
     std::function<void(const Math::Vec3& origin, const Math::Vec3& dir)> onPickRay;
+    // Gizmo transform-drag lifecycle, for one undo step per drag. onTransformBegin
+    // is called when a drag starts (EditorScreen snapshots the selection's
+    // transforms); onTransformEnd(true) on release commits a single undo entry,
+    // onTransformEnd(false) on Escape/abort discards it (the viewport has already
+    // restored the originals).
+    std::function<void()> onTransformBegin;
+    std::function<void(bool committed)> onTransformEnd;
+    // True while a viewport gizmo drag is manipulating the selection. The
+    // Inspector uses this to pause its multi-edit propagation during the drag,
+    // so it does not fight the viewport's group transform (which would make the
+    // moved actors and the Inspector rows flicker).
+    bool gizmoDragging = false;
 
     // ---- Materials ----------------------------------------------------------
     // The editor's material assets (edits are live in every viewport).
@@ -135,14 +193,37 @@ struct PanelContext {
     // Material slots of an actor's static mesh (name + the mesh's own
     // material per section); empty for primitives or a mesh not loaded yet.
     std::function<std::vector<MeshSlotInfo>(Entity)> meshSections;
-    // Virtual paths of every static mesh (.lmesh) asset.
+    // Virtual paths of every static and skeletal mesh asset.
     std::function<std::vector<std::string>()> listMeshes;
+    std::function<bool(const std::string&)> isSkeletalMesh;
+    std::function<std::vector<std::string>()> listAnimations;
+    std::function<std::vector<std::string>()> listAnimationBlueprints;
+    // Virtual paths of every XGraph Blueprint asset.
+    std::function<std::vector<std::string>()> listXGraphs;
+    // Resolves a skeleton virtual path to its associated preview skeletal mesh.
+    std::function<std::string(const std::string& skeletonPath)> previewMeshForSkeleton;
+    // Resolves a virtual asset path to its on-disk package file.
+    std::function<std::optional<std::filesystem::path>(const std::string&)> resolveAssetFile;
     // Renders a material on a preview shape (0 sphere, 1 cube, 2 plane,
     // 3 cylinder) orbiting by yaw/pitch at width x height; `sky` shows the sky
     // backdrop (else a dark studio). Returns the UI texture (0 = unavailable).
     std::function<TextureHandle(const std::string& materialPath, int shape, f32 yaw,
                                 f32 pitch, u32 width, u32 height, bool sky)>
         renderMaterialPreview;
+    // Renders a skeletal mesh asset in the shared studio preview scene.
+    std::function<TextureHandle(const std::string& skeletonPath, const std::string& previewMeshPath,
+                                const std::string& animationPath,
+                                f64 animationTime, f32 yaw, f32 pitch,
+                                f32 zoom, f32 panX, f32 panY, u32 width, u32 height,
+                                bool showSky, bool showFloor,
+                                bool postProcessing, int lightingMode)>
+        renderSkeletalMeshPreview;
+    std::function<TextureHandle(const std::string& skeletonPath, const std::string& previewMeshPath,
+                                std::span<const Math::Mat4> localPose,
+                                f32 yaw, f32 pitch, f32 zoom, f32 panX, f32 panY,
+                                u32 width, u32 height, bool showSky, bool showFloor,
+                                bool postProcessing, int lightingMode)>
+        renderSkeletalPosePreview;
     // Thumbnail texture for an asset virtual path (0 while unavailable).
     std::function<TextureHandle(const std::string& assetPath)> assetThumbnail;
     // Virtual paths of every texture / material (+ instance) asset.
@@ -150,6 +231,9 @@ struct PanelContext {
     std::function<std::vector<std::string>()> listMaterials;
     // Opens an asset's editor (e.g. a Material Editor tab).
     std::function<void(const std::string& assetPath)> onOpenAsset;
+    std::function<void(const std::filesystem::path&)> onOpenCanvas;
+    std::function<void(const std::filesystem::path&)> onOpenLumeX;
+    std::function<void(const std::filesystem::path&)> onOpenXGraph;
     // Opens an asset in a named editor ("instance" = Material Instance
     // Editor, "material" = node-graph Material Editor): Open With.
     std::function<void(const std::string& assetPath, const std::string& editor)> onOpenAssetWith;
@@ -180,6 +264,11 @@ struct PanelContext {
     std::function<std::string(const std::filesystem::path& file)> virtualPathOf;
     // Content Browser material workflows (each saves the asset and opens it).
     std::function<void(const std::filesystem::path& folder)> onCreateMaterial;
+    std::function<void(const std::filesystem::path& folder)> onCreateCanvas;
+    std::function<void(const std::filesystem::path& folder)> onCreateLumeX;
+    std::function<void(const std::filesystem::path& folder)> onCreateAnimationBlueprint;
+    std::function<void(const std::filesystem::path& folder)> onCreateXGraph;
+    std::function<void(const std::filesystem::path& folder)> onCreateInputAsset;
     std::function<void(const std::string& parent, const std::filesystem::path& folder)>
         onCreateMaterialInstance;
     // Builds a material from the texture set `texture` belongs to.

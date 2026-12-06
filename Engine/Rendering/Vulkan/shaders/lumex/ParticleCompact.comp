@@ -1,0 +1,45 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+#include "ParticleCommon.glsl"
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer ParticleBuffer {
+    GpuParticle particles[];
+};
+
+layout(std430, set = 0, binding = 1) buffer AliveOutBuffer {
+    uint aliveOut[];
+};
+
+layout(std430, set = 0, binding = 2) buffer DeadListBuffer {
+    uint deadIndices[];
+};
+
+layout(std430, set = 0, binding = 3) buffer CounterBuffer {
+    uint aliveCount;
+    uint deadCount;
+    uint capacity;
+    uint pad;
+};
+
+layout(std430, set = 0, binding = 4) buffer IndirectDrawBuffer {
+    GpuDrawIndirectCommand drawCmd;
+};
+
+void main() {
+    uint pIdx = gl_GlobalInvocationID.x;
+    if (pIdx >= capacity) return;
+
+    GpuParticle p = particles[pIdx];
+    bool alive = (p.velocityLife.w > 0.0) && (p.positionAge.w < p.velocityLife.w);
+    if (alive) {
+        uint dst = atomicAdd(aliveCount, 1u);
+        aliveOut[dst] = pIdx;
+        atomicMax(drawCmd.instanceCount, dst + 1u);
+    } else {
+        uint dDst = atomicAdd(deadCount, 1u);
+        deadIndices[dDst] = pIdx;
+    }
+}

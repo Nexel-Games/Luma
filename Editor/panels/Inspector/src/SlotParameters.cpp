@@ -37,15 +37,28 @@ InstanceParameterModel& ModelFor(Material::MaterialLibrary& library, const std::
     return *slot;
 }
 
-std::vector<std::string> TexturePaths(const PanelContext& ctx) {
-    std::vector<std::string> out;
-    if (!ctx.assetRegistry || !ctx.virtualPathOf) return out;
-    for (const AssetData* a : ctx.assetRegistry->FilterByType(AssetType::Texture)) {
-        std::string v = ctx.virtualPathOf(a->packagePath);
-        if (!v.empty()) out.push_back(std::move(v));
+// The project's texture virtual paths, sorted. Cached per registry and rebuilt
+// only when the registry's generation moves (Scan): the Inspector draws texture
+// dropdowns every frame, and scanning + sorting every texture each time was the
+// cost of an expanded material (worse with many material slots). Returns a
+// reference into the cache; valid until the next call.
+const std::vector<std::string>& TexturePaths(const PanelContext& ctx) {
+    static const std::vector<std::string> kEmpty;
+    if (!ctx.assetRegistry || !ctx.virtualPathOf) return kEmpty;
+    struct Entry { u64 generation = ~0ull; std::vector<std::string> paths; };
+    static std::map<const AssetRegistry*, Entry> cache;
+    Entry& entry = cache[ctx.assetRegistry];
+    const u64 generation = ctx.assetRegistry->Generation();
+    if (entry.generation != generation) {
+        entry.generation = generation;
+        entry.paths.clear();
+        for (const AssetData* a : ctx.assetRegistry->FilterByType(AssetType::Texture)) {
+            std::string v = ctx.virtualPathOf(a->packagePath);
+            if (!v.empty()) entry.paths.push_back(std::move(v));
+        }
+        std::sort(entry.paths.begin(), entry.paths.end());
     }
-    std::sort(out.begin(), out.end());
-    return out;
+    return entry.paths;
 }
 
 std::string ValueText(const InstanceParameter& p) {
@@ -68,7 +81,8 @@ std::string ValueText(const InstanceParameter& p) {
 // Vector edits arrive later in the frame (the colour picker), so they write
 // through the library directly.
 bool EditRow(InspectorRows& rows, Material::MaterialLibrary& library, const std::string& path,
-             const InstanceParameter& p, const std::string& key, ParameterOverride& out) {
+             const InstanceParameter& p, const std::string& key, ParameterOverride& out,
+             const std::vector<std::string>& texturePaths) {
     out = p.value;
     out.name = p.info.name;
     out.kind = static_cast<ParameterOverride::Kind>(p.info.kind);
@@ -97,8 +111,11 @@ bool EditRow(InspectorRows& rows, Material::MaterialLibrary& library, const std:
             return false;
         }
         case ParameterInfo::Kind::Texture: {
+            // The project's texture list is scanned once per frame by the caller
+            // and shared across every texture row (was re-scanned + re-sorted
+            // per row, the main cost of an expanded material in the Inspector).
             std::vector<std::string> paths{""};
-            for (std::string& t : TexturePaths(rows.panel)) paths.push_back(std::move(t));
+            paths.insert(paths.end(), texturePaths.begin(), texturePaths.end());
             int current = 0;
             for (usize i = 0; i < paths.size(); ++i) {
                 if (paths[i] == p.value.texture) current = static_cast<int>(i);
@@ -139,9 +156,9 @@ void DrawSlotParameters(InspectorRows& rows, const std::string& materialPath, u3
     const SlotParameterMode mode = SlotParameterModeFor(materialPath, *library);
     if (mode == SlotParameterMode::None) return;
     InstanceParameterModel& model = ModelFor(*library, materialPath);
-    const std::vector<MaterialEditors::ParameterGroup> groups = model.Groups();
-    usize count = 0;
-    for (const auto& g : groups) count += g.parameters.size();
+    // Count only (cheap, cached); the groups are rebuilt once in
+    // DrawMaterialParameters when the section is actually open.
+    const usize count = model.ParameterCount();
     if (count == 0) return;
 
     Slate::Context& ui = rows.ui;
@@ -178,6 +195,8 @@ void DrawMaterialParameters(InspectorRows& rows, const std::string& materialPath
     const std::vector<MaterialEditors::ParameterGroup> groups = model.Groups();
     Slate::Context& ui = rows.ui;
     const Slate::Theme& t = ui.theme();
+    // Texture dropdowns share one cached texture list (see TexturePaths).
+    const std::vector<std::string>& texturePaths = TexturePaths(rows.panel);
     for (const auto& group : groups) {
         if (group.name != "None") rows.SubHeading(group.name);
         for (const InstanceParameter& p : group.parameters) {
@@ -188,7 +207,7 @@ void DrawMaterialParameters(InspectorRows& rows, const std::string& materialPath
             }
             const f32 rowTop = rows.y;
             ParameterOverride edited;
-            if (EditRow(rows, *library, materialPath, p, key, edited)) model.SetValue(edited);
+            if (EditRow(rows, *library, materialPath, p, key, edited, texturePaths)) model.SetValue(edited);
             // An instance's override: reset to the parent's value (Unreal's arrow).
             if (mode == SlotParameterMode::Instance && p.overridden) {
                 const Slate::Rect reset{rows.x + rows.NameColumn() - 24.0f, rowTop + 3.0f, 16.0f, 16.0f};

@@ -109,7 +109,7 @@ TEST_CASE("Texture slots receive image, sampler and bound bits", "[vulkan][mater
 
 TEST_CASE("Mesh cache uploads sections", "[vulkan][material]") {
     VulkanTestFixture f;
-    VulkanMeshCache meshes(f.Physical(), f.Logical(), f.Queue(), f.QueueFamily());
+    VulkanMeshCache meshes(f.Physical(), f.Logical(), f.Queue(), f.QueueFamily(), false);
     MeshData data = BuildPrimitive(MeshPrimitive::Cube);
     const u32 half = static_cast<u32>(data.indices.size() / 2);
     data.sections = {{0, half, "A"}, {half, static_cast<u32>(data.indices.size()) - half, "B"}};
@@ -130,7 +130,7 @@ TEST_CASE("Mesh cache uploads sections", "[vulkan][material]") {
 
 TEST_CASE("Mesh cache rejects out-of-range indices", "[vulkan][material]") {
     VulkanTestFixture f;
-    VulkanMeshCache meshes(f.Physical(), f.Logical(), f.Queue(), f.QueueFamily());
+    VulkanMeshCache meshes(f.Physical(), f.Logical(), f.Queue(), f.QueueFamily(), false);
     MeshData data = BuildPrimitive(MeshPrimitive::Plane);
     data.indices.push_back(static_cast<u32>(data.vertices.size()));
     data.indices.push_back(0);

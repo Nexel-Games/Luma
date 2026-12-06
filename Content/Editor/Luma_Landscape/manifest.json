@@ -1,0 +1,531 @@
+{
+  "pack": "Luma Landscape Tool Icons",
+  "version": "1.0",
+  "count": 32,
+  "style": "Luma Engine metallic dimensional pictograms",
+  "sizes": [
+    16,
+    24,
+    32,
+    48,
+    64,
+    128,
+    256
+  ],
+  "transparent_png": true,
+  "editable_vector_svg": true,
+  "icons": [
+    {
+      "id": "manage",
+      "name": "Manage",
+      "category": "Mode_Tabs",
+      "availability": "current",
+      "svg": "SVG/manage.svg",
+      "png": {
+        "16": "PNG/16x16/manage.png",
+        "24": "PNG/24x24/manage.png",
+        "32": "PNG/32x32/manage.png",
+        "48": "PNG/48x48/manage.png",
+        "64": "PNG/64x64/manage.png",
+        "128": "PNG/128x128/manage.png",
+        "256": "PNG/256x256/manage.png"
+      }
+    },
+    {
+      "id": "sculpt_mode",
+      "name": "Sculpt Mode",
+      "category": "Mode_Tabs",
+      "availability": "current",
+      "svg": "SVG/sculpt_mode.svg",
+      "png": {
+        "16": "PNG/16x16/sculpt_mode.png",
+        "24": "PNG/24x24/sculpt_mode.png",
+        "32": "PNG/32x32/sculpt_mode.png",
+        "48": "PNG/48x48/sculpt_mode.png",
+        "64": "PNG/64x64/sculpt_mode.png",
+        "128": "PNG/128x128/sculpt_mode.png",
+        "256": "PNG/256x256/sculpt_mode.png"
+      }
+    },
+    {
+      "id": "paint_mode",
+      "name": "Paint Mode",
+      "category": "Mode_Tabs",
+      "availability": "current",
+      "svg": "SVG/paint_mode.svg",
+      "png": {
+        "16": "PNG/16x16/paint_mode.png",
+        "24": "PNG/24x24/paint_mode.png",
+        "32": "PNG/32x32/paint_mode.png",
+        "48": "PNG/48x48/paint_mode.png",
+        "64": "PNG/64x64/paint_mode.png",
+        "128": "PNG/128x128/paint_mode.png",
+        "256": "PNG/256x256/paint_mode.png"
+      }
+    },
+    {
+      "id": "new_landscape",
+      "name": "New Landscape",
+      "category": "Manage_Tools",
+      "availability": "current",
+      "svg": "SVG/new_landscape.svg",
+      "png": {
+        "16": "PNG/16x16/new_landscape.png",
+        "24": "PNG/24x24/new_landscape.png",
+        "32": "PNG/32x32/new_landscape.png",
+        "48": "PNG/48x48/new_landscape.png",
+        "64": "PNG/64x64/new_landscape.png",
+        "128": "PNG/128x128/new_landscape.png",
+        "256": "PNG/256x256/new_landscape.png"
+      }
+    },
+    {
+      "id": "select_cells",
+      "name": "Select Cells",
+      "category": "Manage_Tools",
+      "availability": "current",
+      "svg": "SVG/select_cells.svg",
+      "png": {
+        "16": "PNG/16x16/select_cells.png",
+        "24": "PNG/24x24/select_cells.png",
+        "32": "PNG/32x32/select_cells.png",
+        "48": "PNG/48x48/select_cells.png",
+        "64": "PNG/64x64/select_cells.png",
+        "128": "PNG/128x128/select_cells.png",
+        "256": "PNG/256x256/select_cells.png"
+      }
+    },
+    {
+      "id": "delete",
+      "name": "Delete",
+      "category": "Manage_Tools",
+      "availability": "current",
+      "svg": "SVG/delete.svg",
+      "png": {
+        "16": "PNG/16x16/delete.png",
+        "24": "PNG/24x24/delete.png",
+        "32": "PNG/32x32/delete.png",
+        "48": "PNG/48x48/delete.png",
+        "64": "PNG/64x64/delete.png",
+        "128": "PNG/128x128/delete.png",
+        "256": "PNG/256x256/delete.png"
+      }
+    },
+    {
+      "id": "sculpt",
+      "name": "Sculpt",
+      "category": "Sculpt_Tools",
+      "availability": "current",
+      "svg": "SVG/sculpt.svg",
+      "png": {
+        "16": "PNG/16x16/sculpt.png",
+        "24": "PNG/24x24/sculpt.png",
+        "32": "PNG/32x32/sculpt.png",
+        "48": "PNG/48x48/sculpt.png",
+        "64": "PNG/64x64/sculpt.png",
+        "128": "PNG/128x128/sculpt.png",
+        "256": "PNG/256x256/sculpt.png"
+      }
+    },
+    {
+      "id": "erase",
+      "name": "Erase",
+      "category": "Sculpt_Tools",
+      "availability": "current",
+      "svg": "SVG/erase.svg",
+      "png": {
+        "16": "PNG/16x16/erase.png",
+        "24": "PNG/24x24/erase.png",
+        "32": "PNG/32x32/erase.png",
+        "48": "PNG/48x48/erase.png",
+        "64": "PNG/64x64/erase.png",
+        "128": "PNG/128x128/erase.png",
+        "256": "PNG/256x256/erase.png"
+      }
+    },
+    {
+      "id": "smooth",
+      "name": "Smooth",
+      "category": "Sculpt_Tools",
+      "availability": "current",
+      "svg": "SVG/smooth.svg",
+      "png": {
+        "16": "PNG/16x16/smooth.png",
+        "24": "PNG/24x24/smooth.png",
+        "32": "PNG/32x32/smooth.png",
+        "48": "PNG/48x48/smooth.png",
+        "64": "PNG/64x64/smooth.png",
+        "128": "PNG/128x128/smooth.png",
+        "256": "PNG/256x256/smooth.png"
+      }
+    },
+    {
+      "id": "flatten",
+      "name": "Flatten",
+      "category": "Sculpt_Tools",
+      "availability": "current",
+      "svg": "SVG/flatten.svg",
+      "png": {
+        "16": "PNG/16x16/flatten.png",
+        "24": "PNG/24x24/flatten.png",
+        "32": "PNG/32x32/flatten.png",
+        "48": "PNG/48x48/flatten.png",
+        "64": "PNG/64x64/flatten.png",
+        "128": "PNG/128x128/flatten.png",
+        "256": "PNG/256x256/flatten.png"
+      }
+    },
+    {
+      "id": "ramp",
+      "name": "Ramp",
+      "category": "Sculpt_Tools",
+      "availability": "current",
+      "svg": "SVG/ramp.svg",
+      "png": {
+        "16": "PNG/16x16/ramp.png",
+        "24": "PNG/24x24/ramp.png",
+        "32": "PNG/32x32/ramp.png",
+        "48": "PNG/48x48/ramp.png",
+        "64": "PNG/64x64/ramp.png",
+        "128": "PNG/128x128/ramp.png",
+        "256": "PNG/256x256/ramp.png"
+      }
+    },
+    {
+      "id": "erosion",
+      "name": "Erosion",
+      "category": "Sculpt_Tools",
+      "availability": "current",
+      "svg": "SVG/erosion.svg",
+      "png": {
+        "16": "PNG/16x16/erosion.png",
+        "24": "PNG/24x24/erosion.png",
+        "32": "PNG/32x32/erosion.png",
+        "48": "PNG/48x48/erosion.png",
+        "64": "PNG/64x64/erosion.png",
+        "128": "PNG/128x128/erosion.png",
+        "256": "PNG/256x256/erosion.png"
+      }
+    },
+    {
+      "id": "noise",
+      "name": "Noise",
+      "category": "Sculpt_Tools",
+      "availability": "current",
+      "svg": "SVG/noise.svg",
+      "png": {
+        "16": "PNG/16x16/noise.png",
+        "24": "PNG/24x24/noise.png",
+        "32": "PNG/32x32/noise.png",
+        "48": "PNG/48x48/noise.png",
+        "64": "PNG/64x64/noise.png",
+        "128": "PNG/128x128/noise.png",
+        "256": "PNG/256x256/noise.png"
+      }
+    },
+    {
+      "id": "hydro_erosion",
+      "name": "Hydro Erosion",
+      "category": "Sculpt_Future",
+      "availability": "planned",
+      "svg": "SVG/hydro_erosion.svg",
+      "png": {
+        "16": "PNG/16x16/hydro_erosion.png",
+        "24": "PNG/24x24/hydro_erosion.png",
+        "32": "PNG/32x32/hydro_erosion.png",
+        "48": "PNG/48x48/hydro_erosion.png",
+        "64": "PNG/64x64/hydro_erosion.png",
+        "128": "PNG/128x128/hydro_erosion.png",
+        "256": "PNG/256x256/hydro_erosion.png"
+      }
+    },
+    {
+      "id": "visibility",
+      "name": "Visibility",
+      "category": "Sculpt_Future",
+      "availability": "planned",
+      "svg": "SVG/visibility.svg",
+      "png": {
+        "16": "PNG/16x16/visibility.png",
+        "24": "PNG/24x24/visibility.png",
+        "32": "PNG/32x32/visibility.png",
+        "48": "PNG/48x48/visibility.png",
+        "64": "PNG/64x64/visibility.png",
+        "128": "PNG/128x128/visibility.png",
+        "256": "PNG/256x256/visibility.png"
+      }
+    },
+    {
+      "id": "mirror",
+      "name": "Mirror",
+      "category": "Sculpt_Future",
+      "availability": "planned",
+      "svg": "SVG/mirror.svg",
+      "png": {
+        "16": "PNG/16x16/mirror.png",
+        "24": "PNG/24x24/mirror.png",
+        "32": "PNG/32x32/mirror.png",
+        "48": "PNG/48x48/mirror.png",
+        "64": "PNG/64x64/mirror.png",
+        "128": "PNG/128x128/mirror.png",
+        "256": "PNG/256x256/mirror.png"
+      }
+    },
+    {
+      "id": "copy_paste",
+      "name": "Copy Paste",
+      "category": "Sculpt_Future",
+      "availability": "planned",
+      "svg": "SVG/copy_paste.svg",
+      "png": {
+        "16": "PNG/16x16/copy_paste.png",
+        "24": "PNG/24x24/copy_paste.png",
+        "32": "PNG/32x32/copy_paste.png",
+        "48": "PNG/48x48/copy_paste.png",
+        "64": "PNG/64x64/copy_paste.png",
+        "128": "PNG/128x128/copy_paste.png",
+        "256": "PNG/256x256/copy_paste.png"
+      }
+    },
+    {
+      "id": "retopologize",
+      "name": "Retopologize",
+      "category": "Sculpt_Future",
+      "availability": "planned",
+      "svg": "SVG/retopologize.svg",
+      "png": {
+        "16": "PNG/16x16/retopologize.png",
+        "24": "PNG/24x24/retopologize.png",
+        "32": "PNG/32x32/retopologize.png",
+        "48": "PNG/48x48/retopologize.png",
+        "64": "PNG/64x64/retopologize.png",
+        "128": "PNG/128x128/retopologize.png",
+        "256": "PNG/256x256/retopologize.png"
+      }
+    },
+    {
+      "id": "smooth_falloff",
+      "name": "Smooth Falloff",
+      "category": "Falloff_Types",
+      "availability": "current",
+      "svg": "SVG/smooth_falloff.svg",
+      "png": {
+        "16": "PNG/16x16/smooth_falloff.png",
+        "24": "PNG/24x24/smooth_falloff.png",
+        "32": "PNG/32x32/smooth_falloff.png",
+        "48": "PNG/48x48/smooth_falloff.png",
+        "64": "PNG/64x64/smooth_falloff.png",
+        "128": "PNG/128x128/smooth_falloff.png",
+        "256": "PNG/256x256/smooth_falloff.png"
+      }
+    },
+    {
+      "id": "linear_falloff",
+      "name": "Linear Falloff",
+      "category": "Falloff_Types",
+      "availability": "current",
+      "svg": "SVG/linear_falloff.svg",
+      "png": {
+        "16": "PNG/16x16/linear_falloff.png",
+        "24": "PNG/24x24/linear_falloff.png",
+        "32": "PNG/32x32/linear_falloff.png",
+        "48": "PNG/48x48/linear_falloff.png",
+        "64": "PNG/64x64/linear_falloff.png",
+        "128": "PNG/128x128/linear_falloff.png",
+        "256": "PNG/256x256/linear_falloff.png"
+      }
+    },
+    {
+      "id": "spherical_falloff",
+      "name": "Spherical Falloff",
+      "category": "Falloff_Types",
+      "availability": "current",
+      "svg": "SVG/spherical_falloff.svg",
+      "png": {
+        "16": "PNG/16x16/spherical_falloff.png",
+        "24": "PNG/24x24/spherical_falloff.png",
+        "32": "PNG/32x32/spherical_falloff.png",
+        "48": "PNG/48x48/spherical_falloff.png",
+        "64": "PNG/64x64/spherical_falloff.png",
+        "128": "PNG/128x128/spherical_falloff.png",
+        "256": "PNG/256x256/spherical_falloff.png"
+      }
+    },
+    {
+      "id": "tip_falloff",
+      "name": "Tip Falloff",
+      "category": "Falloff_Types",
+      "availability": "current",
+      "svg": "SVG/tip_falloff.svg",
+      "png": {
+        "16": "PNG/16x16/tip_falloff.png",
+        "24": "PNG/24x24/tip_falloff.png",
+        "32": "PNG/32x32/tip_falloff.png",
+        "48": "PNG/48x48/tip_falloff.png",
+        "64": "PNG/64x64/tip_falloff.png",
+        "128": "PNG/128x128/tip_falloff.png",
+        "256": "PNG/256x256/tip_falloff.png"
+      }
+    },
+    {
+      "id": "circle_brush",
+      "name": "Circle Brush",
+      "category": "Brush_Types",
+      "availability": "current",
+      "svg": "SVG/circle_brush.svg",
+      "png": {
+        "16": "PNG/16x16/circle_brush.png",
+        "24": "PNG/24x24/circle_brush.png",
+        "32": "PNG/32x32/circle_brush.png",
+        "48": "PNG/48x48/circle_brush.png",
+        "64": "PNG/64x64/circle_brush.png",
+        "128": "PNG/128x128/circle_brush.png",
+        "256": "PNG/256x256/circle_brush.png"
+      }
+    },
+    {
+      "id": "alpha_brush",
+      "name": "Alpha Brush",
+      "category": "Brush_Types",
+      "availability": "current",
+      "svg": "SVG/alpha_brush.svg",
+      "png": {
+        "16": "PNG/16x16/alpha_brush.png",
+        "24": "PNG/24x24/alpha_brush.png",
+        "32": "PNG/32x32/alpha_brush.png",
+        "48": "PNG/48x48/alpha_brush.png",
+        "64": "PNG/64x64/alpha_brush.png",
+        "128": "PNG/128x128/alpha_brush.png",
+        "256": "PNG/256x256/alpha_brush.png"
+      }
+    },
+    {
+      "id": "pattern_brush",
+      "name": "Pattern Brush",
+      "category": "Brush_Types",
+      "availability": "current",
+      "svg": "SVG/pattern_brush.svg",
+      "png": {
+        "16": "PNG/16x16/pattern_brush.png",
+        "24": "PNG/24x24/pattern_brush.png",
+        "32": "PNG/32x32/pattern_brush.png",
+        "48": "PNG/48x48/pattern_brush.png",
+        "64": "PNG/64x64/pattern_brush.png",
+        "128": "PNG/128x128/pattern_brush.png",
+        "256": "PNG/256x256/pattern_brush.png"
+      }
+    },
+    {
+      "id": "add_layer",
+      "name": "Add Layer",
+      "category": "Paint_Tools",
+      "availability": "current",
+      "svg": "SVG/add_layer.svg",
+      "png": {
+        "16": "PNG/16x16/add_layer.png",
+        "24": "PNG/24x24/add_layer.png",
+        "32": "PNG/32x32/add_layer.png",
+        "48": "PNG/48x48/add_layer.png",
+        "64": "PNG/64x64/add_layer.png",
+        "128": "PNG/128x128/add_layer.png",
+        "256": "PNG/256x256/add_layer.png"
+      }
+    },
+    {
+      "id": "remove_layer",
+      "name": "Remove Layer",
+      "category": "Paint_Tools",
+      "availability": "current",
+      "svg": "SVG/remove_layer.svg",
+      "png": {
+        "16": "PNG/16x16/remove_layer.png",
+        "24": "PNG/24x24/remove_layer.png",
+        "32": "PNG/32x32/remove_layer.png",
+        "48": "PNG/48x48/remove_layer.png",
+        "64": "PNG/64x64/remove_layer.png",
+        "128": "PNG/128x128/remove_layer.png",
+        "256": "PNG/256x256/remove_layer.png"
+      }
+    },
+    {
+      "id": "slope_layer",
+      "name": "Slope Layer",
+      "category": "Paint_Tools",
+      "availability": "current",
+      "svg": "SVG/slope_layer.svg",
+      "png": {
+        "16": "PNG/16x16/slope_layer.png",
+        "24": "PNG/24x24/slope_layer.png",
+        "32": "PNG/32x32/slope_layer.png",
+        "48": "PNG/48x48/slope_layer.png",
+        "64": "PNG/64x64/slope_layer.png",
+        "128": "PNG/128x128/slope_layer.png",
+        "256": "PNG/256x256/slope_layer.png"
+      }
+    },
+    {
+      "id": "height_layer",
+      "name": "Height Layer",
+      "category": "Paint_Tools",
+      "availability": "current",
+      "svg": "SVG/height_layer.svg",
+      "png": {
+        "16": "PNG/16x16/height_layer.png",
+        "24": "PNG/24x24/height_layer.png",
+        "32": "PNG/32x32/height_layer.png",
+        "48": "PNG/48x48/height_layer.png",
+        "64": "PNG/64x64/height_layer.png",
+        "128": "PNG/128x128/height_layer.png",
+        "256": "PNG/256x256/height_layer.png"
+      }
+    },
+    {
+      "id": "height_slope_layer",
+      "name": "Height Slope Layer",
+      "category": "Paint_Tools",
+      "availability": "current",
+      "svg": "SVG/height_slope_layer.svg",
+      "png": {
+        "16": "PNG/16x16/height_slope_layer.png",
+        "24": "PNG/24x24/height_slope_layer.png",
+        "32": "PNG/32x32/height_slope_layer.png",
+        "48": "PNG/48x48/height_slope_layer.png",
+        "64": "PNG/64x64/height_slope_layer.png",
+        "128": "PNG/128x128/height_slope_layer.png",
+        "256": "PNG/256x256/height_slope_layer.png"
+      }
+    },
+    {
+      "id": "cell_grid",
+      "name": "Cell Grid",
+      "category": "Grid_Toggles",
+      "availability": "current",
+      "svg": "SVG/cell_grid.svg",
+      "png": {
+        "16": "PNG/16x16/cell_grid.png",
+        "24": "PNG/24x24/cell_grid.png",
+        "32": "PNG/32x32/cell_grid.png",
+        "48": "PNG/48x48/cell_grid.png",
+        "64": "PNG/64x64/cell_grid.png",
+        "128": "PNG/128x128/cell_grid.png",
+        "256": "PNG/256x256/cell_grid.png"
+      }
+    },
+    {
+      "id": "component_grid",
+      "name": "Component Grid",
+      "category": "Grid_Toggles",
+      "availability": "current",
+      "svg": "SVG/component_grid.svg",
+      "png": {
+        "16": "PNG/16x16/component_grid.png",
+        "24": "PNG/24x24/component_grid.png",
+        "32": "PNG/32x32/component_grid.png",
+        "48": "PNG/48x48/component_grid.png",
+        "64": "PNG/64x64/component_grid.png",
+        "128": "PNG/128x128/component_grid.png",
+        "256": "PNG/256x256/component_grid.png"
+      }
+    }
+  ]
+}

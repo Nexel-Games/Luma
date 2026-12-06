@@ -42,6 +42,7 @@ struct MeshRendererComponent {
     // Static mesh asset as a virtual path ("/Game/.../SM_Rock"); empty draws
     // `primitive`. Saved with the scene, like the material slots.
     std::string mesh;
+    bool skeletal = false;
 
     // Material overrides, one per mesh section, as virtual asset paths
     // (/Game/...). An empty or missing slot uses the mesh's own material for
@@ -49,8 +50,234 @@ struct MeshRendererComponent {
     // mesh's section count are kept (a mesh swap may need them) but unused.
     std::vector<std::string> materials;
 
+    // Extra skeletal mesh assets rendered as parts of the same actor. They
+    // share this entity's transform and animation player.
+    std::vector<std::string> additionalSkeletalMeshes;
+
+    // Lumenite GI participation
+    bool affectGI = true;
+    f32 emissiveGIBoost = 1.0f;
+
     // Check if using mesh asset or primitive
     bool UsesMeshAsset() const { return !mesh.empty(); }
+};
+
+// Landscape asset blending (opt-in): add this to a mesh so that where it meets
+// the ground, its surface inherits the landscape's and it looks embedded rather
+// than placed on top. The editor compiles a blended variant of the mesh's
+// material; the contact mask uses world height from the landscape surface cache.
+// A game without terrain simply never adds this component.
+struct LandscapeAssetBlendComponent {
+    f32 distance = 0.75f;      // metres of vertical gap the blend fades over
+    f32 strength = 0.76f;      // maximum blend toward the landscape (0..1)
+    f32 falloff = 2.0f;        // higher hugs the ground more tightly
+    bool baseColor = true;     // blend channels
+    bool roughness = true;
+    // Fallback surface the base blends toward where the terrain texture is not
+    // available (off the landscape footprint).
+    Math::Vec3 terrainColor{0.45f, 0.38f, 0.30f};
+};
+
+// Editable height-field terrain. Heights are stored in row-major vertex order;
+// the editor rebuilds the render mesh after a sculpt stroke. Keeping the source
+// samples in the scene makes landscapes portable and deterministically editable.
+// A paint/target layer of the landscape (Unreal: Landscape Layer Info). The
+// names follow the landscape material's layers (Grass, Rock, Snow, ...).
+struct LandscapeLayer {
+    std::string name = "Base";
+    std::string material;  // optional layer material / layer info asset (virtual path)
+    bool visible = true;
+};
+
+// A landscape (Unreal's ALandscape + its streaming proxies), modelled on the
+// Unreal component/section layout: `componentsX * componentsY` components of
+// `sectionSize x sectionSize` quads, one shared heightmap of
+// (componentsX * sectionSize + 1) x (componentsY * sectionSize + 1) u16 samples.
+// Components are grouped into World Partition streaming proxies of
+// `gridSize x gridSize` components; proxies further than streamingDistance
+// from the viewer are not resident. Heights live in the level (encoded text),
+// as Unreal keeps landscape data in the level's packages.
+struct LandscapeComponent {
+    u32 sectionSize = 63;            // quads per component side (7, 15, 31, 63, 127, 255)
+    u32 componentsX = 8;             // components along X
+    u32 componentsY = 8;             // components along Z
+    f32 quadSize = 1.0f;             // metres per quad (Unreal Scale X/Y = 100)
+    f32 heightScale = 256.0f;        // metres for the full positive height range (Scale Z = 100)
+    u32 gridSize = 2;                // World Partition Grid Size: components per proxy side
+    u32 regionSize = 16;             // World Partition Region Size (components)
+    f32 streamingDistance = 1024.0f; // proxies beyond this (metres) unload
+    std::string material;            // landscape material (virtual path, "" = default)
+    std::string heightData;          // TerrainIO::EncodeHeights of the u16 heightmap
+    std::vector<LandscapeLayer> layers;  // hand-painted weight layers (none until added)
+    u64 revision = 1;                // transient mesh invalidation counter
+
+    u32 VertsX() const { return componentsX * sectionSize + 1; }
+    u32 VertsY() const { return componentsY * sectionSize + 1; }
+    f32 ExtentX() const { return static_cast<f32>(componentsX * sectionSize) * quadSize; }
+    f32 ExtentY() const { return static_cast<f32>(componentsY * sectionSize) * quadSize; }
+};
+
+// How a clip's root (hips) locomotion is handled:
+//   None     - play as authored; a "with motion" clip slides the character
+//              forward in place (the old behaviour).
+//   InPlace  - strip the hips' horizontal travel so the clip animates on the
+//              spot (for clips driven by a controller or motion matching).
+//   Drive    - strip it from the pose and move the actor by it, so the
+//              animation itself walks the character (root motion).
+enum class RootMotionMode : u8 { None, InPlace, Drive };
+
+struct AnimationPlayerComponent {
+    std::string clip;
+    bool playing = false;
+    bool looping = true;
+    f32 speed = 1.0f;
+    f64 timeSeconds = 0.0;
+    RootMotionMode rootMotion = RootMotionMode::None;
+};
+
+// Assigns a compiled Animation Blueprint asset to a skeletal mesh actor.  The
+// editor owns the preview instance; only stable authoring settings are saved
+// with the scene.
+struct AnimationBlueprintComponent {
+    std::string blueprint;
+    bool playing = true;
+    f32 speed = 1.0f;
+};
+
+// Minimal player-driven locomotion for a skeletal actor. Input is supplied by
+// the active platform/game layer; the transient axes are deliberately not
+// serialized with a scene.
+struct CharacterControllerComponent {
+    bool playerControlled = true;
+    f32 moveSpeed = 3.5f;
+    std::string speedParameter = "Speed";
+    std::string movingParameter = "IsMoving";
+    f32 inputForward = 0.0f;
+    f32 inputRight = 0.0f;
+};
+
+// Navigation authoring and runtime components. Their reflected fields are
+// serialized with the scene; generated navigation remains scene-derived.
+struct NavMeshBoundsVolumeComponent {
+    Math::Vec3 boundsExtent{10.0f, 5.0f, 10.0f};
+    bool enabled = true;
+    bool buildOnLoad = true;
+    bool autoRebuild = true;
+    f32 cellSize = 0.20f;
+    f32 agentRadius = 0.35f;
+    f32 agentHeight = 1.8f;
+    f32 maxStepHeight = 0.35f;
+    f32 maxWalkableSlopeDegrees = 45.0f;
+    bool showBounds = true;
+    bool showNavigationMesh = true;
+};
+
+struct NavigationModifierComponent {
+    Math::Vec3 boundsExtent{1.0f, 1.0f, 1.0f};
+    bool enabled = true;
+    bool excludeFromNavigation = false;
+    f32 traversalCostMultiplier = 1.0f;
+    f32 enteringCost = 0.0f;
+};
+
+struct NavigationObstacleComponent {
+    Math::Vec3 boundsExtent{0.5f, 0.5f, 0.5f};
+    bool enabled = true;
+    bool dynamicObstacle = false;
+    bool carveNavigation = true;
+    f32 updateInterval = 0.25f;
+};
+
+// Connects two otherwise disconnected regions for jumps, doors, ladders, or
+// scripted traversal. The link is included in the same generated data set as
+// obstacle geometry, so regular path queries naturally select it.
+struct NavigationLinkComponent {
+    Math::Vec3 startOffset{-1.0f, 0.0f, 0.0f};
+    Math::Vec3 endOffset{1.0f, 0.0f, 0.0f};
+    bool enabled = true;
+    bool bidirectional = true;
+    f32 traversalCost = 1.0f;
+};
+
+enum class NavigationMovementStatus : u8 { Idle, PathPending, Moving, Paused, Repathing, Completed, Failed, Aborted };
+
+struct NavigationAgentComponent {
+    f32 agentRadius = 0.35f;
+    f32 agentHeight = 1.8f;
+    f32 maxStepHeight = 0.35f;
+    f32 maxWalkableSlopeDegrees = 45.0f;
+    f32 maxMovementSpeed = 3.5f;
+    f32 acceleration = 8.0f;
+    f32 deceleration = 10.0f;
+    f32 turnSpeed = 540.0f;
+    f32 acceptanceRadius = 0.15f;
+    bool allowPartialPath = false;
+    bool autoRepath = true;
+    f32 repathInterval = 0.5f;
+    bool enableAvoidance = true;
+    f32 avoidanceRadius = 0.7f;
+    f32 avoidancePriority = 0.5f;
+    // Runtime state (intentionally omitted from serialized authoring behavior).
+    Math::Vec3 currentDestination{};
+    NavigationMovementStatus movementStatus = NavigationMovementStatus::Idle;
+    bool hasValidPath = false;
+    f32 remainingDistance = 0.0f;
+    std::vector<Math::Vec3> pathPoints;  // transient, generated per request
+    bool moveRequested = false;
+};
+
+struct PathFollowingComponent {
+    bool paused = false;
+    u32 currentWaypoint = 0;
+    f32 stuckTimeout = 2.0f;
+    f32 secondsWithoutProgress = 0.0f;
+    f32 lastRemainingDistance = 0.0f;
+};
+
+// A transient editor/runtime pose supplied by an AnimationInstance. It is
+// consumed by the skeletal scene bridge and is not serialized with scenes.
+struct AnimationPoseOverrideComponent {
+    std::vector<Math::Mat4> localTransforms;
+};
+
+// Editor-visible node in an imported skeletal hierarchy. The joint index maps
+// this scene node back to the immutable skeleton asset used by skinning.
+struct SkeletonJointComponent {
+    std::string skeletonAsset;
+    u32 jointIndex = 0;
+    bool overrideAnimation = false;
+};
+
+enum class CanvasRenderMode : u8 { ScreenSpaceOverlay, ScreenSpaceCamera, WorldSpace };
+enum class CanvasScaleMode : u8 { ConstantPixelSize, ScaleWithScreenSize, ConstantPhysicalSize };
+enum class CanvasLifetime : u8 { Scene, Owner, Persistent };
+enum class CanvasInputPolicy : u8 { PassThrough, Receive, BlockGameplay };
+
+// Serialized scene configuration for a Canvas. The live Canvas Instance handle
+// is owned by the runtime UI scene service and is intentionally not stored here.
+struct CanvasComponent {
+    std::string asset;        // virtual path to a .lcanvas asset; empty = unsaved document
+    CanvasRenderMode renderMode = CanvasRenderMode::ScreenSpaceOverlay;
+    CanvasScaleMode scaleMode = CanvasScaleMode::ScaleWithScreenSize;
+    CanvasLifetime lifetime = CanvasLifetime::Scene;
+    CanvasInputPolicy inputPolicy = CanvasInputPolicy::Receive;
+    std::string targetCamera; // stable scene reference boundary; resolved by the runtime service
+    i32 sortOrder = 0;
+    bool instantiateOnStart = true;
+    bool visibleOnStart = true;
+    bool updateWhilePaused = false;
+    f32 pixelsPerUnit = 100.0f;
+};
+
+// Assigns an XGraph Blueprint (.lxgraph) to an actor. The XGraph scene system
+// loads and compiles the asset when play begins and drives its BeginPlay /
+// Tick / Fixed Tick / EndPlay entry points with this entity as the owner; the
+// component itself is pure authoring data.
+struct XGraphComponent {
+    std::string graph;             // XGraph Blueprint asset virtual path (no extension)
+    bool enabled = true;           // run the graph at all
+    bool runOnBeginPlay = true;    // fire BeginPlay entries when play starts
+    bool runOnTick = true;         // fire Tick entries every frame
 };
 
 // A camera. Its position/orientation come from the entity's Transform; this
@@ -83,7 +310,7 @@ struct CameraComponent {
 // scene's sun: the scene builder uses its direction/color/intensity + disk
 // settings to drive the sky atmosphere, the sun disk, and the directional
 // light in every renderer (forward + deferred).
-enum class LightType { Directional, Point, Spot, Tube };
+enum class LightType { Directional, Point, Spot, Tube, Rect };
 
 struct LightComponent {
     LightType type = LightType::Directional;
@@ -100,7 +327,18 @@ struct LightComponent {
     // --- Attenuation (point/spot/tube; physical inverse-square falloff) ---
     f32 attenuationRadius = 14.0f;  // radius where the light reaches zero
     f32 attenuationPower = 2.0f;    // falloff exponent (2 = inverse square)
-    f32 length = 2.0f;              // tube: emitter length (world units)
+    f32 length = 2.52f;             // tube/rect: emitter length (world units)
+
+    // --- Area shape (LTC). Small defaults so a tube/area light reads correctly;
+    //     set sourceRadius to 0 for a hard point light. ---
+    f32 sourceRadius = 0.1f;        // point/spot: sphere radius; tube: tube radius
+    f32 rectWidth = 1.0f;           // rect area light: width (world units)
+    f32 rectHeight = 1.0f;          // rect area light: height (world units)
+
+    // One-sided emission: point/tube lights emit only into the hemisphere the
+    // entity faces (local +Z, the Inspector Direction), instead of all around.
+    // Lets a tube/point light focus its light in a direction (ceiling fixture).
+    bool oneSided = false;
 
     // --- Shadows ---
     bool castShadows = true;
@@ -113,6 +351,10 @@ struct LightComponent {
     i32 cascadeCount = 4;        // 1..4 frustum-split cascades
     f32 shadowDistance = 80.0f;  // max world distance the cascades cover
     f32 cascadeSplitLambda = 0.6f;  // 0 = uniform splits, 1 = logarithmic
+
+    // --- Lumenite GI ---
+    bool affectGI = true;
+    f32 indirectLightingIntensity = 1.0f;
 };
 
 // Drives the world's sky/atmosphere and ambient lighting. Attached by default
@@ -220,7 +462,7 @@ struct PostProcessComponent {
     bool colorGradingEnabled = false;
     f32 colorGradingSaturation = 1.0f;
     f32 colorGradingContrast = 1.0f;
-    f32 colorGradingGamma = 2.2f;
+    f32 colorGradingGamma = 1.0f;  // 1.0 = neutral (enabling grading is a no-op until adjusted)
     Math::Vec3 colorGradingTint{1.0f, 1.0f, 1.0f};  // color multiply
     f32 colorGradingTemperature = 0.0f;   // -1..1 (blue..yellow shift)
     f32 colorGradingTintStrength = 0.0f;  // 0..1 strength of the tint
@@ -230,6 +472,10 @@ struct PostProcessComponent {
     f32 vignetteIntensity = 0.4f;  // strength (0 = off, 1 = full black edges)
     f32 vignetteRadius = 0.5f;     // inner radius where vignette starts
     f32 vignetteFalloff = 0.5f;    // smoothness of the falloff
+
+    // --- Lumenite Global Illumination ---
+    bool lumeniteGIEnabled = true;
+    f32 lumeniteIndirectIntensity = 1.0f;
     Math::Vec3 vignetteColor{0.0f, 0.0f, 0.0f};  // edge color
 
     // --- Chromatic Aberration ---
@@ -245,61 +491,6 @@ struct PostProcessComponent {
     bool lensFlaresEnabled = false;
     f32 lensFlaresIntensity = 1.0f;
     f32 lensFlaresThreshold = 5.0f; // brightness threshold
-};
-
-// --- Physics -------------------------------------------------------------------
-// Authoring data for the CRXSH physics runtime. These are plain data: the
-// physics scene system (Engine/CRXSH) reads them at play start, builds a world,
-// steps it, and writes poses back to the Transform. Keeping them here (rather
-// than in the physics module) lets them register like any other built-in
-// component without the Scene module depending on the physics engine.
-
-enum class PhysicsBodyType : u8 {
-    Static,     // never moves (infinite mass) — the world geometry
-    Dynamic,    // fully simulated: gravity, collisions, forces
-    Kinematic,  // moved only by its transform/velocity; pushes dynamics
-};
-
-// A rigid body. Requires a Collider on the same entity to take part in
-// collisions. Without a RigidBody, a Collider acts as a static body.
-struct RigidBodyComponent {
-    PhysicsBodyType bodyType = PhysicsBodyType::Dynamic;
-    f32 mass = 1.0f;                 // kg (used for Dynamic bodies)
-    f32 linearDamping = 0.01f;       // velocity decay per second
-    f32 angularDamping = 0.05f;
-    f32 gravityScale = 1.0f;         // multiplies world gravity
-    bool useGravity = true;
-
-    // Initial velocities applied when play begins (world space).
-    Math::Vec3 initialLinearVelocity{0.0f, 0.0f, 0.0f};
-    Math::Vec3 initialAngularVelocity{0.0f, 0.0f, 0.0f};
-
-    // Degrees of freedom to lock (world axes).
-    bool freezePositionX = false, freezePositionY = false, freezePositionZ = false;
-    bool freezeRotationX = false, freezeRotationY = false, freezeRotationZ = false;
-};
-
-enum class ColliderShape : u8 { Box, Sphere, Capsule, Convex };
-
-// A collision shape attached to an entity. Shape dimensions are in local space
-// and scaled by the entity's Transform scale at play start.
-struct ColliderComponent {
-    ColliderShape shape = ColliderShape::Box;
-
-    Math::Vec3 halfExtents{0.5f, 0.5f, 0.5f};  // Box
-    f32 radius = 0.5f;                          // Sphere / Capsule
-    f32 halfHeight = 0.5f;                      // Capsule (segment half length, +/-Y)
-    Math::Vec3 offset{0.0f, 0.0f, 0.0f};        // shape offset from the entity origin
-
-    // Convex hull vertices in local space (Convex shape). Empty => the physics
-    // system falls back to the halfExtents box corners.
-    std::vector<Math::Vec3> convexPoints;
-
-    // Contact material.
-    f32 friction = 0.5f;      // 0 = frictionless
-    f32 restitution = 0.0f;   // 0 = inelastic, 1 = fully elastic bounce
-
-    bool isTrigger = false;   // reports overlaps without solving contacts
 };
 
 }  // namespace Luma

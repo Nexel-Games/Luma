@@ -1,0 +1,40 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+#include "ParticleCommon.glsl"
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) buffer ParticleBuffer {
+    GpuParticle particles[];
+};
+
+layout(std430, set = 0, binding = 1) readonly buffer AliveInBuffer {
+    uint aliveIn[];
+};
+
+layout(push_constant) uniform CollisionParams {
+    vec4 planeNormalD;         // xyz = plane normal, w = plane D
+    vec4 response;             // x = restitution, y = friction, z = radius, w = aliveCount
+} params;
+
+void main() {
+    uint idx = gl_GlobalInvocationID.x;
+    uint count = uint(params.response.w + 0.5);
+    if (idx >= count) return;
+
+    uint pIdx = aliveIn[idx];
+    GpuParticle p = particles[pIdx];
+    vec3 n = normalize(params.planeNormalD.xyz);
+    float dist = dot(p.positionAge.xyz, n) + params.planeNormalD.w - params.response.z;
+    if (dist < 0.0) {
+        p.positionAge.xyz -= n * dist;
+        float vn = dot(p.velocityLife.xyz, n);
+        if (vn < 0.0) {
+            vec3 vt = p.velocityLife.xyz - n * vn;
+            p.velocityLife.xyz = vt * (1.0 - params.response.y) - n * (vn * params.response.x);
+            p.custom0.w += 1.0;  // collision count
+        }
+        particles[pIdx] = p;
+    }
+}

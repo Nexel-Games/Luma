@@ -7,6 +7,7 @@
 #include <map>
 
 #include "Luma/Slate/Menu.h"
+#include "Luma/Slate/Icons.h"
 
 namespace Luma::GraphEditor {
 
@@ -407,9 +408,17 @@ void GraphEditorWidget::DrawNode(Context& ui, const NodeView& n, const NodeGeome
     ui.Panel({header.x + 2.0f, header.y, header.w - 4.0f, 1.0f}, Color::RGBA(255, 255, 255, 90));
     ui.Panel({r.x, header.Bottom(), r.w, 1.0f}, Color::RGBA(0, 0, 0, 200));
     if (text) {
-        const f32 tx = header.x + 9.0f;
+        const bool hasIcon = n.icon != Slate::Icon::None;
+        const f32 iconSize = std::clamp(16.0f * z, 8.0f, 16.0f);
+        const f32 tx = header.x + (hasIcon ? 29.0f * z : 9.0f);
         const f32 ty = header.y + std::max((m.headerH * z - font.LineHeight()) * 0.5f, 1.0f);
         ui.PushClip(header);
+        if (hasIcon) {
+            const Rect iconRect{header.x + 7.0f * z,
+                                header.y + (header.h - iconSize) * 0.5f,
+                                iconSize, iconSize};
+            Slate::DrawIcon(ui, iconRect, n.icon, Color::RGB(255, 255, 255));
+        }
         ui.drawList().AddText(font, {tx + 1.0f, ty + 1.0f}, n.title, Color::RGBA(0, 0, 0, 160));  // drop shadow
         ui.drawList().AddText(font, {tx, ty}, n.title, Color::RGB(245, 245, 245));
         if (!n.subtitle.empty())
@@ -529,13 +538,24 @@ void GraphEditorWidget::HandleKeys(Context& ui, Vec2 mouseGraph) {
 void GraphEditorWidget::HandleInput(Context& ui, const Rect& rect, const std::vector<NodeView>& nodes) {
     const Vec2 mouse = ui.mouse();
     const Vec2 mg = m_view.ToGraph(mouse, m_origin);
-    m_hovered = rect.Contains(mouse) && !ui.inputBlocked() && !m_exclusion.Contains(mouse);
+    const bool excluded = m_exclusion.Contains(mouse);
+    m_hovered = rect.Contains(mouse) && !ui.inputBlocked() && !excluded;
     m_exclusion = {};
     m_hoverWire.reset();
 
     // Palette drops.
-    if (const Slate::DragPayload* drop = ui.AcceptDrop(rect, kActionDragType)) {
-        m_controller.SpawnAction(drop->data, mg);
+    if (!excluded) {
+        if (const Slate::DragPayload* drop = ui.AcceptDrop(rect, kActionDragType)) {
+            m_controller.SpawnAction(drop->data, mg);
+        }
+        std::vector<std::string> dropTypes{"asset/animation"};
+        for (auto& type : m_controller.Model().DropTypes())
+            if (std::find(dropTypes.begin(), dropTypes.end(), type) == dropTypes.end())
+                dropTypes.push_back(std::move(type));
+        for (const auto& type : dropTypes) {
+            if (const Slate::DragPayload* drop = ui.AcceptDrop(rect, type))
+                m_controller.DropAsset(type, drop->data, mg);
+        }
     }
 
     if (m_paletteOpen) return;  // the popup palette owns input while open
@@ -554,6 +574,19 @@ void GraphEditorWidget::HandleInput(Context& ui, const Rect& rect, const std::ve
                     ui.Tooltip(Context::ID(m_id + ".pin." + std::to_string(n.id) + "." + std::to_string(hover.pin->index) +
                                            (hover.pin->dir == PinDir::Input ? "i" : "o")),
                                {s.x - 8.0f, s.y - 8.0f, 16.0f, 16.0f}, pins[hover.pin->index].tooltip);
+                }
+            }
+        }
+        if (hover.node) {
+            for (const NodeView& n : nodes) {
+                if (n.id == hover.node && !n.tooltip.empty()) {
+                    const Rect nodeRect = LayoutNode(n, m_controller.Metrics()).body;
+                    const Vec2 center{nodeRect.x + nodeRect.w * 0.5f,
+                                     nodeRect.y + nodeRect.h * 0.5f};
+                    const Vec2 s = m_view.ToScreen(center, m_origin);
+                    ui.Tooltip(Context::ID(m_id + ".node." + std::to_string(n.id)),
+                               {s.x - 10.0f, s.y - 10.0f, 20.0f, 20.0f}, n.tooltip);
+                    break;
                 }
             }
         }
@@ -609,6 +642,11 @@ void GraphEditorWidget::HandleInput(Context& ui, const Rect& rect, const std::ve
                         if (n.id == m_resizing) m_resizeStartSize = n.size;
                 } else if (m_pressHit.node) {
                     const NodeId id = m_pressHit.node;
+                    if (ui.mouseDoubleClicked(0) && m_controller.Model().OpenNode(id)) {
+                        m_controller.ClearSelection();
+                        m_mode = Mode::None;
+                        return;
+                    }
                     if (ui.ctrlDown()) {
                         m_controller.Sel().Toggle(id);
                     } else if (ui.shiftDown()) {

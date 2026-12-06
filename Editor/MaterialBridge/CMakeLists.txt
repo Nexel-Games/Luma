@@ -13,7 +13,7 @@ target_include_directories(LumaMaterialBridge
 
 target_link_libraries(LumaMaterialBridge
     PUBLIC Luma::Core Luma::Math Luma::RHI Luma::Scene Luma::Asset Luma::Material Luma::ShaderCompiler Luma::Jobs
-        Luma::MaterialCompiler
+        Luma::MaterialCompiler Luma::Rig
     PRIVATE Luma::Mesh)
 
 # Generated material shaders #include the engine's pass templates.

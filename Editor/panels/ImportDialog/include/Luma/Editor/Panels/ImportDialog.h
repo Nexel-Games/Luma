@@ -3,6 +3,7 @@
 #include <filesystem>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "Luma/AssetImport/ImportSession.h"
@@ -14,8 +15,19 @@ namespace Luma::Editor::Panels {
 // Modal import window. The session is owned by the caller and must outlive Close.
 class ImportDialog {
 public:
+    struct SkeletonAssetOption {
+        std::string label;
+        std::string path;
+        // Legacy references may point at a skeletal mesh that owns this rig.
+        // Resolve those values to the actual skeleton asset when drawing import settings.
+        std::vector<std::string> aliases;
+    };
+
     void Open(Import::ImportSession* session, std::filesystem::path destFolder,
               std::string destVirtualPath, bool reimport);
+    void SetSkeletonAssets(std::vector<SkeletonAssetOption> assets) {
+        m_skeletonAssets = std::move(assets);
+    }
     bool IsOpen() const { return m_open; }
 
     enum class Action { None, Import, ImportAll, Cancel };
@@ -47,7 +59,8 @@ private:
                                        const std::vector<Import::NodeId>& ids);
     static void Apply(Import::ImportScene& scene, const std::vector<Import::NodeId>& ids, bool enabled);
     static std::string CategoryFor(Import::NodeKind kind);
-    static bool ShowCategory(const std::string& category, int meshes, int textures, int sounds);
+    static bool ShowCategory(const std::string& category, int meshes, int textures, int sounds,
+                             int animations);
 
     Import::ImportSession* m_session = nullptr;
     std::filesystem::path m_dest;
@@ -61,6 +74,7 @@ private:
     std::vector<std::string> m_presetNames;
     std::unordered_map<std::string, bool> m_expanded;
     std::unordered_map<std::string, bool> m_categoryOpen;
+    std::vector<SkeletonAssetOption> m_skeletonAssets;
     Import::NodeId m_selected = Import::kNone;
     std::string m_scrollCategory;
     f32 m_treeScroll = 0.0f;

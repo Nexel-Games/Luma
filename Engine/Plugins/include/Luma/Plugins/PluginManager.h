@@ -138,7 +138,10 @@ private:
 
     void Resolve();
     bool MayRunOn(PluginKind kind, PluginHostKind host) const;
-    void MarkUnavailable(Slot& slot, std::string message);
+    // `expected` marks a benign, normal reason (e.g. an Editor-only plugin in a
+    // Runtime host): the diagnostic is still recorded, but logged quietly to the
+    // engine log instead of surfacing as a user-facing error.
+    void MarkUnavailable(Slot& slot, std::string message, bool expected = false);
     void RollbackFailed(Slot& slot, std::string message);
     std::vector<std::string> DependentsOf(std::string_view id) const;
     std::set<std::string> TransitiveDependents(std::string_view id) const;

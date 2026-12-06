@@ -1,5 +1,8 @@
 #include "Luma/Scene/Hierarchy.h"
 
+#include "Luma/Math/Transform.h"
+#include "Luma/Scene/Components.h"
+
 namespace Luma {
 
 Entity ParentOf(const Scene& scene, Entity entity) {
@@ -52,6 +55,48 @@ bool SetParent(Scene& scene, Entity child, Entity parent) {
         return true;
     }
     scene.Registry().emplace_or_replace<HierarchyComponent>(child, HierarchyComponent{parent});
+    return true;
+}
+
+Math::Mat4 SkeletonJointWorldMatrix(const Scene& scene, Entity joint) {
+    if (!scene.IsValid(joint) ||
+        !scene.Registry().all_of<TransformComponent, SkeletonJointComponent>(joint)) {
+        return Math::Mat4::Identity();
+    }
+    const Math::Mat4 local = scene.Registry().get<TransformComponent>(joint).Matrix();
+    const Entity parent = ParentOf(scene, joint);
+    if (!scene.IsValid(parent) || !scene.Registry().all_of<TransformComponent>(parent)) {
+        return local;
+    }
+    if (scene.Registry().all_of<SkeletonJointComponent>(parent)) {
+        return SkeletonJointWorldMatrix(scene, parent) * local;
+    }
+    return scene.Registry().get<TransformComponent>(parent).Matrix() * local;
+}
+
+bool SetSkeletonJointWorldMatrix(Scene& scene, Entity joint, const Math::Mat4& worldMatrix) {
+    if (!scene.IsValid(joint) ||
+        !scene.Registry().all_of<TransformComponent, SkeletonJointComponent>(joint)) {
+        return false;
+    }
+    Math::Mat4 local = worldMatrix;
+    const Entity parent = ParentOf(scene, joint);
+    if (scene.IsValid(parent) && scene.Registry().all_of<TransformComponent>(parent)) {
+        const Math::Mat4 parentWorld =
+            scene.Registry().all_of<SkeletonJointComponent>(parent)
+                ? SkeletonJointWorldMatrix(scene, parent)
+                : scene.Registry().get<TransformComponent>(parent).Matrix();
+        local = Math::Inverse(parentWorld) * worldMatrix;
+    }
+
+    TransformComponent updated;
+    Math::Quat rotation;
+    if (!Math::DecomposeTRS(local, updated.position, rotation, updated.scale)) {
+        return false;
+    }
+    updated.rotationEuler = Math::EulerYXZDegrees(rotation);
+    scene.Registry().replace<TransformComponent>(joint, updated);
+    scene.Registry().get<SkeletonJointComponent>(joint).overrideAnimation = true;
     return true;
 }
 

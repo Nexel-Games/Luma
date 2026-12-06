@@ -2,19 +2,22 @@
 #include "Luma/AssetImport/Pipelines/ImportPlan.h"
 
 #include "Luma/AssetImport/Pipelines/AudioPipeline.h"
+#include "Luma/AssetImport/Pipelines/AnimationPipeline.h"
 #include "Luma/AssetImport/Pipelines/CommonPipeline.h"
 #include "Luma/AssetImport/Pipelines/MaterialPipeline.h"
 #include "Luma/AssetImport/Pipelines/MeshPipeline.h"
 #include "Luma/AssetImport/Pipelines/TexturePipeline.h"
+#include "Luma/AssetImport/ImportMetadata.h"
 
 #include <cctype>
+#include <unordered_map>
 #include <unordered_set>
 
 namespace Luma::Import {
 
 bool EnabledMeshUses(const ImportScene& scene, NodeId material) {
     for (const ImportNode& node : scene.nodes) {
-        if (node.kind != NodeKind::Mesh || !node.enabled) {
+        if ((node.kind != NodeKind::Mesh && node.kind != NodeKind::SkeletalMesh) || !node.enabled) {
             continue;
         }
         for (NodeId id : node.meshMaterials) {
@@ -34,7 +37,8 @@ bool MaterialUsesTexture(const MaterialDesc& material, NodeId texture) {
 
 bool TextureIsStandalone(const ImportScene& scene, const ImportNode& texture) {
     for (const ImportNode& node : scene.nodes) {
-        if (node.kind == NodeKind::Mesh && node.parent == texture.parent) {
+        if ((node.kind == NodeKind::Mesh || node.kind == NodeKind::SkeletalMesh) &&
+            node.parent == texture.parent) {
             return false;
         }
     }
@@ -63,7 +67,15 @@ bool PathExists(const std::filesystem::path& file) {
     return std::filesystem::exists(file, error);
 }
 
-void ApplyConflicts(ImportPlan& plan, const SettingsBlock& common, const SettingsBlock& materials) {
+AssetId PlannedAssetId(const std::filesystem::path& file) {
+    if (const auto metadata = ReadMetadata(file); metadata && metadata->guid.IsValid()) {
+        return metadata->guid;
+    }
+    return MakeAssetIdFromKey(std::filesystem::absolute(file).string());
+}
+
+void ApplyConflicts(ImportPlan& plan, const ImportScene& scene, const SettingsBlock& common,
+                    const SettingsBlock& materials, const SettingsBlock& animations) {
     const ConflictPolicy policy = PolicyFrom(common.GetString("conflict"));
     const bool reuseExisting = materials.GetString("materialMode") == "Use Existing";
     std::unordered_set<std::string> taken;
@@ -88,6 +100,43 @@ void ApplyConflicts(ImportPlan& plan, const SettingsBlock& common, const Setting
             request.exists = PathExists(request.destFile);
         }
         taken.insert(request.destFile.generic_string());
+    }
+
+    std::unordered_map<NodeId, std::pair<AssetId, std::filesystem::path>> skeletonAssets;
+    for (const AssetRequest& request : plan.requests) {
+        if (request.type == AssetType::Skeleton && !request.sources.empty()) {
+            skeletonAssets[request.sources.front()] =
+                {PlannedAssetId(request.destFile), request.destFile};
+        }
+    }
+    for (AssetRequest& request : plan.requests) {
+        if ((request.type != AssetType::SkeletalMesh && request.type != AssetType::AnimationClip) ||
+            request.sources.empty() ||
+            request.sources.front() >= scene.nodes.size()) {
+            continue;
+        }
+        // Animation clips may be imported separately from their mesh. In that
+        // case an explicit target skeleton must win over the source file's
+        // embedded skeleton request, or the clip gets a fresh skeleton ID and
+        // cannot be played by the already imported mesh.
+        if (request.type == AssetType::AnimationClip) {
+            request.skeletonVirtualPath = animations.GetString("skeletonAsset");
+            if (!request.skeletonVirtualPath.empty()) continue;
+        }
+        const NodeId skeletonNode = scene.nodes[request.sources.front()].skeleton;
+        const auto found = skeletonAssets.find(skeletonNode);
+        if (found != skeletonAssets.end()) {
+            request.skeletonAsset = found->second.first;
+            request.skeletonFile = found->second.second;
+        } else if (request.type == AssetType::AnimationClip) {
+            if (request.skeletonVirtualPath.empty()) {
+                plan.warnings.push_back("Animation '" + scene.nodes[request.sources.front()].name +
+                                        "' needs a target skeleton asset.");
+            }
+        } else {
+            plan.warnings.push_back("A skeleton asset could not be planned for '" +
+                                    scene.nodes[request.sources.front()].name + "'.");
+        }
     }
 }
 
@@ -179,6 +228,7 @@ PipelineStack::PipelineStack() {
     DefineMaterialPipeline(m_materials);
     DefineTexturePipeline(m_textures);
     DefineAudioPipeline(m_audio);
+    DefineAnimationPipeline(m_animations);
 }
 
 SettingsBlock& PipelineStack::Common() { return m_common; }
@@ -186,14 +236,16 @@ SettingsBlock& PipelineStack::Meshes() { return m_meshes; }
 SettingsBlock& PipelineStack::Materials() { return m_materials; }
 SettingsBlock& PipelineStack::Textures() { return m_textures; }
 SettingsBlock& PipelineStack::Audio() { return m_audio; }
+SettingsBlock& PipelineStack::Animations() { return m_animations; }
 const SettingsBlock& PipelineStack::Common() const { return m_common; }
 const SettingsBlock& PipelineStack::Meshes() const { return m_meshes; }
 const SettingsBlock& PipelineStack::Materials() const { return m_materials; }
 const SettingsBlock& PipelineStack::Textures() const { return m_textures; }
 const SettingsBlock& PipelineStack::Audio() const { return m_audio; }
+const SettingsBlock& PipelineStack::Animations() const { return m_animations; }
 
 std::vector<SettingsBlock*> PipelineStack::Blocks() {
-    return {&m_common, &m_meshes, &m_materials, &m_textures, &m_audio};
+    return {&m_common, &m_meshes, &m_materials, &m_textures, &m_audio, &m_animations};
 }
 
 ImportPlan PipelineStack::BuildPlan(const ImportScene& scene, const std::filesystem::path& destFolder) const {
@@ -202,7 +254,14 @@ ImportPlan PipelineStack::BuildPlan(const ImportScene& scene, const std::filesys
     AppendMaterialRequests(scene, m_common, m_materials, destFolder, plan.requests, plan.warnings);
     AppendTextureRequests(scene, m_common, m_materials, m_textures, destFolder, plan.requests, plan.warnings);
     AppendSoundRequests(scene, m_common, destFolder, plan.requests);
-    ApplyConflicts(plan, m_common, m_materials);
+    AppendAnimationRequests(scene, m_common, m_animations, destFolder, plan.requests);
+    if (m_meshes.GetBool("combineMeshes") &&
+        std::any_of(scene.nodes.begin(), scene.nodes.end(), [](const ImportNode& node) {
+            return node.kind == NodeKind::SkeletalMesh && node.enabled;
+        })) {
+        plan.warnings.push_back("Combine Meshes applies only to static meshes; skeletal meshes remain separate.");
+    }
+    ApplyConflicts(plan, scene, m_common, m_materials, m_animations);
     return plan;
 }
 
@@ -213,6 +272,7 @@ SerialValue PipelineStack::ToJson() const {
     json["Materials"] = m_materials.ToJson();
     json["Textures"] = m_textures.ToJson();
     json["Audio"] = m_audio.ToJson();
+    json["Animations"] = m_animations.ToJson();
     return json;
 }
 
@@ -231,6 +291,9 @@ void PipelineStack::FromJson(const SerialValue& json) {
     }
     if (const SerialValue* audio = json.Find("Audio")) {
         m_audio.FromJson(*audio);
+    }
+    if (const SerialValue* animations = json.Find("Animations")) {
+        m_animations.FromJson(*animations);
     }
 }
 

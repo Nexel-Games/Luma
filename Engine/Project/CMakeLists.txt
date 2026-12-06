@@ -1,7 +1,8 @@
 # Luma::Project - project (.luma) creation, loading and discovery.
 
 add_library(LumaProject ${LUMA_LIBRARY_TYPE}
-    src/Project/Project.cpp)
+    src/Project/Project.cpp
+    src/Project/RecentProjects.cpp)
 
 add_library(Luma::Project ALIAS LumaProject)
 

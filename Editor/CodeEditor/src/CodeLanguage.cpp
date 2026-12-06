@@ -57,11 +57,12 @@ bool LanguageFromExtension(std::string_view extension, CodeLanguage* out) {
     std::transform(ext.begin(), ext.end(), ext.begin(),
                    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     CodeLanguage language;
-    if (ext == ".cpp" || ext == ".cc" || ext == ".cxx" || ext == ".h" || ext == ".hpp" || ext == ".inl") {
+    if (ext == ".c" || ext == ".cpp" || ext == ".cc" || ext == ".cxx" ||
+        ext == ".h" || ext == ".hpp" || ext == ".hxx" || ext == ".inl") {
         language = CodeLanguage::Cpp;
     } else if (ext == ".lua") {
         language = CodeLanguage::Lua;
-    } else if (ext == ".py") {
+    } else if (ext == ".py" || ext == ".pyi") {
         language = CodeLanguage::Python;
     } else {
         return false;
@@ -86,47 +87,6 @@ bool IsKeyword(CodeLanguage language, std::string_view word) {
         case CodeLanguage::Python: return Contains(kPythonKeywords, word);
     }
     return false;
-}
-
-std::string StarterText(CodeLanguage language) {
-    switch (language) {
-        case CodeLanguage::Cpp:
-            return "#include \"Luma/Core/Log.h\"\n"
-                   "\n"
-                   "namespace Game {\n"
-                   "\n"
-                   "// Called once when the object enters play.\n"
-                   "void OnBeginPlay() {\n"
-                   "    LUMA_USER_INFO(\"Game\", \"Hello from C++\");\n"
-                   "}\n"
-                   "\n"
-                   "// Called every frame; dt is in seconds.\n"
-                   "void OnTick(float dt) {\n"
-                   "    (void)dt;\n"
-                   "}\n"
-                   "\n"
-                   "}  // namespace Game\n";
-        case CodeLanguage::Lua:
-            return "-- Called once when the object enters play.\n"
-                   "function OnBeginPlay()\n"
-                   "    print(\"Hello from Lua\")\n"
-                   "end\n"
-                   "\n"
-                   "-- Called every frame; dt is in seconds.\n"
-                   "function OnTick(dt)\n"
-                   "    local speed = 90\n"
-                   "end\n";
-        case CodeLanguage::Python:
-            return "# Called once when the object enters play.\n"
-                   "def on_begin_play(self):\n"
-                   "    print(\"Hello from Python\")\n"
-                   "\n"
-                   "\n"
-                   "# Called every frame; dt is in seconds.\n"
-                   "def on_tick(self, dt):\n"
-                   "    speed = 90\n";
-    }
-    return {};
 }
 
 }  // namespace Luma::CodeEditor

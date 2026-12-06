@@ -68,13 +68,33 @@ std::string FolderKey(const std::filesystem::path& dir) {
 
 void AssetRegistry::IndexAdd(const AssetData& data) {
     m_children[FolderKey(data.packagePath.parent_path())].push_back(data.id);
+    if (data.IsFolder()) return;
+
+    const auto metadata = AssetMetadataIO::Read(AssetMetadataIO::MetaPathForSource(data.packagePath));
+    if (!metadata || !metadata->guid.IsValid()) return;
+    const auto [guidIt, inserted] = m_byMetadataGuid.emplace(metadata->guid, data.id);
+    if (!inserted && guidIt->second != data.id) {
+        LUMA_LOG_WARN("AssetRegistry", "duplicate metadata GUID {} on '{}'",
+                      ToString(metadata->guid), data.packagePath.string());
+        return;
+    }
+    m_metadataGuidById[data.id] = metadata->guid;
 }
 
 void AssetRegistry::IndexRemove(const AssetId& id, const std::filesystem::path& packagePath) {
     auto it = m_children.find(FolderKey(packagePath.parent_path()));
-    if (it == m_children.end()) return;
-    std::erase(it->second, id);
-    if (it->second.empty()) m_children.erase(it);
+    if (it != m_children.end()) {
+        std::erase(it->second, id);
+        if (it->second.empty()) m_children.erase(it);
+    }
+
+    if (const auto guid = m_metadataGuidById.find(id); guid != m_metadataGuidById.end()) {
+        if (const auto indexed = m_byMetadataGuid.find(guid->second);
+            indexed != m_byMetadataGuid.end() && indexed->second == id) {
+            m_byMetadataGuid.erase(indexed);
+        }
+        m_metadataGuidById.erase(guid);
+    }
 }
 
 const std::vector<AssetId>* AssetRegistry::ChildrenOf(const std::filesystem::path& dir) const {
@@ -132,9 +152,12 @@ bool AssetRegistry::IsPluginPath(const std::filesystem::path& path) const {
 
 void AssetRegistry::Scan() {
     std::lock_guard<std::mutex> lock(m_mutex);
+    ++m_generation;
     m_byId.clear();
     m_byPath.clear();
     m_children.clear();
+    m_byMetadataGuid.clear();
+    m_metadataGuidById.clear();
 
     for (const auto& root : m_roots) {
         std::error_code ec;
@@ -207,6 +230,8 @@ void AssetRegistry::Clear() {
     m_byId.clear();
     m_byPath.clear();
     m_children.clear();
+    m_byMetadataGuid.clear();
+    m_metadataGuidById.clear();
 }
 
 usize AssetRegistry::Size() const noexcept {
@@ -218,6 +243,14 @@ const AssetData* AssetRegistry::Lookup(const AssetId& id) const noexcept {
     std::lock_guard<std::mutex> lock(m_mutex);
     auto it = m_byId.find(id);
     return it == m_byId.end() ? nullptr : &it->second;
+}
+
+const AssetData* AssetRegistry::LookupByMetadataGuid(const AssetId& guid) const noexcept {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    const auto metadata = m_byMetadataGuid.find(guid);
+    if (metadata == m_byMetadataGuid.end()) return nullptr;
+    const auto asset = m_byId.find(metadata->second);
+    return asset == m_byId.end() ? nullptr : &asset->second;
 }
 
 const AssetData* AssetRegistry::LookupByPath(

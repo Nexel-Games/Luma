@@ -1,0 +1,72 @@
+#version 450
+
+// Clustered lighting — build the froxel grid's view-space AABBs.
+// One invocation per cluster. Mirrors Luma::Clustered::ComputeClusterAABB
+// (host, unit-tested). View space is -Z forward (Math::Perspective).
+
+layout(local_size_x = 64) in;
+
+struct ClusterAABB {
+    vec4 minV;  // xyz = min
+    vec4 maxV;  // xyz = max
+};
+
+layout(std430, set = 0, binding = 0) writeonly buffer Aabbs {
+    ClusterAABB clusters[];
+} aabbs;
+
+layout(std140, set = 0, binding = 1) uniform CullParams {
+    mat4 view;
+    mat4 invProj;
+    uvec4 dims;    // x,y,z froxel grid, w = maxLightsPerCluster
+    vec4 params;   // x = nearZ, y = farZ, z = screenW, w = screenH
+    uvec4 misc;    // x = lightCount
+} cull;
+
+float sliceDepth(uint slice, float nearZ, float farZ, uint slicesZ) {
+    return nearZ * pow(farZ / nearZ, float(slice) / float(slicesZ));
+}
+
+vec3 unprojectDir(float ndcX, float ndcY) {
+    vec4 p = cull.invProj * vec4(ndcX, ndcY, 1.0, 1.0);
+    return p.xyz / p.w;
+}
+
+void main() {
+    uint idx = gl_GlobalInvocationID.x;
+    uint total = cull.dims.x * cull.dims.y * cull.dims.z;
+    if (idx >= total) return;
+
+    uint cx = idx % cull.dims.x;
+    uint cy = (idx / cull.dims.x) % cull.dims.y;
+    uint cz = idx / (cull.dims.x * cull.dims.y);
+
+    float nearZ = cull.params.x;
+    float farZ = cull.params.y;
+
+    float x0 = float(cx) / float(cull.dims.x) * 2.0 - 1.0;
+    float x1 = float(cx + 1u) / float(cull.dims.x) * 2.0 - 1.0;
+    float y0 = float(cy) / float(cull.dims.y) * 2.0 - 1.0;
+    float y1 = float(cy + 1u) / float(cull.dims.y) * 2.0 - 1.0;
+
+    float zNear = sliceDepth(cz, nearZ, farZ, cull.dims.z);
+    float zFar = sliceDepth(cz + 1u, nearZ, farZ, cull.dims.z);
+
+    vec3 corners[4] = vec3[4](
+        unprojectDir(x0, y0), unprojectDir(x1, y0),
+        unprojectDir(x0, y1), unprojectDir(x1, y1));
+
+    vec3 mn = vec3(3.0e38);
+    vec3 mx = vec3(-3.0e38);
+    float depths[2] = float[2](zNear, zFar);
+    for (int c = 0; c < 4; ++c) {
+        for (int d = 0; d < 2; ++d) {
+            float t = corners[c].z != 0.0 ? (-depths[d]) / corners[c].z : 0.0;
+            vec3 p = corners[c] * t;
+            mn = min(mn, p);
+            mx = max(mx, p);
+        }
+    }
+    aabbs.clusters[idx].minV = vec4(mn, 0.0);
+    aabbs.clusters[idx].maxV = vec4(mx, 0.0);
+}

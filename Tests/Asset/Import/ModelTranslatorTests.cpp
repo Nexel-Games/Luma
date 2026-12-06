@@ -57,6 +57,11 @@ std::filesystem::path Fixture(const char* name) {
     return std::filesystem::path(LUMA_SOURCE_DIR) / "Tests" / "Fixtures" / "Import" / name;
 }
 
+std::filesystem::path AnimationFixture() {
+    return std::filesystem::path(LUMA_SOURCE_DIR) / "ThirdParty" / "assimp" / "test" / "models" /
+           "FBX" / "animation_with_skeleton.fbx";
+}
+
 const ImportNode* FindNamed(const ImportScene& scene, NodeKind kind, const std::string& name) {
     for (const ImportNode& node : scene.nodes) {
         if (node.kind == kind && node.name == name) {
@@ -275,6 +280,94 @@ TEST_CASE("FBX centimetres Z-up matches the glTF body and UVs agree", "[import][
         }
         REQUIRE(minY == Approx(0.0f).margin(1e-4));
     }
+}
+
+TEST_CASE("Model translator imports skeletal geometry and normalized weights",
+          "[import][model][skeletal]") {
+    const std::filesystem::path file =
+        std::filesystem::path(LUMA_SOURCE_DIR) / "ThirdParty" / "assimp" / "test" / "models" /
+        "glTF2" / "simple_skin" / "simple_skin.gltf";
+    ModelTranslator translator;
+    ModelPayloadOptions options;
+    LumaSkeletonData skeleton;
+    std::string error;
+
+    const std::vector<LumaSkinnedMeshData> meshes =
+        translator.BuildSkinnedMeshes(file, {}, options, skeleton, &error);
+    INFO(error);
+    REQUIRE(meshes.size() == 1);
+    REQUIRE(skeleton.IsValid(&error));
+    REQUIRE(skeleton.joints.size() >= 2);
+    REQUIRE(meshes[0].IsValid(skeleton, &error));
+    REQUIRE(meshes[0].skin.skeletonAsset.IsValid());
+    REQUIRE(meshes[0].skin.vertexInfluenceRanges.size() == meshes[0].mesh.vertices.size());
+    REQUIRE(meshes[0].skin.influences.size() >= meshes[0].mesh.vertices.size());
+}
+
+TEST_CASE("Combining skeletal meshes merges parts sharing one skeleton into sections",
+          "[import][model][skeletal]") {
+    const std::filesystem::path file = Fixture("skinned_two_parts.gltf");
+    ModelTranslator translator;
+    ModelPayloadOptions options;
+    LumaSkeletonData skeleton;
+    std::string error;
+
+    // Separate: two skinned mesh nodes sharing one skeleton.
+    options.combineMeshes = false;
+    const std::vector<LumaSkinnedMeshData> separate =
+        translator.BuildSkinnedMeshes(file, {}, options, skeleton, &error);
+    INFO(error);
+    REQUIRE(separate.size() == 2);
+
+    // Combined: one skinned mesh, a section per part, bound to the same rig.
+    options.combineMeshes = true;
+    LumaSkeletonData combinedSkeleton;
+    const std::vector<LumaSkinnedMeshData> combined =
+        translator.BuildSkinnedMeshes(file, {}, options, combinedSkeleton, &error);
+    INFO(error);
+    REQUIRE(combined.size() == 1);
+    const LumaSkinnedMeshData& merged = combined[0];
+    CHECK(merged.mesh.submeshes.size() ==
+          separate[0].mesh.submeshes.size() + separate[1].mesh.submeshes.size());
+    CHECK(merged.mesh.vertices.size() ==
+          separate[0].mesh.vertices.size() + separate[1].mesh.vertices.size());
+    CHECK(merged.mesh.indices.size() ==
+          separate[0].mesh.indices.size() + separate[1].mesh.indices.size());
+    // The skin stays parallel to the combined vertex buffer.
+    CHECK(merged.skin.vertexInfluenceRanges.size() == merged.mesh.vertices.size());
+    CHECK(merged.skin.influences.size() ==
+          separate[0].skin.influences.size() + separate[1].skin.influences.size());
+    CHECK(merged.skin.inverseBindMatrices.size() == combinedSkeleton.joints.size());
+    // The second part's indices and submesh offsets are rebased onto the merge.
+    REQUIRE(merged.mesh.submeshes.size() == 2);
+    CHECK(merged.mesh.submeshes[1].vertexOffset == separate[0].mesh.vertices.size());
+    REQUIRE(merged.IsValid(combinedSkeleton, &error));
+}
+
+TEST_CASE("Animated FBX clips map channels onto imported skeleton joints",
+          "[import][model][animation][skeletal]") {
+    const std::filesystem::path file = AnimationFixture();
+    ModelTranslator translator;
+    ImportScene scene;
+    ModelPayloadOptions options;
+    LumaSkeletonData skeleton;
+    std::string error;
+
+    REQUIRE(translator.Translate(file, scene, &error));
+    REQUIRE(scene.OfKind(NodeKind::AnimationClip).size() > 0);
+    const std::vector<LumaSkinnedMeshData> meshes =
+        translator.BuildSkinnedMeshes(file, {}, options, skeleton, &error);
+    INFO(error);
+    REQUIRE_FALSE(meshes.empty());
+    const std::vector<LumaAnimationClipData> animations =
+        translator.BuildAnimations(file, skeleton, MakeAssetIdFromKey("animated-fbx-skeleton"),
+                                   options, &error);
+    INFO(error);
+    REQUIRE_FALSE(animations.empty());
+    CHECK(animations.size() == scene.OfKind(NodeKind::AnimationClip).size());
+    REQUIRE(animations[0].IsValidForJointCount(skeleton.joints.size(), &error));
+    CHECK(animations[0].durationSeconds > 0.0);
+    CHECK_FALSE(animations[0].tracks.empty());
 }
 
 TEST_CASE("A missing external texture is reported and translation still succeeds",

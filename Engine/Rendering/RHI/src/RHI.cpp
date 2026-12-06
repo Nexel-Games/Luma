@@ -1,5 +1,4 @@
 #include "Luma/RHI/RHITypes.h"
-#include "Luma/RHI/RHIContext.h"
 
 #include <cstring>
 #include <string>
@@ -216,97 +215,6 @@ ETextureFormat GetSRGBFormat(ETextureFormat format) {
         default:
             return format;
     }
-}
-
-// ============================================================================
-// RHI Initialization (Stub Implementation)
-// ============================================================================
-
-// Global RHI state
-static RHIDevice* g_rhiDevice = nullptr;
-static bool g_rhiInitialized = false;
-
-// Backend registry
-struct BackendEntry {
-    string name;
-    RHICreateDeviceFunc createFunc;
-};
-
-static vector<BackendEntry> g_backends;
-
-void RegisterRHIBackend(const char* name, RHICreateDeviceFunc createFunc) {
-    BackendEntry entry;
-    entry.name = name;
-    entry.createFunc = createFunc;
-    g_backends.push_back(entry);
-}
-
-RHIDevice* CreateRHIDevice(const char* backendName, const RHIInitDesc& desc) {
-    for (const auto& entry : g_backends) {
-        if (entry.name == backendName) {
-            return entry.createFunc(desc);
-        }
-    }
-    return nullptr;
-}
-
-void DestroyRHIDevice(RHIDevice* device) {
-    if (device) {
-        delete device;
-    }
-}
-
-vector<const char*> GetAvailableRHIBackends() {
-    vector<const char*> names;
-    for (const auto& entry : g_backends) {
-        names.push_back(entry.name.c_str());
-    }
-    return names;
-}
-
-const char* GetDefaultRHIBackend() {
-    // Default to Vulkan if available
-    for (const auto& entry : g_backends) {
-        if (entry.name == "Vulkan") {
-            return "Vulkan";
-        }
-    }
-    return g_backends.empty() ? nullptr : g_backends[0].name.c_str();
-}
-
-bool InitializeRHI(const char* backendName, const RHIInitDesc& desc) {
-    if (g_rhiInitialized) {
-        return true;
-    }
-    
-    // Create RHI device
-    g_rhiDevice = CreateRHIDevice(backendName, desc);
-    if (!g_rhiDevice) {
-        return false;
-    }
-    
-    g_rhiInitialized = true;
-    return true;
-}
-
-void ShutdownRHI() {
-    if (g_rhiDevice) {
-        DestroyRHIDevice(g_rhiDevice);
-        g_rhiDevice = nullptr;
-    }
-    g_rhiInitialized = false;
-}
-
-RHIDevice* GetRHIDevice() {
-    return g_rhiDevice;
-}
-
-RHIContext* GetRHIContext() {
-    return g_rhiDevice ? g_rhiDevice->GetContext() : nullptr;
-}
-
-bool IsRHIInitialized() {
-    return g_rhiInitialized;
 }
 
 } // namespace RHI

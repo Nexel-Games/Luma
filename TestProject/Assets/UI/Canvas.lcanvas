@@ -1,0 +1,128 @@
+{
+  "schemaVersion": 1,
+  "assetId": [
+    "2775110512663002303",
+    "13693167520414453138"
+  ],
+  "name": "Canvas",
+  "referenceResolution": [
+    1920,
+    1080
+  ],
+  "rootId": [
+    "2775110512663002303",
+    "2"
+  ],
+  "elements": [
+    {
+      "id": [
+        "2775110512663002303",
+        "2"
+      ],
+      "parent": [
+        "0",
+        "0"
+      ],
+      "siblingIndex": 0,
+      "type": "RootCanvas",
+      "name": "Canvas",
+      "enabled": true,
+      "visible": true,
+      "rectTransform": {
+        "anchorMin": [
+          0,
+          0
+        ],
+        "anchorMax": [
+          1,
+          1
+        ],
+        "pivot": [
+          0.5,
+          0.5
+        ],
+        "offsetMin": [
+          0,
+          0
+        ],
+        "offsetMax": [
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1
+        ],
+        "rotationDegrees": 0
+      },
+      "layout": {
+        "type": 0,
+        "padding": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "spacing": 0,
+        "preferredSize": [
+          100,
+          30
+        ],
+        "minimumSize": [
+          0,
+          0
+        ],
+        "maximumSize": [
+          0,
+          0
+        ],
+        "flex": 0,
+        "gridColumns": 1,
+        "aspectRatio": 0
+      },
+      "visual": {
+        "type": 0,
+        "color": [
+          255,
+          255,
+          255,
+          255
+        ],
+        "secondaryColor": [
+          32,
+          32,
+          32,
+          255
+        ],
+        "opacity": 1,
+        "textureAsset": "",
+        "uv": [
+          0,
+          0,
+          1,
+          1
+        ],
+        "clipChildren": false,
+        "progress": 1,
+        "fillDirection": 0,
+        "shape": 0
+      },
+      "text": {
+        "content": "",
+        "fontAsset": "",
+        "fontSize": 16,
+        "color": [
+          255,
+          255,
+          255,
+          255
+        ],
+        "lineSpacing": 1,
+        "horizontalAlignment": 0,
+        "verticalAlignment": 0,
+        "wrap": 2
+      }
+    }
+  ],
+  "bindings": []
+}

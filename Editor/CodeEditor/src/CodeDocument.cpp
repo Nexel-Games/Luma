@@ -7,6 +7,27 @@ namespace {
 
 bool IsIdent(char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; }
 
+usize PositionOffset(const CodeDocument& doc, usize line, usize column) {
+    line = std::min(line, doc.lines.size() - 1);
+    usize offset = 0;
+    for (usize i = 0; i < line; ++i) offset += doc.lines[i].size() + 1;
+    return offset + std::min(column, doc.lines[line].size());
+}
+
+void SetPosition(CodeDocument& doc, usize offset) {
+    for (usize i = 0; i < doc.lines.size(); ++i) {
+        if (offset <= doc.lines[i].size()) {
+            doc.caretLine = i;
+            doc.caretColumn = offset;
+            return;
+        }
+        offset -= doc.lines[i].size();
+        if (i + 1 < doc.lines.size()) --offset;
+    }
+    doc.caretLine = doc.lines.size() - 1;
+    doc.caretColumn = doc.lines.back().size();
+}
+
 }  // namespace
 
 std::vector<Token> TokenizeLine(CodeLanguage language, std::string_view line) {
@@ -99,7 +120,68 @@ void CodeDocument::SetText(std::string_view text) {
     }
     lines.push_back(std::move(current));
     caretLine = caretColumn = 0;
+    anchorLine = anchorColumn = 0;
     scrollY = 0.0f;
+}
+
+bool CodeDocument::HasSelection() const {
+    return caretLine != anchorLine || caretColumn != anchorColumn;
+}
+
+std::string CodeDocument::SelectedText() const {
+    if (!HasSelection()) return {};
+    const usize caret = PositionOffset(*this, caretLine, caretColumn);
+    const usize anchor = PositionOffset(*this, anchorLine, anchorColumn);
+    const usize begin = std::min(caret, anchor);
+    return Text().substr(begin, std::max(caret, anchor) - begin);
+}
+
+void CodeDocument::ReplaceSelection(std::string_view replacement) {
+    const usize caret = PositionOffset(*this, caretLine, caretColumn);
+    const usize anchor = PositionOffset(*this, anchorLine, anchorColumn);
+    const usize begin = HasSelection() ? std::min(caret, anchor) : caret;
+    const usize end = HasSelection() ? std::max(caret, anchor) : caret;
+
+    std::string insert;
+    insert.reserve(replacement.size());
+    for (char c : replacement) {
+        if (c == '\r') continue;
+        if (c == '\t') insert.append(4, ' ');
+        else insert.push_back(c);
+    }
+
+    PushUndo();
+    std::string text = Text();
+    text.replace(begin, end - begin, insert);
+    SetText(text);
+    SetPosition(*this, begin + insert.size());
+    anchorLine = caretLine;
+    anchorColumn = caretColumn;
+    dirty = true;
+}
+
+void CodeDocument::PushUndo() {
+    undoStates.push_back(Text());
+    if (undoStates.size() > 200) undoStates.erase(undoStates.begin());
+    redoStates.clear();
+}
+
+bool CodeDocument::Undo() {
+    if (undoStates.empty()) return false;
+    redoStates.push_back(Text());
+    SetText(undoStates.back());
+    undoStates.pop_back();
+    dirty = true;
+    return true;
+}
+
+bool CodeDocument::Redo() {
+    if (redoStates.empty()) return false;
+    undoStates.push_back(Text());
+    SetText(redoStates.back());
+    redoStates.pop_back();
+    dirty = true;
+    return true;
 }
 
 std::string CodeDocument::Text() const {

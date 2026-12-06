@@ -2,6 +2,7 @@
 
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "Luma/Asset/AssetData.h"
@@ -63,10 +64,17 @@ public:
 
     // "Add" picker (searchable, categorized; unavailable components are listed
     // disabled with the reason as tooltip).
-    std::vector<Slate::MenuEntry> BuildAddComponentMenu(Scene* scene, Entity e);
-    // Right-click menu on a component header: reset / remove.
-    std::vector<Slate::MenuEntry> BuildComponentMenu(Scene* scene, Entity e,
-                                                     const ComponentDesc& desc);
+    // `onAdd(entityId, componentId, variant)` routes the add through the editor
+    // for undo; when unset the menu adds the component directly (tests).
+    std::vector<Slate::MenuEntry> BuildAddComponentMenu(
+        Scene* scene, Entity e,
+        std::function<void(Entity, const std::string&, int)> onAdd = {});
+    // Right-click menu on a component header: reset / remove. The callbacks route
+    // through the editor for undo; unset = direct edit (tests).
+    std::vector<Slate::MenuEntry> BuildComponentMenu(
+        Scene* scene, Entity e, const ComponentDesc& desc,
+        std::function<void(Entity, const std::string&)> onRemove = {},
+        std::function<void(Entity, const std::string&)> onReset = {});
 
     // Removing a component kept for a missing plugin needs a confirmation.
     void RequestRemoveUnresolved(Entity e, std::string componentId);
@@ -90,6 +98,22 @@ private:
     void DrawSectionHeader(Slate::Context& ui, PanelContext& ctx, const Slate::Rect& body,
                            f32& y, f32 x, f32 w, std::string_view title, u64 menuKey,
                            std::vector<Slate::MenuEntry> menu, Slate::Color tick);
+
+    // Multi-object editing. The Inspector draws the primary selected entity;
+    // when more than one entity is selected (PanelContext::selection), an edit
+    // to a shared component on the primary is mirrored to the same component on
+    // the other selected entities — per changed property only, so unrelated
+    // fields on those entities are preserved. Implemented by diffing the
+    // primary's serialized component payloads frame-to-frame, so it needs no
+    // cooperation from individual drawers and catches deferred edits (e.g. the
+    // color picker). `m_mixedSections` records which components currently hold
+    // differing values across the selection, for the "multiple values" note.
+    void PropagateMultiEdit(Scene& scene, Entity primary, const std::vector<Entity>& targets,
+                            bool suppressPropagation = false);
+    std::unordered_map<std::string, SerialValue> m_multiSnapshot;
+    Entity m_multiSnapshotEntity = kNullEntity;
+    std::vector<Entity> m_multiSnapshotTargets;
+    std::unordered_map<std::string, bool> m_mixedSections;
 
     InspectorColorPickers m_pickers;
 
@@ -120,5 +144,13 @@ private:
 // (Name is hidden: the header shows it). InspectorPanel registers them into the
 // process-wide registry on first construction.
 RegistrationSet RegisterBuiltinInspectorDrawers(InspectorDrawerRegistry& registry);
+
+// Draws a single Unreal-style material asset slot (thumbnail, searchable
+// material picker with Create Material Instance, Use Selected, Browse, Reset,
+// drag-drop, and inline material parameters). `onAssign` is invoked when the
+// user picks, drops, creates, or resets the material.
+void DrawMaterialAssetSlot(InspectorRows& rows, std::string_view label, std::string_view keyPrefix,
+                           const std::string& currentPath,
+                           std::function<void(const std::string&)> onAssign, u32 slotIndex = 0);
 
 }  // namespace Luma::Editor::Panels

@@ -243,7 +243,7 @@ bool AssetWindowManager::DrawDocked(Context& ui, const Rect& area) {
 }
 
 bool AssetWindowManager::CapturesPointer(Vec2 p) const {
-    if (!m_resizing.empty()) return true;
+    if (!m_resizing.empty() || !m_dragging.empty()) return true;
     for (const auto& w : m_windows) {
         if (w.state != AssetWindowState::Floating) continue;
         // The resize band reaches a little outside the frame.
@@ -441,7 +441,9 @@ void AssetWindowManager::DrawFloating(Context& ui, const Rect& work) {
         // Content.
         const Rect content{r.x + 1.0f, title.Bottom(), r.w - 2.0f, r.h - kTitleH - 1.0f};
         ui.PushClip(content);
+        const u64 previousDragScope = ui.SetDragDropScope(w->desc.dragDropScope);
         if (w->desc.draw) w->desc.draw(ui, content);
+        ui.SetDragDropScope(previousDragScope);
         ui.PopClip();
     }
     if (!raise.empty()) Raise(raise);

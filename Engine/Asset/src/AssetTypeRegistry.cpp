@@ -1,7 +1,12 @@
 #include "Luma/Asset/AssetTypeRegistry.h"
+
+#include "Luma/Asset/LumeXThumbnailRenderer.h"
+#include "Luma/Asset/ThumbnailRenderer.h"
 #include "Luma/Core/Log.h"
 #include "Luma/Asset/MaterialThumbnailRenderer.h"
 #include "Luma/Asset/MeshThumbnailRenderer.h"
+#include "Luma/Asset/SkeletonThumbnailRenderer.h"
+#include "Luma/Asset/SkeletalMeshThumbnailRenderer.h"
 #include "Luma/Asset/SoundThumbnailRenderer.h"
 #include "Luma/Asset/TextureThumbnailRenderer.h"
 #include <algorithm>
@@ -90,6 +95,48 @@ RegistrationSet RegisterBuiltinAssetTypes(AssetTypeRegistry& registry) {
     mesh.dragType = "asset/mesh";
     mesh.createThumbnailRenderer = [] { return std::make_unique<MeshThumbnailRenderer>(); };
     add(std::move(mesh));
+    AssetTypeDesc skeleton{"skeleton", "Skeleton", "Skeleton", "Engine", {"lskeleton"}, AssetType::Skeleton,
+                           ".lskeleton", "Meshes", "Skeletons"};
+    skeleton.createThumbnailRenderer = [] { return std::make_unique<SkeletonThumbnailRenderer>(); };
+    add(std::move(skeleton));
+    AssetTypeDesc animation{"animation-clip", "Animation Clip", "AnimationClip", "Engine", {"lanim"},
+                            AssetType::AnimationClip, ".lanim", "Animations", "Animations"};
+    animation.dragType = "asset/animation";
+    add(std::move(animation));
+    AssetTypeDesc animationBlueprint{"animation-blueprint", "Animation Blueprint", "Animation",
+                                     "Engine", {"labg"}, AssetType::AnimationBlueprint,
+                                     ".labg", "Animations", "Animations"};
+    animationBlueprint.dragType = "asset/animation-blueprint";
+    animationBlueprint.open = materialEditor; // EditorScreen routes .labg to its graph window.
+    add(std::move(animationBlueprint));
+    AssetTypeDesc canvas{"canvas", "Canvas", "Image", "Engine", {"lcanvas"},
+                         AssetType::Canvas, ".lcanvas", "User Interface", "Canvases"};
+    canvas.dragType = "asset/canvas";
+    canvas.open = [](const std::filesystem::path& path, const AssetOpenContext& ctx) {
+        if (ctx.openCanvas) ctx.openCanvas(path);
+    };
+    add(std::move(canvas));
+    AssetTypeDesc lumex{"lumex", "LumeX Effect", "Shader", "Engine", {"lumex", "lmuex"},
+                        AssetType::LumeX, ".lumex", "VFX", "VFX"};
+    lumex.dragType = "asset/lumex";
+    lumex.createThumbnailRenderer = [] { return std::make_unique<LumeXThumbnailRenderer>(); };
+    lumex.open = [](const std::filesystem::path& path, const AssetOpenContext& ctx) {
+        if (ctx.openLumeX) ctx.openLumeX(path);
+    };
+    add(std::move(lumex));
+    AssetTypeDesc xgraph{"xgraph", "XGraph Blueprint", "Script", "Engine", {"lxgraph"},
+                         AssetType::XGraph, ".lxgraph", "Programming", "XGraph"};
+    xgraph.dragType = "asset/xgraph";
+    xgraph.open = [](const std::filesystem::path& path, const AssetOpenContext& ctx) {
+        if (ctx.openXGraph) ctx.openXGraph(path);
+    };
+    add(std::move(xgraph));
+    AssetTypeDesc skeletalMesh{"skeletal-mesh", "Skeletal Mesh", "SkeletalMesh", "Engine",
+                               {"lskmesh"}, AssetType::SkeletalMesh, ".lskmesh", "Meshes",
+                               "SkeletalMeshes"};
+    skeletalMesh.dragType = "asset/mesh";
+    skeletalMesh.createThumbnailRenderer = [] { return std::make_unique<SkeletalMeshThumbnailRenderer>(); };
+    add(std::move(skeletalMesh));
     AssetTypeDesc texture{"texture", "Texture", "Image", "Engine",
                           {"png", "jpg", "jpeg", "tga", "bmp", "webp", "ktx", "ktx2", "ltex", "psd", "hdr", "exr"},
                           AssetType::Texture, ".ltex", "Textures", "Textures"};
@@ -114,7 +161,23 @@ RegistrationSet RegisterBuiltinAssetTypes(AssetTypeRegistry& registry) {
                          AssetType::Prefab, ".lprefab"};
     prefab.dragType = "asset/prefab";  // placed in the level as a linked instance
     add(std::move(prefab));
-    add({"scene", "Scene", "Scene", "Engine", {"luma", "scene", "lumascene", "lscene"}, AssetType::Scene});
+    AssetTypeDesc scene{"scene", "Scene", "Scene", "Engine",
+                        {"luma", "scene", "lumascene", "lscene"}, AssetType::Scene};
+    // A scene's thumbnail is the viewport preview the editor captures on save
+    // (the last camera position). The provider copies that captured PNG into the
+    // thumbnail cache; when none exists yet the Content Browser shows the generic
+    // scene icon.
+    scene.thumbnail = [](const std::filesystem::path& nativePath,
+                         const std::filesystem::path& outputPath, u32, u32) -> bool {
+        const std::filesystem::path src = ThumbnailManager::SceneThumbnailSource(nativePath);
+        std::error_code ec;
+        if (!std::filesystem::exists(src, ec)) return false;
+        std::filesystem::create_directories(outputPath.parent_path(), ec);
+        std::filesystem::copy_file(src, outputPath,
+                                   std::filesystem::copy_options::overwrite_existing, ec);
+        return !ec;
+    };
+    add(std::move(scene));
     AssetTypeDesc sound{"sound", "Sound", "Sound", "Engine", {"wav", "ogg", "mp3", "flac", "laudio"},
                         AssetType::Sound, ".laudio", "Audio", "Sounds"};
     sound.createThumbnailRenderer = [] { return std::make_unique<SoundThumbnailRenderer>(); };

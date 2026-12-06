@@ -104,6 +104,10 @@ public:
     void Note(std::string_view text, Slate::Color color);
 
 private:
+    // Feed a widget's edit lifecycle into panel.propertyEdit (undo tracking).
+    void ReportNumeric(const Slate::NumericResult& r);
+    void ReportDiscrete(bool changed);
+
     InspectorColorPickers& m_pickers;
 };
 
@@ -160,7 +164,8 @@ std::vector<ReflectedRow> BuildReflectedRows(const ComponentDesc& desc, const Se
 
 // Draws `desc` on rows.entity from its reflection, writing edits back through
 // desc.read. Components without reflection show a read-only note.
-void DrawReflectedComponent(InspectorRows& rows, const ComponentDesc& desc);
+void DrawReflectedComponent(InspectorRows& rows, const ComponentDesc& desc,
+                            std::string_view customProperty = {}, std::string_view secondCustomProperty = {});
 
 // "RigidBody (plugin Luma.Physics.PhysX not loaded) — data kept"
 std::string MissingComponentLabel(const UnresolvedComponent& component);

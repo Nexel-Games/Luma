@@ -34,7 +34,8 @@ struct GpuMesh {
 // once no in-flight frame can still draw them.
 class VulkanMeshCache {
 public:
-    VulkanMeshCache(VkPhysicalDevice physical, VkDevice device, VkQueue queue, u32 queueFamily);
+    VulkanMeshCache(VkPhysicalDevice physical, VkDevice device, VkQueue queue, u32 queueFamily,
+                    bool hardwareRayTracing);
     ~VulkanMeshCache();
 
     VulkanMeshCache(const VulkanMeshCache&) = delete;
@@ -47,6 +48,11 @@ public:
     // when an index is out of range or the section count differs. Old LOD
     // buffers are freed once no frame in flight can still use them.
     bool SetLods(MeshHandle handle, const std::vector<MeshLodData>& lods);
+    // Rewrites an existing mesh's vertex/index buffers (for CPU-simulated
+    // dynamic meshes). The old buffers are retired until no frame in flight can
+    // still draw them. LODs, if any, are dropped (a deforming mesh has none).
+    // False (nothing changed) for an invalid handle or an empty/out-of-range mesh.
+    bool Update(MeshHandle handle, const MeshData& mesh);
     void Release(MeshHandle handle);
     void CollectGarbage();
 
@@ -66,6 +72,7 @@ private:
     VkDevice m_device = VK_NULL_HANDLE;
     VkQueue m_queue = VK_NULL_HANDLE;
     VkCommandPool m_pool = VK_NULL_HANDLE;
+    bool m_hardwareRayTracing = false;
 
     std::vector<Entry> m_entries;  // indexed by handle
     std::vector<MeshHandle> m_free;

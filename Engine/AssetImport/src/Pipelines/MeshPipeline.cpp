@@ -1,5 +1,7 @@
 #include "Luma/AssetImport/Pipelines/MeshPipeline.h"
 
+#include <map>
+
 namespace Luma::Import {
 namespace {
 
@@ -30,6 +32,15 @@ void DefineMeshPipeline(SettingsBlock& block) {
     combine.label = "Combine Meshes";
     combine.type = FieldType::Bool;
     add(std::move(combine), false);
+
+    // Skeletal meshes default to one asset per character: a source split into
+    // parts (body + accessories, joints + surface) sharing a skeleton imports as
+    // a single skinned mesh with a section per part.
+    SettingField combineSkeletal;
+    combineSkeletal.key = "combineSkeletalMeshes";
+    combineSkeletal.label = "Combine Skeletal Meshes";
+    combineSkeletal.type = FieldType::Bool;
+    add(std::move(combineSkeletal), true);
 
     SettingField scale;
     scale.key = "uniformScale";
@@ -101,9 +112,36 @@ void AppendMeshRequests(const ImportScene& scene, const SettingsBlock& common, c
     const bool subfolders = common.GetBool("subfolders");
     const std::string prefix = common.GetString("prefixMesh");
     const bool combine = meshes.GetBool("combineMeshes");
+    const bool combineSkeletal = meshes.GetBool("combineSkeletalMeshes");
+
+    for (NodeId skeletonId = 0; skeletonId < scene.nodes.size(); ++skeletonId) {
+        const ImportNode& skeleton = scene.nodes[skeletonId];
+        if (skeleton.kind != NodeKind::Skeleton) {
+            continue;
+        }
+        bool usedByEnabledMesh = false;
+        for (const ImportNode& node : scene.nodes) {
+            if (node.kind == NodeKind::SkeletalMesh && node.enabled && node.skeleton == skeletonId) {
+                usedByEnabledMesh = true;
+                break;
+            }
+        }
+        if (!usedByEnabledMesh) {
+            continue;
+        }
+        AssetRequest request;
+        request.type = AssetType::Skeleton;
+        request.sources = {skeletonId};
+        request.destFile = PlannedFile(dest, subfolders, SubfolderFor(common, AssetType::Skeleton),
+                                       PrefixedName("SKEL_", skeleton.name), ".lskeleton");
+        out.push_back(std::move(request));
+    }
 
     std::vector<std::string> files;
     std::vector<std::vector<NodeId>> groups;
+    // When combining, every skeletal mesh node sharing a skeleton becomes one
+    // asset (a section per part); ordered by skeleton node id for determinism.
+    std::map<NodeId, std::vector<NodeId>> skeletalGroups;
     auto groupFor = [&](const std::filesystem::path& source) -> std::vector<NodeId>& {
         const std::string key = source.generic_string();
         for (size_t i = 0; i < files.size(); ++i) {
@@ -118,9 +156,24 @@ void AppendMeshRequests(const ImportScene& scene, const SettingsBlock& common, c
 
     for (NodeId id = 0; id < scene.nodes.size(); ++id) {
         const ImportNode& node = scene.nodes[id];
-        if (node.kind != NodeKind::Mesh || !node.enabled) {
+        if (!node.enabled) {
             continue;
         }
+        if (node.kind == NodeKind::SkeletalMesh) {
+            if (combineSkeletal) {
+                skeletalGroups[node.skeleton].push_back(id);
+            } else {
+                AssetRequest request;
+                request.type = AssetType::SkeletalMesh;
+                request.sources = {id};
+                request.destFile =
+                    PlannedFile(dest, subfolders, SubfolderFor(common, AssetType::SkeletalMesh),
+                                PrefixedName("SK_", node.name), ".lskmesh");
+                out.push_back(std::move(request));
+            }
+            continue;
+        }
+        if (node.kind != NodeKind::Mesh) continue;
         if (!combine) {
             AssetRequest request;
             request.type = AssetType::Mesh;
@@ -131,6 +184,24 @@ void AppendMeshRequests(const ImportScene& scene, const SettingsBlock& common, c
             continue;
         }
         groupFor(node.sourceFile).push_back(id);
+    }
+
+    // One skeletal mesh asset per skeleton, named after the skeleton (its parts
+    // are merged into sections by the factory). Independent of the static-mesh
+    // Combine Meshes toggle.
+    for (const auto& [skeletonId, nodeIds] : skeletalGroups) {
+        if (nodeIds.empty()) {
+            continue;
+        }
+        const std::string baseName = skeletonId < scene.nodes.size()
+                                         ? scene.nodes[skeletonId].name
+                                         : scene.nodes[nodeIds.front()].name;
+        AssetRequest request;
+        request.type = AssetType::SkeletalMesh;
+        request.sources = nodeIds;
+        request.destFile = PlannedFile(dest, subfolders, SubfolderFor(common, AssetType::SkeletalMesh),
+                                       PrefixedName("SK_", baseName), ".lskmesh");
+        out.push_back(std::move(request));
     }
 
     if (!combine) {

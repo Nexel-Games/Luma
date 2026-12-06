@@ -89,6 +89,17 @@ NodeId GraphController::SpawnAction(const std::string& actionId, Vec2 position, 
     return id;
 }
 
+NodeId GraphController::DropAsset(const std::string& dragType, const std::string& assetPath, Vec2 position) {
+    std::any before = m_model.Snapshot();
+    const NodeId id = m_model.DropAsset(dragType, assetPath, position);
+    if (id == 0) return 0;
+    m_undo.Push("Drop Asset", std::move(before), m_model.Snapshot());
+    Changed();
+    m_selection.Set({id});
+    if (onSelectionChanged) onSelectionChanged();
+    return id;
+}
+
 NodeId GraphController::AddComment(Vec2 fallback, std::string text) {
     Rect bounds{fallback.x, fallback.y, 400.0f, 240.0f};
     bool any = false;

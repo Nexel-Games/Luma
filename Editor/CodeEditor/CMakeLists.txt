@@ -3,6 +3,7 @@
 add_library(LumaCodeEditor ${LUMA_LIBRARY_TYPE}
     src/CodeLanguage.cpp
     src/CodeDocument.cpp
+    src/ScriptSystem.cpp
     src/CodeEditorWindow.cpp)
 
 add_library(Luma::CodeEditor ALIAS LumaCodeEditor)

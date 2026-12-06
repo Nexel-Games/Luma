@@ -676,8 +676,22 @@ void MenuHost::DrawLevel(Context& ctx, int index) {
         if (rr.Bottom() < inner.y || rr.y > inner.Bottom()) continue;
         switch (row.type) {
             case Row::Type::Search: {
-                Rect field{rr.x + 7.0f, rr.y + 6.0f, rr.w - 14.0f, t.menu.searchH};
+                const bool hasAction = m_options.searchAction &&
+                                       m_options.searchActionIcon != Icon::None;
+                constexpr f32 actionWidth = 30.0f;
+                Rect field{rr.x + 7.0f, rr.y + 6.0f,
+                           rr.w - 14.0f - (hasAction ? actionWidth + 4.0f : 0.0f),
+                           t.menu.searchH};
                 ctx.SearchBox(kSearchFieldId, field, m_search, m_options.searchHint);
+                if (hasAction) {
+                    const Rect action{field.Right() + 4.0f, field.y, actionWidth, field.h};
+                    const u64 actionId = kSearchFieldId ^ 0x42524f575345ull;
+                    if (ctx.Button(actionId, action, "")) m_options.searchAction();
+                    DrawIcon(ctx, action.Inset(5.0f, 4.0f), m_options.searchActionIcon,
+                             t.textDim);
+                    if (!m_options.searchActionTooltip.empty())
+                        ctx.Tooltip(actionId ^ 0x10ull, action, m_options.searchActionTooltip);
+                }
                 break;
             }
             case Row::Type::Heading: {
@@ -715,11 +729,18 @@ void MenuHost::DrawLevel(Context& ctx, int index) {
                 const f32 is = IconSize(t);
                 Rect ib{rr.x + t.menu.padX - 2.0f, rr.y + (rr.h - is) * 0.5f, is, is};
                 const TextureHandle thumb = e.icon.thumbnail ? e.icon.thumbnail() : 0;
-                if (e.checked) {
+                if (thumb || e.icon.preview) {
+                    if (thumb)
+                        dl.AddImage(thumb, ib, {0.0f, 0.0f, 1.0f, 1.0f},
+                                    e.enabled ? Color::RGB(255, 255, 255) : t.textDisabled);
+                    else e.icon.preview(ctx, ib);
+                    if (e.checked) {
+                        const Rect check{ib.Right() - 10.0f, ib.Bottom() - 10.0f, 10.0f, 10.0f};
+                        DrawIcon(ctx, check, Icon::Check,
+                                 highlight ? t.menu.highlightText : t.accent);
+                    }
+                } else if (e.checked) {
                     DrawIcon(ctx, ib, Icon::Check, highlight ? t.menu.highlightText : t.accent);
-                } else if (thumb) {
-                    dl.AddImage(thumb, ib, {0.0f, 0.0f, 1.0f, 1.0f},
-                                e.enabled ? Color::RGB(255, 255, 255) : t.textDisabled);
                 } else if (e.icon.texture) {
                     dl.AddImage(e.icon.texture, ib, {0.0f, 0.0f, 1.0f, 1.0f}, icon);
                 } else if (e.icon.glyph != Icon::None) {

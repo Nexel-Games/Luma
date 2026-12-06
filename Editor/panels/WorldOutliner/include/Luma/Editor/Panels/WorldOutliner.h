@@ -38,6 +38,16 @@ public:
         m_renaming = kNullEntity;
         m_renameFocusPending = false;
         m_collapsed.clear();
+        m_autoCollapsedSkeletonRoots.clear();
+    }
+
+    // Enters inline rename mode on `e` next frame (used after Create Parent so
+    // the new group is immediately renameable). The field seeds from the
+    // entity's current name when the panel next draws.
+    void BeginRename(Entity e) {
+        m_renaming = e;
+        m_renameFocusPending = true;
+        m_renameBuf.clear();
     }
 
     // Unreal "Place Actors" menu: one submenu per EntityTemplates() category;
@@ -55,9 +65,12 @@ private:
     u64 m_pressedRow = 0;       // row/button id currently mouse-held
     // Inline rename (F2 / context menu "Rename").
     std::unordered_set<Entity> m_collapsed;
+    std::unordered_set<Entity> m_autoCollapsedSkeletonRoots;
     Entity m_renaming = kNullEntity;
     std::string m_renameBuf;
     bool m_renameFocusPending = false;
+    // Anchor for Shift-range selection (the last plain/Ctrl click).
+    Entity m_selectionAnchor = kNullEntity;
     f32 m_listScroll = 0.0f;             // entity-list vertical scroll offset
     TextureHandle m_createButtonIcon = 0;   // header create-button texture
     TextureHandle m_texSearchGlass = 0;     // search-box leading icon texture

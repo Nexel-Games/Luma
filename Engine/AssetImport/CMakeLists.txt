@@ -18,13 +18,16 @@ add_library(LumaAssetImport ${LUMA_LIBRARY_TYPE}
     src/Translators/ImageTranslator.cpp
     src/Translators/AudioTranslator.cpp
     src/Pipelines/ImportPlan.cpp
+    src/Pipelines/AnimationPipeline.cpp
     src/Pipelines/CommonPipeline.cpp
     src/Pipelines/MeshPipeline.cpp
     src/Pipelines/MaterialPipeline.cpp
     src/Pipelines/TexturePipeline.cpp
     src/Pipelines/AudioPipeline.cpp
     src/Factories/FactoryCommon.cpp
+    src/Factories/AnimationFactory.cpp
     src/Factories/MeshFactory.cpp
+    src/Factories/SkeletalFactory.cpp
     src/Factories/MaterialFactory.cpp
     src/Factories/TextureFactory.cpp
     src/Factories/SoundFactory.cpp)
@@ -38,7 +41,7 @@ target_include_directories(LumaAssetImport
 target_link_libraries(LumaAssetImport
     PUBLIC Luma::Core Luma::Math Luma::Serialization Luma::Asset Luma::Material Luma::Audio
            Luma::Jobs Luma::Tasks
-    PRIVATE assimp)
+    PRIVATE assimp Luma::Rig)
 
 target_compile_options(LumaAssetImport PRIVATE /wd4100 /wd4189)
 

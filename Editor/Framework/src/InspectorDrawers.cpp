@@ -74,33 +74,51 @@ void InspectorRows::SubHeading(std::string_view text) {
     Grid(y - 3.0f, kRowStep, x + nameCol - 6.0f); \
     y += kRowStep
 
+// Feeds a numeric widget's edit lifecycle into the frame's property-edit signal
+// (so EditorScreen can record one undo step per scrub / typed value).
+void InspectorRows::ReportNumeric(const Slate::NumericResult& r) {
+    if (!panel.propertyEdit) return;
+    auto& s = *panel.propertyEdit;
+    s.changed |= r.changed;
+    s.dragStarted |= r.dragStarted;
+    s.dragEnded |= r.dragEnded;
+}
+
+void InspectorRows::ReportDiscrete(bool changed) {
+    if (panel.propertyEdit && changed) panel.propertyEdit->changed = true;
+}
+
 bool InspectorRows::Float(std::string_view label, std::string_view key, f32& v,
                           const Slate::SpinBoxOptions& options) {
     LUMA_ROW_BEGIN(label);
-    const bool changed = ui.SpinBox(Id(key), value, v, options).changed;
+    const Slate::NumericResult r = ui.SpinBox(Id(key), value, v, options);
+    ReportNumeric(r);
     LUMA_ROW_END();
-    return changed;
+    return r.changed;
 }
 
 bool InspectorRows::Int(std::string_view label, std::string_view key, i32& v,
                         const Slate::SpinBoxOptions& options) {
     LUMA_ROW_BEGIN(label);
-    const bool changed = ui.SpinBoxInt(Id(key), value, v, options).changed;
+    const Slate::NumericResult r = ui.SpinBoxInt(Id(key), value, v, options);
+    ReportNumeric(r);
     LUMA_ROW_END();
-    return changed;
+    return r.changed;
 }
 
 bool InspectorRows::Vec3(std::string_view label, std::string_view key, Math::Vec3& v) {
     LUMA_ROW_BEGIN(label);
-    const bool changed = ui.Vector3Field(Id(key), value, &v.x);
+    const Slate::NumericResult r = ui.VectorField(Id(key), value, &v.x, 3);
+    ReportNumeric(r);
     LUMA_ROW_END();
-    return changed;
+    return r.changed;
 }
 
 bool InspectorRows::Check(std::string_view label, std::string_view key, bool& v, f32 indent) {
     LUMA_ROW_BEGIN(label);
     const bool changed =
         ui.Checkbox(Id(key), {value.x + indent, y + 2.0f, 18.0f, 18.0f}, "", v);
+    ReportDiscrete(changed);
     LUMA_ROW_END();
     return changed;
 }
@@ -112,6 +130,7 @@ bool InspectorRows::Combo(std::string_view label, std::string_view key,
     LUMA_ROW_END();
     if (picked == current) return false;
     current = picked;
+    ReportDiscrete(true);
     return true;
 }
 
@@ -119,8 +138,15 @@ bool InspectorRows::Text(std::string_view label, std::string_view key, std::stri
     LUMA_ROW_BEGIN(label);
     const std::string before = v;
     ui.TextField(Id(key), value, v);
+    const bool changed = v != before;
+    if (panel.propertyEdit) {
+        panel.propertyEdit->changed |= changed;
+        // Keep the undo session open while the field has keyboard focus, so the
+        // whole typed value becomes one step (closed when focus leaves).
+        if (ui.IsFieldFocused(Id(key))) panel.propertyEdit->active = true;
+    }
     LUMA_ROW_END();
-    return v != before;
+    return changed;
 }
 
 void InspectorRows::Color(std::string_view label, std::string_view key,
@@ -139,6 +165,10 @@ void InspectorRows::Color(std::string_view label, std::string_view key,
     };
     popup.SetColor(toColor(current));  // follows the component (no-op while editing)
     popup.DrawSwatch(ui, {value.x, y + 2, value.w, 18});
+    // While the picker is open the colour is being edited: keep the undo session
+    // open so the whole pick becomes one step (the swatch's panel applies the
+    // change later this frame, and the diff at session end captures it).
+    if (panel.propertyEdit && popup.IsOpen()) panel.propertyEdit->active = true;
     LUMA_ROW_END();
 }
 
@@ -299,7 +329,8 @@ std::vector<ReflectedRow> BuildReflectedRows(const ComponentDesc& desc,
     return rows;
 }
 
-void DrawReflectedComponent(InspectorRows& rows, const ComponentDesc& desc) {
+void DrawReflectedComponent(InspectorRows& rows, const ComponentDesc& desc,
+                            std::string_view customProperty, std::string_view secondCustomProperty) {
     if (!desc.reflection) {
         rows.Note("No editable properties.", rows.ui.theme().textDim);
         return;
@@ -315,6 +346,7 @@ void DrawReflectedComponent(InspectorRows& rows, const ComponentDesc& desc) {
     bool dirty = false;
     std::string category;
     for (const ReflectedRow& row : layout) {
+        if (row.name == customProperty || row.name == secondCustomProperty) continue;
         if (!row.category.empty() && row.category != category && row.category != desc.displayName) {
             rows.SubHeading(row.category);
         }

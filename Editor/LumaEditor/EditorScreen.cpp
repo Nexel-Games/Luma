@@ -1,19 +1,33 @@
+#include "Luma/XGraph/Graph/XGraphSerializer.h"
+#include "Luma/XGraph/Runtime/XGraphSceneSystem.h"
 #include "Luma/Asset/AssetTypeRegistry.h"
+#include "Luma/Scene/VolumetricFog.h"
 #include "Luma/AssetImport/Factories/FactoryCommon.h"
 #include "Luma/AssetImport/TranslatorRegistry.h"
 #include "EditorScreen.h"
 
 #include "Luma/AssetImport/ImportMetadata.h"
 #include "Luma/Profiling/Profiler.h"
+#include "Luma/Serialization/Json.h"
+#include "Luma/Material/GraphAssets.h"
+#include "Luma/Input/Engine/InputAssetType.h"
+#include "Luma/Input/Asset/InputAssetTemplates.h"
 
 #include <atomic>
 #include <algorithm>
+#include <cctype>
 #include <cmath>
+#include <cstdlib>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <initializer_list>
+#include <limits>
 #include <map>
+#include <memory>
+#include <sstream>
+#include <utility>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -28,6 +42,14 @@
 #include "Luma/Tasks/TaskManager.h"
 #include "Luma/Asset/LumaMesh.h"
 #include "Luma/Asset/LumaMeshFormat.h"
+#include "Luma/Asset/LumaAnimation.h"
+#include "Luma/Asset/LumaSkeletalMesh.h"
+#include "Luma/Rig/Retarget.h"
+#include "Luma/Terrain/TerrainData.h"
+#include "Luma/Terrain/TerrainMesh.h"
+#include "Luma/Terrain/TerrainBrush.h"
+#include "RigRetarget.h"
+#include "Luma/Scene/AnimationSystem.h"
 #include "Luma/Asset/ThumbnailRenderer.h"
 #include "Luma/Mesh/MeshConversion.h"
 #include "Luma/RHI/MaterialGpuDesc.h"
@@ -44,7 +66,9 @@
 #include "Luma/Serialization/Json.h"
 #include "Luma/Scene/AssetReferences.h"
 #include "Luma/Scene/Components.h"
+#include "Luma/Scene/AnimationGraph.h"
 #include "Luma/Scene/Hierarchy.h"
+#include "Luma/Math/Transform.h"
 #include "Luma/Editor/Panels/MaterialSlots.h"
 #include "Luma/Editor/Panels/StaticMeshSlot.h"
 #include "Luma/Material/MaterialFromTextures.h"
@@ -55,6 +79,17 @@
 #include "Luma/Scene/SceneSystems.h"
 #include "Luma/CRXSH/PhysicsSystem.h"
 #include "Luma/Scene/EntityTemplates.h"
+#include "Luma/CRXSH/Engine/PhysicsRegistration.h"
+#include "Luma/CRXSH/Engine/PhysicsDebugDraw.h"
+#include "Luma/Waterscape/Actors/WaterActors.h"
+#include "Luma/Waterscape/Components/WaterReflection.h"
+#include "Luma/Waterscape/System/WaterscapeSystem.h"
+#include "Luma/Lumenite/Actors/LumeniteActors.h"
+#include "Luma/Lumenite/Components/LumeniteReflection.h"
+#include "Luma/LumeX/Actors/LumeXActors.h"
+#include "Luma/LumeX/Components/LumeXReflection.h"
+#include "Luma/LumeX/System/LumeXSceneSystem.h"
+#include "Luma/Scene/NavigationSceneSystem.h"
 #include "Luma/VFS/VFS.h"
 #include "Luma/Packaging/Packaging.h"
 #include "Luma/Renderer/DeferredSceneView.h"
@@ -64,6 +99,8 @@
 #include "Luma/Slate/Icons.h"
 #pragma pop_macro("RGB")
 #include "Luma/Slate/Image.h"
+#include "Luma/Asset/ImageDecode.h"
+#include "Luma/Asset/LumaTextureFormat.h"
 #ifdef LoadImage
 #undef LoadImage  // windows.h macro (LoadImageA/W) would rename Slate::LoadImage
 #endif
@@ -101,8 +138,9 @@ std::filesystem::path EngineContentRoot() {
 
 // Files whose external edits the editor reacts to.
 bool IsWatchedAssetFile(const std::filesystem::path& p) {
-    static const char* kExtensions[] = {".lmat", ".lmatinst", ".lmesh", ".lprefab", ".png", ".jpg",
-                                        ".jpeg", ".tga", ".bmp", ".psd", ".gif"};
+    static const char* kExtensions[] = {".lmat", ".lmatinst", ".lmesh", ".lskmesh", ".lskeleton",
+                                        ".lanim", ".labg", ".lxgraph", ".lprefab", ".png", ".jpg", ".jpeg",
+                                        ".tga", ".bmp", ".psd", ".gif"};
     std::string ext = p.extension().string();
     std::transform(ext.begin(), ext.end(), ext.begin(),
                    [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
@@ -120,6 +158,10 @@ EditorScreen::EditorScreen(const std::filesystem::path& projectFile)
         Editor::EditorPanels(), m_dock, [this] { return BuildPanelContext(); });
     m_panelHost->onStateChanged = [this] { SavePanelLayout(); };
     RegisterEditorUi();
+    m_inputAssetRegistration = Input::RegisterInputAssetType(
+        AssetTypes(), [this](const std::filesystem::path& file) {
+            OpenInputMappingEditor(file);
+        });
     std::string err;
     m_project = Project::Load(projectFile, &err);
     if (m_project) {
@@ -151,7 +193,59 @@ EditorScreen::EditorScreen(const std::filesystem::path& projectFile)
             pluginRoots.push_back(vfs.RootPath(VFS::Root::Engine).parent_path() / "Plugins");
         }
         if (m_project) pluginRoots.push_back(m_project->RootDir() / "Plugins");
-        Luma::EnsureCrxshPhysics();  // register the CRXSH physics scene system
+        // CRXSH Physics: register its components and the play-mode scene system
+        // into the global registries before plugins load (re-assigning releases
+        // any previous registration, so this is safe if init runs again).
+        m_physicsRegistrations = RegisterCrxshPhysics();
+        m_waterscapeRegistrations = Waterscape::RegisterWaterComponents(Components());
+        m_waterscapeActorRegistrations = Waterscape::RegisterWaterActorTemplates(EntityTemplates());
+        {
+            Editor::InspectorDrawer waterDrawer;
+            waterDrawer.componentId = "WaterBody";
+            waterDrawer.owner = "Waterscape";
+            waterDrawer.draw = [](Editor::InspectorRows& rows) {
+                auto* wb = rows.scene.Registry().try_get<Waterscape::WaterBodyComponent>(rows.entity);
+                if (!wb) return;
+                rows.SubHeading("Rendering");
+                Editor::Panels::DrawMaterialAssetSlot(
+                    rows, "Surface Material", "insp.water.mat", wb->surfaceMaterial,
+                    [scene = &rows.scene, entity = rows.entity](const std::string& path) {
+                        if (!scene->IsValid(entity)) return;
+                        if (auto* body = scene->Registry().try_get<Waterscape::WaterBodyComponent>(entity)) {
+                            body->surfaceMaterial = path;
+                        }
+                    });
+                if (const auto* desc = Components().Find("WaterBody")) {
+                    Editor::DrawReflectedComponent(rows, *desc, "surfaceMaterial");
+                }
+            };
+            m_waterscapeRegistrations.Add(Editor::InspectorDrawers().Register(std::move(waterDrawer)));
+        }
+        m_waterscapeRegistrations.Add(Waterscape::RegisterWaterscapeSystem(SceneSystems()));
+        m_lumeniteRegistrations = Lumenite::RegisterLumeniteComponents(Components());
+        m_lumeniteActorRegistrations = Lumenite::RegisterLumeniteActorTemplates(EntityTemplates());
+        m_lumeniteRegistrations.Add(Lumenite::RegisterLumeniteSystem(SceneSystems()));
+        m_lumeXRegistrations = LumeX::RegisterLumeXComponents(Components());
+        m_lumeXActorRegistrations = LumeX::RegisterLumeXActorTemplates(EntityTemplates());
+        m_lumeXRegistrations.Add(LumeX::RegisterLumeXSystem(SceneSystems()));
+
+        // XGraph: play-mode host that loads, compiles and drives every actor's
+        // XGraph Blueprint (BeginPlay / Tick / EndPlay entry points).
+        {
+            XGraph::XGraphSystemServices xgraphServices;
+            xgraphServices.resolveGraph = [this](std::string_view virtualPath) {
+                return m_assetPaths.ToFile(virtualPath, {"lxgraph"});
+            };
+            xgraphServices.configureApi = [this](API::ApiContext& api) {
+                api.SetAssetRegistry(&m_assetRegistry);
+                api.SetProject(m_project ? &*m_project : nullptr);
+                if (m_materials) api.SetMaterialLibrary(m_materials.get());
+                if (m_jobs) api.SetJobSystem(m_jobs);
+            };
+            m_xgraphRegistrations.Add(
+                XGraph::RegisterXGraphSystem(SceneSystems(), std::move(xgraphServices)));
+        }
+
         Plugins::PluginHostServices host;
         host.components = &Components();
         host.sceneSystems = &SceneSystems();
@@ -166,6 +260,9 @@ EditorScreen::EditorScreen(const std::filesystem::path& projectFile)
         host.editor.images = &Editor::EditorImages();
         host.editor.openPanel = [this](std::string_view id) {
             if (m_panelHost) m_panelHost->Open(std::string(id));
+        };
+        host.editor.openWindow = [this](std::string_view id) {
+            if (id == "rigbuilder") OpenRigBuilder();
         };
         m_plugins.SetHostServices(host);
         m_plugins.Discover(pluginRoots);
@@ -209,6 +306,12 @@ EditorScreen::EditorScreen(const std::filesystem::path& projectFile)
         // operate on the same persisted scene instead of an in-memory fallback.
         SaveScene();
     }
+    // Navigation preview data is derived, never serialized. Build it after the
+    // authoring scene has finished loading so Viewport > Show > Navigation can
+    // render immediately without requiring a Play session.
+    BuildNavigationPreview(m_authoringScene);
+    // Track the scene opened at startup so it appears under File > Open Recent.
+    if (m_project && !m_scenePath.empty()) RegisterRecentScene(m_scenePath);
 
     // Wire the content browser to an asset registry rooted at the project's
     // Assets/ folder (source assets live directly at the project root, not in
@@ -237,31 +340,57 @@ EditorScreen::EditorScreen(const std::filesystem::path& projectFile)
 }
 
 EditorScreen::~EditorScreen() {
+    m_canvasFonts.reset();
+    if (m_renderer)
+        for (const auto& entry : m_canvasTextures)
+            if (entry.second) m_renderer->DestroyTexture(entry.second);
+    StopPlay();
+    // EnTT pools may own deleters instantiated inside a plugin DLL. Emptying
+    // the entities leaves the pools alive, so release the registry itself.
+    m_authoringScene.Registry() = entt::registry{};
     m_modules.ShutdownAll();
     m_plugins.ShutdownAll();
-    StopPlay();
     m_preferences.SaveChanges();
     // Unsaved Project Settings edits are written on the way out.
     if (m_projectSettings.IsOpen()) m_projectSettings.Close();
     if (m_settingsStore) m_settingsStore->SaveAll();
     // Unregister before the members the registrations point at go away.
+    m_inputAssetRegistration.Reset();
     m_uiRegistrations.Reset();
     // The thumbnail manager outlives the editor; drop the callback into it.
     ThumbnailManager::Get().SetRenderCallback({});
 }
 
 void EditorScreen::SetRenderer(Luma::Renderer* renderer) {
+    if (m_renderer != renderer) {
+        m_canvasFonts.reset();
+        if (m_renderer)
+            for (const auto& entry : m_canvasTextures)
+                if (entry.second) m_renderer->DestroyTexture(entry.second);
+        m_canvasTextures.clear();
+    }
     m_renderer = renderer;
+    auto* sceneRenderer = renderer ? static_cast<Rendering::VulkanDeferredRenderer*>(
+                                         renderer->GetVulkanDeferredRenderer()) : nullptr;
+    Lumenite::LumeniteSystem::SetHardwareRayTracingSupported(
+        sceneRenderer && sceneRenderer->HardwareRayTracingAvailable(),
+        sceneRenderer ? sceneRenderer->HardwareRayTracingStatus() : std::string{});
     m_contentBrowser.SetRenderer(renderer);
     auto* previewRenderer = renderer ? static_cast<Rendering::VulkanDeferredRenderer*>(
                                            renderer->GetVulkanMaterialDeferredRenderer())
                                      : nullptr;
     if (!previewRenderer) {
         m_preview.reset();
+        m_characterPreview.reset();
         ThumbnailManager::Get().SetRenderCallback({});
         return;
     }
     m_preview = std::make_unique<MaterialPreview>(*previewRenderer, *m_materials);
+    m_preview->SetAssetRegistry(&m_assetRegistry);
+    // The Rig Builder renders into its own preview scene (its own actor + render
+    // state), keyed separately, so it is a distinct viewport from the one above.
+    m_characterPreview = std::make_unique<MaterialPreview>(*previewRenderer, *m_materials);
+    m_characterPreview->SetAssetRegistry(&m_assetRegistry);
     // Material and mesh thumbnails render on the GPU through the preview
     // scene, so they match the viewport (square captures).
     ThumbnailManager::Get().SetRenderCallback(
@@ -277,8 +406,37 @@ void EditorScreen::SetRenderer(Luma::Renderer* renderer) {
                 const auto virtualPath = m_assetPaths.ToVirtual(path);
                 return virtualPath && m_preview->CaptureMesh(*virtualPath, width, rgba);
             }
+            if (type == AssetType::SkeletalMesh) {
+                const auto virtualPath = m_assetPaths.ToVirtual(path);
+                return virtualPath && m_preview->CaptureMesh(*virtualPath, width, rgba);
+            }
+            if (type == AssetType::Skeleton) {
+                const AssetData* skeleton = m_assetRegistry.LookupByPath(path);
+                if (!skeleton) return false;
+                if (!m_skeletonPreviewMeshIndexBuilt) RebuildSkeletonPreviewMeshIndex();
+                const auto matches = m_skeletonPreviewMeshesByAsset.find(ToString(skeleton->id));
+                return matches != m_skeletonPreviewMeshesByAsset.end() && !matches->second.empty() &&
+                       m_preview->CaptureSkeleton(matches->second.front(), path, width, rgba);
+            }
             return false;
         });
+}
+
+void EditorScreen::RebuildSkeletonPreviewMeshIndex() {
+    m_skeletonPreviewMeshesByAsset.clear();
+    for (const AssetData* mesh : m_assetRegistry.FilterByType(AssetType::SkeletalMesh)) {
+        if (!mesh) continue;
+        const auto skinned = LumaSkinnedMeshIO::ReadSkinnedMesh(mesh->packagePath);
+        const auto meshPath = m_assetPaths.ToVirtual(mesh->packagePath);
+        const AssetData* skeleton = skinned
+            ? m_assetRegistry.LookupByMetadataGuid(skinned->skin.skeletonAsset)
+            : nullptr;
+        if (!skeleton && skinned)
+            skeleton = m_assetRegistry.Lookup(skinned->skin.skeletonAsset);
+        if (skeleton && meshPath)
+            m_skeletonPreviewMeshesByAsset[ToString(skeleton->id)].push_back(*meshPath);
+    }
+    m_skeletonPreviewMeshIndexBuilt = true;
 }
 
 bool EditorScreen::LoadScene() {
@@ -295,6 +453,8 @@ bool EditorScreen::LoadScene() {
     }
     m_selected = kNullEntity;
     m_selection.clear();
+    m_history.Clear();  // closures captured entities/heights of the old scene
+    m_landscapeEditCapturing = false;
     ShowAllActors();
     m_outlinerPanel.ClearSelection();
     m_inspectorPanel.ClosePopups();
@@ -306,11 +466,36 @@ bool EditorScreen::LoadScene() {
     // assets (in memory until the scene is saved).
     if (!legacy.empty()) MigrateLegacyMaterials(ActiveScene(), legacy, *m_materials);
     SyncScenePrefabs();
+    if (!m_runner.PlayScene()) BuildNavigationPreview(m_authoringScene);
     return true;
 }
 
 bool EditorScreen::SaveMaterialAssets() {
     bool ok = true;
+    for (const auto& editor : m_inputEditors) {
+        if (!editor->IsDirty()) continue;
+        std::string error;
+        if (!editor->Save(&error)) {
+            LUMA_USER_ERROR("Input", "Failed to save '{}': {}", editor->AssetPath().string(), error);
+            ok = false;
+        }
+    }
+    for (const auto& editor : m_canvasEditors) {
+        if (!editor->IsDirty()) continue;
+        std::string error;
+        if (!editor->Save(&error)) {
+            LUMA_USER_ERROR("Canvas", "Failed to save '{}': {}", editor->AssetPath().string(), error);
+            ok = false;
+        }
+    }
+    for (const auto& editor : m_animationBlueprintEditors) {
+        if (!editor->IsDirty()) continue;
+        std::string err;
+        if (!editor->Save(&err)) {
+            LUMA_USER_ERROR("Animation", "Failed to save '{}': {}", editor->AssetPath(), err);
+            ok = false;
+        }
+    }
     for (const std::string& path : m_materials->DirtyAssets()) {
         std::string err;
         if (m_materials->Save(path, &err)) {
@@ -340,7 +525,14 @@ bool EditorScreen::SelectEntityByName(const std::string& name) {
 }
 
 std::vector<std::string> EditorScreen::UnsavedAssets() const {
-    return m_materials ? m_materials->DirtyAssets() : std::vector<std::string>{};
+    std::vector<std::string> unsaved = m_materials ? m_materials->DirtyAssets() : std::vector<std::string>{};
+    for (const auto& editor : m_inputEditors)
+        if (editor->IsDirty()) unsaved.push_back(editor->AssetPath().string());
+    for (const auto& editor : m_animationBlueprintEditors)
+        if (editor->IsDirty()) unsaved.push_back(editor->AssetPath());
+    for (const auto& editor : m_canvasEditors)
+        if (editor->IsDirty()) unsaved.push_back(editor->AssetPath().string());
+    return unsaved;
 }
 
 void EditorScreen::RequestRelaunch() {
@@ -527,6 +719,10 @@ void EditorScreen::DrawPackagePrompt(Slate::Context& ui) {
 }
 
 void EditorScreen::OpenMaterialEditor(const std::string& assetPath) {
+    if (m_assetPaths.ToFile(assetPath, {"labg"}).has_value()) {
+        OpenAnimationBlueprintEditor(assetPath);
+        return;
+    }
     if (OpenGraphMaterialEditor(assetPath)) return;  // node-graph editors
     const std::string id = "mated:" + assetPath;
     if (m_dock.HasPanel(id)) {
@@ -581,10 +777,6 @@ void EditorScreen::LoadMaterialEditorAssets() {
     // Icons: amber -> deep orange gradient (the editor's icon theme).
     m_materialEditorIcons.Load(*m_renderer, editorRoot, Slate::Color{255, 196, 64, 255},
                                Slate::Color{232, 88, 12, 255});  // (RGB is a Windows macro here)
-    auto watermark = std::make_unique<Slate::Font>();
-    if (watermark->LoadFromFile(*m_renderer, (editorRoot / "Fonts/RubikIso/RubikIso-Regular.ttf").string(), 64.0f)) {
-        m_materialWatermarkFont = std::move(watermark);
-    }
     // Small sizes of the UI font so zoomed-out graph nodes stay legible.
     if (!m_uiFontPath.empty()) {
         for (f32 px : {6.0f, 7.5f, 9.0f, 10.5f, 12.0f, 14.0f}) {
@@ -615,7 +807,7 @@ MaterialEditors::MaterialEditorServices EditorScreen::MakeMaterialEditorServices
         return out;
     };
     s.listMaterials = [listOf] { return listOf({AssetType::Material, AssetType::MaterialInstance}); };
-    s.listMeshes = [listOf] { return listOf({AssetType::Mesh}); };
+    s.listMeshes = [listOf] { return listOf({AssetType::Mesh, AssetType::SkeletalMesh}); };
     s.listTextures = [listOf] { return listOf({AssetType::Texture}); };
     s.browseToAsset = [this](const std::string& path) {
         auto ctx = BuildPanelContext();
@@ -626,7 +818,7 @@ MaterialEditors::MaterialEditorServices EditorScreen::MakeMaterialEditorServices
     s.pendingCompiles = [this] { return m_bridge.PendingCompiles(); };
     s.thumbnail = [this](const std::string& path) { return AssetThumbnail(path); };
     s.icons = &m_materialEditorIcons;
-    s.watermarkFont = m_materialWatermarkFont.get();
+    s.watermarkFont = BrandFont();  // the one shared "LUMA ___" brand face
     for (const auto& f : m_materialGraphFonts) s.graphFonts.push_back(f.get());
     return s;
 }
@@ -634,16 +826,439 @@ MaterialEditors::MaterialEditorServices EditorScreen::MakeMaterialEditorServices
 bool EditorScreen::IsGraphEditor(const std::string& assetPath) const {
     return std::any_of(m_graphEditors.begin(), m_graphEditors.end(),
                        [&](const auto& e) { return e->AssetPath() == assetPath; }) ||
+           std::any_of(m_animationBlueprintEditors.begin(), m_animationBlueprintEditors.end(),
+                       [&](const auto& e) { return e->AssetPath() == assetPath; }) ||
            std::any_of(m_instanceEditors.begin(), m_instanceEditors.end(),
-                       [&](const auto& e) { return e->AssetPath() == assetPath; });
+                       [&](const auto& e) { return e->AssetPath() == assetPath; }) ||
+           (m_xgraphEditor && m_xgraphEditor->AssetPath() == assetPath);
 }
 
 bool EditorScreen::SaveGraphEditor(const std::string& assetPath, std::string* error) {
     for (const auto& e : m_graphEditors)
         if (e->AssetPath() == assetPath) return e->Save(error);
+    for (const auto& e : m_animationBlueprintEditors)
+        if (e->AssetPath() == assetPath) return e->Save(error);
     for (const auto& e : m_instanceEditors)
         if (e->AssetPath() == assetPath) return e->Save(error);
+    for (const auto& e : m_canvasEditors)
+        if (e->AssetPath().generic_string() == assetPath) return e->Save(error);
+    if (m_xgraphEditor && m_xgraphEditor->AssetPath() == assetPath) {
+        if (m_xgraphEditor->SaveFile()) return true;
+        if (error) *error = "The XGraph asset could not be saved.";
+        return false;
+    }
     return false;
+}
+
+bool EditorScreen::SaveInputMappingEditor(const std::filesystem::path& file, std::string* error) {
+    for (const auto& editor : m_inputEditors)
+        if (editor->AssetPath() == file) return editor->Save(error);
+    if (error) *error = "The Input Mapping Editor is no longer open.";
+    return false;
+}
+
+bool EditorScreen::OpenInputMappingEditor(const std::filesystem::path& file) {
+    std::error_code canonicalError;
+    const auto canonical = std::filesystem::weakly_canonical(file, canonicalError);
+    if (canonicalError) {
+        LUMA_USER_ERROR("Input", "Cannot resolve '{}': {}", file.string(), canonicalError.message());
+        return false;
+    }
+    const std::string path = canonical.generic_string();
+    const std::string id = "input:" + path;
+    if (m_windows.Has(id)) {
+        m_windows.Focus(id);
+        return true;
+    }
+
+    std::string error;
+    auto editor = InputEditor::InputMappingEditor::Open(canonical, &error);
+    if (!editor) {
+        LUMA_USER_ERROR("Input", "Cannot open '{}': {}", canonical.string(), error);
+        return false;
+    }
+    auto* raw = editor.get();
+    std::filesystem::path inputIconRoot = std::filesystem::path(m_uiFontPath).parent_path().parent_path().parent_path();
+    if (!std::filesystem::exists(inputIconRoot / "Luma_Input_Icon_Pack")) inputIconRoot = "Content/Editor";
+    auto loadInputIcon = [this, inputIconRoot](const char* name) -> TextureHandle {
+        if (!m_renderer) return 0;
+        return Slate::LoadImage(*m_renderer,
+            (inputIconRoot / "Luma_Input_Icon_Pack/PNG/default/24" /
+             (std::string(name) + ".png")).string()).texture;
+    };
+    raw->SetIcons(loadInputIcon("action_map"), loadInputIcon("action_button"),
+                  loadInputIcon("binding"), loadInputIcon("binding_composite"));
+    for (const char* icon : {"action_button", "action_value", "action_pass_through", "action_move",
+             "action_look", "action_jump", "action_sprint", "action_attack", "binding", "binding_composite",
+             "keyboard_key", "mouse", "mouse_delta", "mouse_left_button", "mouse_right_button",
+             "mouse_middle_button", "mouse_scroll", "gamepad_button", "gamepad_button_a", "gamepad_button_b",
+             "gamepad_button_x", "gamepad_button_y", "left_stick", "right_stick", "left_stick_click",
+             "right_stick_click", "left_bumper", "right_bumper", "joystick", "joystick_button", "xr_controller"})
+        raw->SetIcon(icon, loadInputIcon(icon));
+    auto loadToolbarIcon = [this, inputIconRoot](const char* relative) -> TextureHandle {
+        if (!m_renderer) return 0;
+        return Slate::LoadImage(*m_renderer, (inputIconRoot / relative).string()).texture;
+    };
+    raw->SetToolbarIcons(
+        m_icons.save ? m_icons.save
+                     : loadToolbarIcon("Luma_Icons/PNG/32x32/01_Main_Editor_Toolbar/004_save.png"),
+        loadToolbarIcon("Luma_Icons/PNG/32x32/01_Main_Editor_Toolbar/010_undo.png"),
+        loadToolbarIcon("Luma_Icons/PNG/32x32/01_Main_Editor_Toolbar/011_redo.png"));
+    const std::weak_ptr<Input::InputActionAsset> asset = raw->AssetHandle();
+    raw->SetEditHandler([this, asset](std::string label, Input::InputActionAsset before,
+                                     Input::InputActionAsset after) {
+        m_history.Push(std::move(label),
+            [asset, before = std::move(before)] {
+                if (const auto shared = asset.lock()) *shared = before;
+            },
+            [asset, after = std::move(after)] {
+                if (const auto shared = asset.lock()) *shared = after;
+            });
+    });
+    raw->SetHistoryActions([this] { PerformUndo(); }, [this] { PerformRedo(); });
+    m_inputEditors.push_back(std::move(editor));
+
+    Editor::AssetWindowDesc desc;
+    desc.id = id;
+    desc.dragDropScope = Slate::Context::ID("asset-window-drag." + id);
+    desc.title = raw->Title();
+    desc.icon = loadInputIcon("input_editor_tab");
+    desc.draw = [raw](Slate::Context& ui, const Rect& rect) { raw->Draw(ui, rect); };
+    desc.liveTitle = [raw] { return raw->Title(); };
+    desc.requestClose = [this, raw, id, canonical] {
+        if (raw->IsDirty()) {
+            m_closingEditor = canonical.string();
+            m_closingWindow = id;
+            return false;
+        }
+        return true;
+    };
+    desc.onClosed = [this, path] { m_editorsToDelete.push_back("input:" + path); };
+    m_windows.Open(std::move(desc), m_windowWorkArea);
+    m_windows.Dock(id);
+    LUMA_USER_INFO("Input", "Opened '{}' in the Input Mapping Editor", canonical.string());
+    return true;
+}
+
+void EditorScreen::CreateInputAsset(const std::filesystem::path& folder) {
+    if (folder.empty()) {
+        LUMA_USER_ERROR("Input", "Choose a project content folder before creating an Input Action Asset");
+        return;
+    }
+    std::filesystem::path file = folder / "NewInputActions.linput";
+    for (u32 suffix = 1; std::filesystem::exists(file); ++suffix)
+        file = folder / ("NewInputActions_" + std::to_string(suffix) + ".linput");
+
+    std::string error;
+    if (!Input::CreateInputAssetFile(file, Input::InputTemplate::BasicPlayer, &error)) {
+        LUMA_USER_ERROR("Input", "Could not create '{}': {}", file.string(), error);
+        return;
+    }
+    m_assetRegistry.Scan();
+    LUMA_USER_INFO("Input", "Created '{}'", file.string());
+    OpenInputMappingEditor(file);
+}
+
+bool EditorScreen::OpenCanvasEditor(const std::filesystem::path& file) {
+    std::error_code canonicalError;
+    const auto canonical = std::filesystem::weakly_canonical(file, canonicalError);
+    if (canonicalError) {
+        LUMA_USER_ERROR("Canvas", "Cannot resolve '{}': {}", file.string(), canonicalError.message());
+        return false;
+    }
+    const std::string path = canonical.generic_string();
+    const std::string id = "canvas:" + path;
+    if (m_windows.Has(id)) { m_windows.Focus(id); return true; }
+    std::string error;
+    CanvasEditor::CanvasEditorServices services;
+    services.watermarkFont = BrandFont();  // the shared "LUMA ___" brand face
+    services.cameras = [this] {
+        std::vector<CanvasEditor::CanvasEditorServices::Camera> cameras;
+        const auto& registry = ActiveScene().Registry();
+        for (const Entity entity : registry.view<const CameraComponent, const TransformComponent>()) {
+            const auto* name = registry.try_get<NameComponent>(entity);
+            cameras.push_back({static_cast<u32>(entity), name ? name->name : "Camera"});
+        }
+        std::sort(cameras.begin(), cameras.end(), [](const auto& a, const auto& b) {
+            return std::tie(a.name, a.id) < std::tie(b.name, b.id);
+        });
+        return cameras;
+    };
+    services.texture = [this](std::string_view asset) { return CanvasPreviewTexture(asset); };
+    services.fonts = [this]() -> const UI::FontProvider* {
+        if (!m_canvasFonts && m_renderer) {
+            m_canvasFonts = std::make_unique<UI::RuntimeFontProvider>(*m_renderer,
+                [this](std::string_view asset) -> std::filesystem::path {
+                    if (asset.empty()) {
+                        const auto& vfs = VFS::VFS::Global();
+                        return vfs.TryResolve(VFS::Path(VFS::Root::Content,
+                            "Editor/Fonts/RedHatDisplay/RedHatDisplay-VariableFont_wght.ttf"))
+                            .value_or(std::filesystem::path{});
+                    }
+                    return m_assetPaths.ToFile(asset, {"ttf", "otf"}).value_or(std::filesystem::path{});
+                });
+        }
+        return m_canvasFonts.get();
+    };
+    services.resources = [this](bool font) {
+        std::vector<CanvasEditor::CanvasEditorServices::Resource> results;
+        for (const auto* data : m_assetRegistry.FilterByType(font ? AssetType::Font : AssetType::Texture))
+            if (const auto asset = m_assetPaths.ToVirtual(data->packagePath))
+                results.push_back({*asset, data->assetName});
+        std::sort(results.begin(), results.end(), [](const auto& a, const auto& b) {
+            return std::tie(a.name, a.path) < std::tie(b.name, b.path);
+        });
+        return results;
+    };
+    services.thumbnail = [this](std::string_view asset) { return AssetThumbnail(std::string(asset)); };
+    auto editor = CanvasEditor::CanvasEditor::Open(canonical, std::move(services), &error);
+    if (!editor) {
+        LUMA_USER_ERROR("Canvas", "Cannot open '{}': {}", path, error);
+        return false;
+    }
+    auto* raw = editor.get();
+    m_canvasEditors.push_back(std::move(editor));
+    Editor::AssetWindowDesc desc;
+    desc.id = id;
+    desc.dragDropScope = Slate::Context::ID("asset-window-drag." + id);
+    desc.title = raw->Title();
+    desc.icon = m_icons.tabDetails;
+    desc.draw = [raw](Slate::Context& ui, const Rect& r) { raw->Draw(ui, r); };
+    desc.drawFloating = [raw](Slate::Context& ui) { raw->DrawFloating(ui); };
+    desc.liveTitle = [raw] { return raw->Title(); };
+    desc.requestClose = [this, path, id, raw] {
+        if (raw->IsDirty()) { m_closingEditor = path; m_closingWindow = id; return false; }
+        return true;
+    };
+    desc.onClosed = [this, path] { m_editorsToDelete.push_back("canvas:" + path); };
+    m_windows.Open(std::move(desc), m_windowWorkArea);
+    m_windows.Dock(id);
+    LUMA_USER_INFO("Canvas", "Opened '{}' in the Canvas Editor", path);
+    return true;
+}
+
+TextureHandle EditorScreen::CanvasPreviewTexture(std::string_view path) {
+    if (!m_renderer || path.empty()) return 0;
+    const auto file = m_assetPaths.ToFile(path, {"ltex", "png", "jpg", "jpeg", "tga", "bmp", "webp"});
+    if (!file) return 0;
+    const auto key = file->generic_string();
+    if (auto found = m_canvasTextures.find(key); found != m_canvasTextures.end()) return found->second;
+    TextureHandle texture = 0;
+    if (file->extension() == ".ltex") {
+        std::ifstream stream(*file, std::ios::binary);
+        LumaTextureHeader header{};
+        if (stream.read(reinterpret_cast<char*>(&header), sizeof(header)) &&
+            std::string_view(header.magic, sizeof(header.magic)) == "LTEX" &&
+            header.version == 1 && header.flags == 0 && header.arraySize == 1 && header.depth == 1 &&
+            header.width > 0 && header.height > 0 && header.width <= 8192 && header.height <= 8192) {
+            const auto format = static_cast<TextureFormat>(header.format);
+            const auto bytes = static_cast<usize>(header.width) * header.height * 4;
+            if ((format == TextureFormat::RGBA8 || format == TextureFormat::SRGBA8) && bytes <= header.totalSize) {
+                std::vector<u8> pixels(bytes);
+                if (stream.read(reinterpret_cast<char*>(pixels.data()), static_cast<std::streamsize>(bytes)))
+                    texture = m_renderer->CreateTexture(header.width, header.height, pixels.data());
+            }
+        }
+    } else {
+        const auto decoded = Import::DecodeImageFile(*file, nullptr);
+        if (decoded && !decoded->isFloat)
+            texture = m_renderer->CreateTexture(decoded->width, decoded->height, decoded->pixels8.data());
+    }
+    m_canvasTextures.emplace(key, texture);
+    return texture;
+}
+
+bool EditorScreen::CreateCanvasAsset(const std::filesystem::path& folder, Entity assignTo,
+                                     std::string name) {
+    if (folder.empty() || m_assetPaths.GameRoot().empty()) return false;
+    const auto virtualFolder = m_assetPaths.ToVirtual(folder / "Canvas.lcanvas");
+    if (!virtualFolder || !virtualFolder->starts_with(AssetPathResolver::kGamePrefix)) {
+        LUMA_USER_ERROR("Canvas", "Canvas assets must be created in the project's Assets folder");
+        return false;
+    }
+    if (assignTo != kNullEntity &&
+        (m_runner.PlayScene() || !ActiveScene().IsValid(assignTo) ||
+         !ActiveScene().Registry().all_of<CanvasComponent>(assignTo))) {
+        LUMA_USER_ERROR("Canvas", "The originating Canvas actor is no longer editable");
+        return false;
+    }
+    if (name.empty() || std::any_of(name.begin(), name.end(), [](unsigned char c) {
+            return !std::isalnum(c) && c != '_';
+        })) {
+        LUMA_USER_ERROR("Canvas", "Canvas names may contain only letters, numbers, and underscores");
+        return false;
+    }
+    std::error_code ec;
+    std::filesystem::create_directories(folder, ec);
+    if (ec) {
+        LUMA_USER_ERROR("Canvas", "Could not create folder '{}': {}", folder.string(), ec.message());
+        return false;
+    }
+    std::filesystem::path file = folder / (name + ".lcanvas");
+    for (int n = 1; std::filesystem::exists(file, ec); ++n)
+        file = folder / (name + std::to_string(n) + ".lcanvas");
+    if (ec) {
+        LUMA_USER_ERROR("Canvas", "Could not check '{}': {}", file.string(), ec.message());
+        return false;
+    }
+    const auto virtualPath = m_assetPaths.ToVirtual(file);
+    if (!virtualPath) return false;
+    auto asset = UI::CanvasAsset::CreateDefault(file.stem().string());
+    std::string error;
+    if (!UI::CanvasSerializer::SaveToFile(asset, file, &error)) {
+        LUMA_USER_ERROR("Canvas", "Could not create '{}': {}", file.string(), error);
+        return false;
+    }
+    m_assetRegistry.RefreshPath(file);
+    if (assignTo != kNullEntity && ActiveScene().IsValid(assignTo)) {
+        if (auto* canvas = ActiveScene().Registry().try_get<CanvasComponent>(assignTo)) {
+            // Canvas references retain their explicit native extension by contract.
+            canvas->asset = *virtualPath + ".lcanvas";
+        }
+    }
+    LUMA_USER_INFO("Canvas", "Created Canvas Asset '{}'", ProjectRelative(file));
+    return OpenCanvasEditor(file);
+}
+
+bool EditorScreen::CreateLumeXAsset(const std::filesystem::path& folder, std::string name) {
+    std::error_code ec;
+    std::filesystem::create_directories(folder, ec);
+    if (ec) {
+        LUMA_USER_ERROR("LumeX", "Could not create folder '{}': {}", folder.string(), ec.message());
+        return false;
+    }
+    if (name.empty()) name = "FX_NewEffect";
+    std::filesystem::path file = folder / (name + ".lumex");
+    for (int n = 1; std::filesystem::exists(file, ec); ++n) {
+        file = folder / (name + std::to_string(n) + ".lumex");
+    }
+    auto asset = LumeX::LumeXSystemAsset::MakeTemplate("FX_Fire");
+    asset.name = file.stem().string();
+    const std::string json = WriteJson(asset.Serialize(), true);
+    std::ofstream out(file, std::ios::binary | std::ios::trunc);
+    if (!out) {
+        LUMA_USER_ERROR("LumeX", "Could not write '{}'", file.string());
+        return false;
+    }
+    out.write(json.data(), static_cast<std::streamsize>(json.size()));
+    out.close();
+    m_assetRegistry.RefreshPath(file);
+    LUMA_USER_INFO("LumeX", "Created LumeX Effect '{}'", ProjectRelative(file));
+    return OpenLumeXEditor(file);
+}
+
+bool EditorScreen::OpenLumeXEditor(const std::filesystem::path& file) {
+    if (file.empty() || !std::filesystem::exists(file)) return false;
+    m_contentBrowser.BrowseTo(file);
+    m_inspectAsset = true;
+    LUMA_USER_INFO("LumeX", "Opened LumeX Effect '{}'", ProjectRelative(file));
+    return true;
+}
+
+void EditorScreen::OpenCanvasActor(Entity entity) {
+    if (!ActiveScene().IsValid(entity)) return;
+    auto* canvas = ActiveScene().Registry().try_get<CanvasComponent>(entity);
+    if (!canvas) return;
+    if (!canvas->asset.empty()) {
+        std::string virtualPath = canvas->asset;
+        if (virtualPath.ends_with(".lcanvas")) virtualPath.resize(virtualPath.size() - 8);
+        if (const auto file = m_assetPaths.ToFile(virtualPath, {"lcanvas"})) {
+            OpenCanvasEditor(*file);
+            return;
+        }
+        LUMA_USER_ERROR("Canvas", "Canvas actor references missing asset '{}'", canvas->asset);
+        return;
+    }
+    if (m_runner.PlayScene()) {
+        LUMA_USER_WARN("Canvas", "Stop play to create an asset for this Canvas actor");
+        return;
+    }
+    m_canvasCreationEntity = entity;
+    m_canvasCreationName = "NewCanvas";
+    if (const auto* named = ActiveScene().Registry().try_get<NameComponent>(entity)) {
+        m_canvasCreationName = named->name;
+        std::replace_if(m_canvasCreationName.begin(), m_canvasCreationName.end(),
+                        [](unsigned char c) { return !std::isalnum(c) && c != '_'; }, '_');
+    }
+    m_showCanvasCreationDialog = true;
+}
+
+void EditorScreen::DrawCanvasCreationDialog(Slate::Context& ui) {
+    if (!m_showCanvasCreationDialog) return;
+    const auto id = Slate::Context::ID("canvas.create.modal");
+    const Rect content = ui.BeginModal(id, "Create Canvas Asset", {430.0f, 156.0f},
+                                       m_icons.tabDetails, true, false);
+    ui.LabelIn({content.x, content.y, content.w, 22.0f},
+               "The new asset will be saved in Assets/UI.", ui.theme().textDim);
+    const f32 nameY = content.y + 30.0f;
+    ui.LabelIn({content.x, nameY, 52.0f, 30.0f}, "Name", ui.theme().text);
+    ui.TextField(id ^ 0x56u, {content.x + 56.0f, nameY, content.w - 56.0f, 30.0f},
+                 m_canvasCreationName, "Canvas name");
+
+    constexpr f32 buttonW = 90.0f, buttonH = Slate::Context::kModalButtonH;
+    const f32 buttonY = content.Bottom() + ui.theme().space.lg +
+                        (Slate::Context::kModalFooterH - buttonH) * 0.5f;
+    const Rect create{content.Right() - buttonW, buttonY, buttonW, buttonH};
+    const Rect cancel{create.x - buttonW - 8.0f, buttonY, buttonW, buttonH};
+    const bool dismissed = ui.ModalDismissed(id);
+    if (ui.Button(id ^ 0x55u, cancel, "Cancel") || dismissed) {
+        m_showCanvasCreationDialog = false;
+        m_canvasCreationEntity = kNullEntity;
+        ui.CloseModal();
+    } else if (ui.PrimaryButton(id ^ 0x54u, create, "Create")) {
+        const auto folder = m_assetPaths.GameRoot() / "UI";
+        if (CreateCanvasAsset(folder, m_canvasCreationEntity, m_canvasCreationName)) {
+            m_showCanvasCreationDialog = false;
+            m_canvasCreationEntity = kNullEntity;
+            ui.CloseModal();
+        }
+    }
+    ui.EndModal();
+}
+
+bool EditorScreen::OpenAnimationBlueprintEditor(const std::string& assetPath) {
+    const auto file = m_assetPaths.ToFile(assetPath, {"labg"});
+    if (!file) {
+        LUMA_USER_ERROR("Animation", "Cannot open '{}': animation blueprint asset was not found", assetPath);
+        return false;
+    }
+    const std::string id = "labg:" + assetPath;
+    if (m_windows.Has(id)) { m_windows.Focus(id); return true; }
+    // LABG can be opened before the Material Editor. Load the shared Luma
+    // icon pack here so its toolbar never falls back to S/B/C text buttons.
+    LoadMaterialEditorAssets();
+    auto editor = std::make_unique<AnimationBlueprintEditor>(assetPath, *file,
+                                                              &m_assetRegistry, m_renderer);
+    AnimationBlueprintEditor* raw = editor.get();
+    raw->SetContentBrowserIcons(m_contentBrowserIcons.sortUp, m_contentBrowserIcons.sortDown,
+                                m_contentBrowserIcons.searchGlass, m_contentBrowserIcons.folder,
+                                m_contentBrowserIcons.reload, m_contentBrowserIcons.importTex,
+                                m_contentBrowserIcons.openFolder, m_contentBrowserIcons.expandArrow,
+                                m_contentBrowserIcons.retractArrow);
+    raw->SetToolbarIcons(m_materialEditorIcons.Get(MaterialEditors::EditorIcon::Save),
+                         m_materialEditorIcons.Get(MaterialEditors::EditorIcon::Browse),
+                         m_materialEditorIcons.Get(MaterialEditors::EditorIcon::Compile));
+    raw->SetWatermarkFont(BrandFont());  // the shared "LUMA ___" brand face
+    m_animationBlueprintEditors.push_back(std::move(editor));
+    Editor::AssetWindowDesc desc;
+    desc.id = id;
+    desc.dragDropScope = Slate::Context::ID("asset-window-drag." + id);
+    desc.title = raw->Title();
+    desc.icon = m_icons.tabDetails;
+    desc.draw = [this, raw](Slate::Context& ui, const Rect& r) {
+        auto context = BuildPanelContext();
+        raw->Draw(ui, r, context);
+    };
+    desc.drawFloating = [raw](Slate::Context& ui) { raw->DrawFloating(ui); };
+    desc.liveTitle = [raw] { return raw->Title(); };
+    desc.requestClose = [this, assetPath, id, raw] {
+        if (raw->IsDirty()) { m_closingEditor = assetPath; m_closingWindow = id; return false; }
+        return true;
+    };
+    desc.onClosed = [this, assetPath] { m_editorsToDelete.push_back("labg:" + assetPath); };
+    m_windows.Open(std::move(desc), m_windowWorkArea);
+    LUMA_USER_INFO("Animation", "Opened '{}' in the Animation Blueprint Editor", assetPath);
+    return true;
 }
 
 bool EditorScreen::OpenGraphMaterialEditor(const std::string& assetPath, const std::string& which) {
@@ -727,6 +1342,24 @@ void EditorScreen::DrawMaterialEditorClosePrompt(Slate::Context& ui) {
     const Rect cancel{discard.x - bw - gap, by, bw, bh};
     auto close = [this] {
         const std::string path = m_closingEditor;
+        if (m_closingWindow.rfind("input:", 0) == 0) {
+            m_windows.Close(m_closingWindow);
+            m_closingEditor.clear();
+            m_closingWindow.clear();
+            return;
+        }
+        if (m_closingWindow.rfind("labg:", 0) == 0) {
+            m_windows.Close(m_closingWindow);
+            m_closingEditor.clear();
+            m_closingWindow.clear();
+            return;
+        }
+        if (m_closingWindow == "xgraph") {
+            m_windows.Close(m_closingWindow);  // onClosed discards the editor
+            m_closingEditor.clear();
+            m_closingWindow.clear();
+            return;
+        }
         for (const auto& e : m_materialEditors) {
             if (e->AssetPath() == path) e->ClosePopups();
         }
@@ -741,20 +1374,30 @@ void EditorScreen::DrawMaterialEditorClosePrompt(Slate::Context& ui) {
     };
     if (ui.PrimaryButton(id ^ 0x5A5Eull, save, "Save")) {
         std::string err;
-        const bool saved = IsGraphEditor(m_closingEditor) ? SaveGraphEditor(m_closingEditor, &err)
-                                                          : m_materials->Save(m_closingEditor, &err);
+        const bool inputEditor = m_closingWindow.rfind("input:", 0) == 0;
+        const bool xgraphEditor = m_closingWindow == "xgraph";
+        const bool saved = inputEditor
+            ? SaveInputMappingEditor(m_closingEditor, &err)
+            : xgraphEditor
+                ? (m_xgraphEditor && m_xgraphEditor->SaveFile())
+                : IsGraphEditor(m_closingEditor) ? SaveGraphEditor(m_closingEditor, &err)
+                                                 : m_materials->Save(m_closingEditor, &err);
         if (saved) {
-            LUMA_USER_INFO("Materials", "Saved '{}'", m_closingEditor);
+            LUMA_USER_INFO(inputEditor ? "Input" : "Materials", "Saved '{}'", m_closingEditor);
             close();
         } else {
-            LUMA_USER_ERROR("Materials", "Failed to save '{}': {}", m_closingEditor, err);
+            LUMA_USER_ERROR(inputEditor ? "Input" : "Materials",
+                            "Failed to save '{}': {}", m_closingEditor,
+                            err.empty() ? "no output path was set" : err);
             m_closingEditor.clear();
             m_closingWindow.clear();
         }
         ui.CloseModal();
     } else if (ui.Button(id ^ 0xD15Cull, discard, "Don't Save")) {
         // Drop the in-memory edits: reload the asset from disk.
-        m_materials->Revert(m_closingEditor);
+        if (m_closingWindow.rfind("labg:", 0) != 0 &&
+            m_closingWindow.rfind("input:", 0) != 0 &&
+            m_closingWindow != "xgraph") m_materials->Revert(m_closingEditor);
         close();
         ui.CloseModal();
     } else if (ui.Button(id ^ 0xCA9Cull, cancel, "Cancel") || ui.ModalDismissed(id)) {
@@ -797,6 +1440,239 @@ void EditorScreen::CreateMaterialAsset(const std::filesystem::path& folder) {
     m_assetRegistry.Scan();
     LUMA_USER_INFO("Materials", "Created '{}'", path);
     OpenMaterialEditor(path);
+}
+
+void EditorScreen::CreateXGraphAsset(const std::filesystem::path& folder) {
+    const auto desired = m_assetPaths.ToVirtual(folder / "XG_NewGraph");
+    if (!desired) {
+        LUMA_USER_ERROR("XGraph", "XGraph blueprints can only be created inside project content");
+        return;
+    }
+    std::string path = *desired;
+    for (u32 suffix = 1;
+         std::filesystem::is_regular_file(
+             m_assetPaths.MakeFilePath(path, "lxgraph").value_or(std::filesystem::path{}));
+         ++suffix) {
+        path = *desired + "_" + std::to_string(suffix);
+    }
+    const auto file = m_assetPaths.MakeFilePath(path, "lxgraph");
+    if (!file) {
+        LUMA_USER_ERROR("XGraph", "Could not resolve XGraph path '{}'", path);
+        return;
+    }
+    std::error_code ec;
+    std::filesystem::create_directories(file->parent_path(), ec);
+    if (ec) {
+        LUMA_USER_ERROR("XGraph", "Could not create '{}': {}", file->parent_path().string(),
+                        ec.message());
+        return;
+    }
+
+    XGraph::Graph graph(1, file->stem().string(), XGraph::GraphContextKind::GameplayEventGraph);
+    graph.AddNode(XGraph::NodeRegistry::Default(),
+                  "xg.lifecycle_and_engine_events.begin_play", {80.0f, 120.0f});
+    std::string err;
+    if (!XGraph::GraphSerializer::SaveToFile(graph, file->string(), &err)) {
+        LUMA_USER_ERROR("XGraph", "Could not create '{}': {}", path, err);
+        return;
+    }
+    m_assetRegistry.Scan();
+    LUMA_USER_INFO("XGraph", "Created XGraph Blueprint '{}'", path);
+    OpenXGraphEditor(*file);
+}
+
+void EditorScreen::BeginCreateAnimationBlueprintAsset(const std::filesystem::path& folder) {
+    m_animationBlueprintFolder = folder;
+    m_animationBlueprintName = "NewAnimation";
+    m_animationBlueprintSkeletonSearch.clear();
+    m_selectedAnimationBlueprintSkeleton.clear();
+    m_animationBlueprintSkeletonScroll = 0.0f;
+    m_animationBlueprintSkeletons.clear();
+    if (!m_skeletonPreviewMeshIndexBuilt) RebuildSkeletonPreviewMeshIndex();
+    const auto skeletons = m_assetRegistry.FilterByType(AssetType::Skeleton);
+    for (const AssetData* asset : skeletons) {
+        if (!asset) continue;
+        SkeletonPickerEntry entry;
+        entry.id = asset->id;
+        entry.nativePath = asset->packagePath;
+        entry.virtualPath = m_assetPaths.ToVirtual(asset->packagePath).value_or("");
+        entry.name = asset->assetName;
+        entry.diskSize = asset->size;
+        if (const AssetMetadata* metadata = m_assetRegistry.GetMetadata(asset->id)) {
+            entry.assetFilePathLength = metadata->sourcePath.native().size();
+            entry.cookingFilePathLength = metadata->nativePath.native().size();
+        }
+        const auto meshes = m_skeletonPreviewMeshesByAsset.find(ToString(asset->id));
+        if (meshes != m_skeletonPreviewMeshesByAsset.end() && !meshes->second.empty()) {
+            entry.previewMesh = meshes->second.front();
+            entry.additionalPreviewMeshes.assign(meshes->second.begin() + 1, meshes->second.end());
+        }
+        m_animationBlueprintSkeletons.push_back(std::move(entry));
+    }
+    if (!m_animationBlueprintSkeletons.empty())
+        m_selectedAnimationBlueprintSkeleton = m_animationBlueprintSkeletons.front().virtualPath;
+    m_showAnimationBlueprintDialog = true;
+}
+
+bool EditorScreen::CreateAnimationBlueprintAsset(const std::filesystem::path& folder,
+                                                  const std::string& skeletonAsset) {
+    if (!m_assetPaths.ToFile(skeletonAsset, {"lskeleton"}).has_value()) {
+        LUMA_USER_ERROR("Animation", "Select a valid Skeleton asset before creating an Animation Blueprint");
+        return false;
+    }
+    std::string objectName = "ABP_" + m_animationBlueprintName;
+    if (m_animationBlueprintName.empty() ||
+        std::any_of(m_animationBlueprintName.begin(), m_animationBlueprintName.end(), [](unsigned char c) {
+            return !std::isalnum(c) && c != '_';
+        })) {
+        LUMA_USER_ERROR("Animation", "Animation Blueprint names may contain only letters, numbers, and underscores");
+        return false;
+    }
+    const auto desired = m_assetPaths.ToVirtual(folder / objectName);
+    if (!desired) {
+        LUMA_USER_ERROR("Animation", "Animation blueprints can only be created inside project content");
+        return false;
+    }
+    std::string path = *desired;
+    for (u32 suffix = 1; std::filesystem::is_regular_file(m_assetPaths.MakeFilePath(path, "labg").value_or(std::filesystem::path{})); ++suffix)
+        path = *desired + "_" + std::to_string(suffix);
+    const auto file = m_assetPaths.MakeFilePath(path, "labg");
+    if (!file) { LUMA_USER_ERROR("Animation", "Could not resolve LABG path '{}'", path); return false; }
+    std::error_code ec;
+    std::filesystem::create_directories(file->parent_path(), ec);
+    std::ofstream out(*file, std::ios::binary | std::ios::trunc);
+    if (ec || !out) { LUMA_USER_ERROR("Animation", "Could not create '{}'", path); return false; }
+    MaterialGraph::Graph graph;
+    graph.Find(graph.OutputNode())->properties["skeletonAsset"] = MaterialGraph::PropertyValue(skeletonAsset);
+    out << Material::GraphToJsonText(graph);
+    out.close();
+    if (!out) { LUMA_USER_ERROR("Animation", "Could not finish writing '{}'", path); return false; }
+    m_assetRegistry.Scan();
+    return OpenAnimationBlueprintEditor(path);
+}
+
+void EditorScreen::DrawAnimationBlueprintCreationDialog(Slate::Context& ui) {
+    if (!m_showAnimationBlueprintDialog) return;
+    const u64 id = Slate::Context::ID("animationblueprint.create");
+    const Rect content = ui.BeginModal(id, "Create Animation Blueprint", {408.0f, 460.0f},
+                                       m_icons.tabDetails, true, false);
+    const f32 gap = 8.0f;
+    // Keep the asset chooser compact and menu-like, matching the graph action
+    // palette: a clear section heading, inline search, divider, and scrollable
+    // selectable rows inside one dark bordered panel.
+    const f32 pickerH = std::max(150.0f, content.h - 72.0f);
+    const Rect picker{content.x, content.y, content.w, pickerH};
+    const Rect pickerHeader{picker.x + 8.0f, picker.y + 2.0f, picker.w - 16.0f, 22.0f};
+    ui.LabelIn(pickerHeader, "Skeleton Assets", ui.theme().textDim);
+    const Rect search{picker.x + 4.0f, pickerHeader.Bottom() + 2.0f, picker.w - 8.0f, 24.0f};
+    ui.SearchBox(id ^ 0x53u, search, m_animationBlueprintSkeletonSearch, "Search Skeleton Assets");
+    const f32 listY = search.Bottom() + 5.0f;
+    ui.Panel({picker.x + 2.0f, listY - 3.0f, picker.w - 4.0f, 1.0f}, ui.theme().separator);
+    std::string needle = m_animationBlueprintSkeletonSearch;
+    std::transform(needle.begin(), needle.end(), needle.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    std::vector<const SkeletonPickerEntry*> rows;
+    for (const SkeletonPickerEntry& asset : m_animationBlueprintSkeletons) {
+        std::string searchable = asset.name + " " + asset.virtualPath;
+        std::transform(searchable.begin(), searchable.end(), searchable.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (needle.empty() || searchable.find(needle) != std::string::npos)
+            rows.push_back(&asset);
+    }
+    const f32 rowH = 50.0f;
+    const Rect listBody{picker.x + 2.0f, listY, picker.w - 4.0f, picker.Bottom() - listY - 4.0f};
+    const f32 maxScroll = std::max(0.0f, static_cast<f32>(rows.size()) * rowH - listBody.h);
+    m_animationBlueprintSkeletonScroll = std::clamp(m_animationBlueprintSkeletonScroll, 0.0f, maxScroll);
+    if (listBody.Contains(ui.mouse()) && ui.scrollDelta() != 0.0f)
+        m_animationBlueprintSkeletonScroll = std::clamp(m_animationBlueprintSkeletonScroll - ui.scrollDelta() * rowH * 2.0f, 0.0f, maxScroll);
+    ui.PushClip(listBody);
+    if (rows.empty()) {
+        const std::string message = m_animationBlueprintSkeletons.empty() ? "No Skeleton assets found in the project." : "No skeletons match this search.";
+        ui.LabelIn(listBody.Inset(12.0f, 12.0f), message, ui.theme().textDim);
+    } else {
+        for (usize index = 0; index < rows.size(); ++index) {
+            const SkeletonPickerEntry& entry = *rows[index];
+            const Rect row{listBody.x + 4.0f, listBody.y + static_cast<f32>(index) * rowH - m_animationBlueprintSkeletonScroll,
+                           listBody.w - 8.0f, rowH - 2.0f};
+            const bool selected = entry.virtualPath == m_selectedAnimationBlueprintSkeleton;
+            if (row.Bottom() < listBody.y || row.y > listBody.Bottom()) continue;
+            const u64 rowId = id ^ (0x100u + index);
+            if (ui.Selectable(rowId, row, "", selected))
+                m_selectedAnimationBlueprintSkeleton = entry.virtualPath;
+            const TextureHandle thumbnail = m_renderer
+                ? static_cast<TextureHandle>(m_contentBrowser.GetThumbnailTexture(entry.id, entry.nativePath, m_renderer, m_jobs))
+                : 0;
+            const Rect image{row.x + 5.0f, row.y + 5.0f, row.h - 10.0f, row.h - 10.0f};
+            if (thumbnail) ui.Image(thumbnail, image);
+            else {
+                ui.PanelRounded(image, ui.theme().surface3, ui.theme().radius.sm);
+                Slate::DrawIcon(ui, {image.x + 11.0f, image.y + 11.0f, image.w - 22.0f, image.h - 22.0f},
+                                Slate::Icon::SkeletalMesh, ui.theme().textDim);
+            }
+            ui.LabelIn({image.Right() + 10.0f, row.y, row.Right() - image.Right() - 12.0f, row.h},
+                       entry.name, selected ? ui.theme().selectionText : ui.theme().text);
+
+            auto sizeText = [](u64 bytes) {
+                char text[48]{};
+                if (bytes >= 1024ull * 1024ull)
+                    std::snprintf(text, sizeof(text), "%.2f MiB", static_cast<double>(bytes) / (1024.0 * 1024.0));
+                else if (bytes >= 1024ull)
+                    std::snprintf(text, sizeof(text), "%.1f KiB", static_cast<double>(bytes) / 1024.0);
+                else std::snprintf(text, sizeof(text), "%llu bytes", static_cast<unsigned long long>(bytes));
+                return std::string(text);
+            };
+            std::string extra = "None";
+            if (!entry.additionalPreviewMeshes.empty()) {
+                extra.clear();
+                for (const std::string& mesh : entry.additionalPreviewMeshes)
+                    extra += (extra.empty() ? "" : ", ") + mesh;
+            }
+            std::string folderPath = entry.virtualPath;
+            if (const usize slash = folderPath.find_last_of('/'); slash != std::string::npos)
+                folderPath.resize(slash);
+            const std::string details = entry.name + "\nSkeleton\n\nPath: " + folderPath +
+                "\nAsset Filepath Length: " + std::to_string(entry.assetFilePathLength) +
+                "\nCooking Filepath Length: " + std::to_string(entry.cookingFilePathLength) +
+                "\nDisk Size: " + sizeText(entry.diskSize) +
+                "\nAdditional Preview Skeletal Meshes: " + extra +
+                "\nPreview Skeletal Mesh: " + (entry.previewMesh.empty() ? std::string("None") : entry.previewMesh);
+            ui.Tooltip(rowId ^ 0x7700u, row, details);
+        }
+    }
+    ui.PopClip();
+
+    const f32 nameY = picker.Bottom() + 8.0f;
+    ui.LabelIn({content.x, nameY, 58.0f, 28.0f}, "Name", ui.theme().text);
+    ui.LabelIn({content.x + 62.0f, nameY, 44.0f, 28.0f}, "ABP_", ui.theme().accent);
+    ui.TextField(id ^ 0x56u, {content.x + 106.0f, nameY, content.w - 106.0f, 28.0f},
+                 m_animationBlueprintName, "AnimationBlueprintName");
+
+    const f32 buttonW = 110.0f, buttonH = Slate::Context::kModalButtonH;
+    const f32 buttonY = content.Bottom() + ui.theme().space.lg +
+                        (Slate::Context::kModalFooterH - buttonH) * 0.5f;
+    const Rect cancel{content.Right() - buttonW, buttonY, buttonW, buttonH};
+    const Rect create{cancel.x - buttonW - gap, buttonY, buttonW, buttonH};
+    const bool dismissed = ui.ModalDismissed(id);
+    if (ui.PrimaryButton(id ^ 0x54u, create, "Create")) {
+        const bool validName = !m_animationBlueprintName.empty() &&
+            std::none_of(m_animationBlueprintName.begin(), m_animationBlueprintName.end(), [](unsigned char c) {
+                return !std::isalnum(c) && c != '_';
+            });
+        if (!m_selectedAnimationBlueprintSkeleton.empty() && validName) {
+            if (CreateAnimationBlueprintAsset(m_animationBlueprintFolder, m_selectedAnimationBlueprintSkeleton)) {
+                m_showAnimationBlueprintDialog = false;
+                ui.CloseModal();
+            }
+        }
+    } else if (ui.Button(id ^ 0x55u, cancel, "Cancel") || dismissed) {
+        m_showAnimationBlueprintDialog = false;
+        ui.CloseModal();
+    }
+    if (m_selectedAnimationBlueprintSkeleton.empty())
+        ui.LabelIn({content.x, create.y, 220.0f, buttonH}, "Select a skeleton to continue.", ui.theme().warning);
+    else if (m_animationBlueprintName.empty() || std::any_of(m_animationBlueprintName.begin(), m_animationBlueprintName.end(), [](unsigned char c) {
+                 return !std::isalnum(c) && c != '_';
+             }))
+        ui.LabelIn({content.x, create.y, 220.0f, buttonH}, "Use letters, numbers, and underscores.", ui.theme().warning);
+    ui.EndModal();
 }
 
 void EditorScreen::CreateMaterialInstanceAsset(const std::string& parent,
@@ -845,7 +1721,9 @@ void EditorScreen::CreateMaterialFromTextures(const std::filesystem::path& textu
         if (!inSet && a->packagePath != texture) continue;
         if (auto vp = m_assetPaths.ToVirtual(a->packagePath)) set.push_back(*vp);
     }
-    auto result = Material::BuildMaterialFromTextures(set);
+    // Build a clean node graph: one Texture Sample per detected map, wired
+    // straight to the Material Output — not the full default template graph.
+    auto result = Material::BuildGraphMaterialFromTextures(set);
     for (const std::string& ignored : result.ignored) {
         LUMA_USER_WARN("Materials", "'{}' matched no material input and was left out", ignored);
     }
@@ -857,9 +1735,9 @@ void EditorScreen::CreateMaterialFromTextures(const std::filesystem::path& textu
     if (!desired) return;
     const std::string path = UniqueMaterialPath(*desired);
     result.material.name = path.substr(path.find_last_of('/') + 1);
-    m_materials->SetMaterial(path, result.material);
+    m_materials->SetGraphMaterial(path, std::move(result.material));
     std::string err;
-    if (!m_materials->Save(path, &err)) {
+    if (!m_materials->SaveGraphAsset(path, &err)) {
         LUMA_USER_ERROR("Materials", "Could not create '{}': {}", path, err);
         m_materials->Revert(path);
         return;
@@ -927,7 +1805,7 @@ Import::PlacementTransform EditorScreen::PlacementOf(const std::string& assetPat
 std::optional<Math::Vec3> EditorScreen::MeshDropPosition(const Math::Vec3& origin, const Math::Vec3& dir,
                                                          const std::string& mesh) {
     if (SceneRenderer* sceneRenderer = m_renderer ? m_renderer->GetSceneRenderer() : nullptr) {
-        m_bridge.EnsureMesh(mesh, *sceneRenderer, m_assetPaths);
+        m_bridge.EnsureMesh(mesh, *sceneRenderer, m_assetPaths, &m_assetRegistry);
     }
     const Editor::MeshBounds* bounds = m_bridge.Bounds(mesh);
     Editor::Panels::MeshPlacementInput in;
@@ -976,7 +1854,51 @@ void EditorScreen::DropMesh(const Math::Vec3& origin, const Math::Vec3& dir, con
         in.boundsMax = {0.5f, 0.5f, 0.5f};
         position = Editor::Panels::ComputeMeshPlacement(in);
     }
-    const std::string name = UniqueEntityName(ActiveScene(), Editor::Panels::AssetNameOf(mesh));
+    const bool skeletal = m_assetPaths.ToFile(mesh, {"lskmesh"}).has_value();
+    std::vector<std::string> additionalParts;
+    if (skeletal) {
+        const auto selectedFile = m_assetPaths.ToFile(mesh, {"lskmesh"});
+        std::string error;
+        const auto selectedData = selectedFile
+                                      ? LumaSkinnedMeshIO::ReadSkinnedMesh(*selectedFile, &error)
+                                      : std::nullopt;
+        if (!selectedData) {
+            LUMA_USER_WARN("Skeletal Meshes", "Could not inspect '{}' for assembly parts: {}",
+                           mesh, selectedFile ? error : "asset file not found");
+        }
+        if (selectedData && selectedData->skin.skeletonAsset.IsValid()) {
+            for (const AssetData* asset : m_assetRegistry.FilterByType(AssetType::SkeletalMesh)) {
+                const auto virtualPath = m_assetPaths.ToVirtual(asset->packagePath);
+                if (!virtualPath || *virtualPath == mesh) continue;
+                const auto partFile = m_assetPaths.ToFile(*virtualPath, {"lskmesh"});
+                if (!partFile) continue;
+                error.clear();
+                const auto partData = LumaSkinnedMeshIO::ReadSkinnedMesh(*partFile, &error);
+                if (!partData) {
+                    LUMA_USER_WARN("Skeletal Meshes",
+                                   "Could not inspect '{}' while assembling '{}': {}",
+                                   *virtualPath, mesh, error);
+                    continue;
+                }
+                if (partData && partData->skin.skeletonAsset == selectedData->skin.skeletonAsset) {
+                    additionalParts.push_back(*virtualPath);
+                }
+            }
+        }
+    }
+    std::sort(additionalParts.begin(), additionalParts.end());
+    std::string baseName = Editor::Panels::AssetNameOf(mesh);
+    if (!additionalParts.empty()) {
+        const auto selectedFile = m_assetPaths.ToFile(mesh, {"lskmesh"});
+        if (selectedFile) {
+            if (const auto metadata = Import::ReadMetadata(*selectedFile);
+                metadata && !metadata->sourceFile.empty()) {
+                const std::string sourceName = std::filesystem::path(metadata->sourceFile).stem().string();
+                if (!sourceName.empty()) baseName = sourceName;
+            }
+        }
+    }
+    const std::string name = UniqueEntityName(ActiveScene(), baseName);
     const Entity e = ActiveScene().CreateEntity(name);
     // The asset's placement transform: offset (in the drop position), rotation, scale.
     const Import::PlacementTransform placement = PlacementOf(mesh);
@@ -985,9 +1907,65 @@ void EditorScreen::DropMesh(const Math::Vec3& origin, const Math::Vec3& dir, con
     xf.rotationEuler = placement.rotation;
     xf.scale = placement.scale;
     auto& mr = ActiveScene().Registry().emplace<MeshRendererComponent>(e);
-    Editor::Panels::AssignStaticMesh(mr, mesh);
+    Editor::Panels::AssignStaticMesh(mr, mesh, skeletal);
+    mr.additionalSkeletalMeshes = std::move(additionalParts);
+    if (skeletal) {
+        ActiveScene().Registry().emplace<AnimationPlayerComponent>(e);
+
+        const auto selectedFile = m_assetPaths.ToFile(mesh, {"lskmesh"});
+        std::string error;
+        const auto skinnedData = selectedFile
+                                     ? LumaSkinnedMeshIO::ReadSkinnedMesh(*selectedFile, &error)
+                                     : std::nullopt;
+        const AssetData* skeletonAsset = skinnedData
+                                             ? m_assetRegistry.LookupByMetadataGuid(
+                                                   skinnedData->skin.skeletonAsset)
+                                             : nullptr;
+        if (skeletonAsset == nullptr && skinnedData) {
+            skeletonAsset = m_assetRegistry.Lookup(skinnedData->skin.skeletonAsset);
+        }
+        const auto skeletonPath = skeletonAsset
+                                      ? m_assetPaths.ToVirtual(skeletonAsset->packagePath)
+                                      : std::nullopt;
+        const auto skeleton = skeletonAsset
+                                  ? LumaSkeletonIO::ReadSkeleton(skeletonAsset->packagePath)
+                                  : std::nullopt;
+        if (skeleton && skeletonPath) {
+            std::vector<Entity> jointEntities;
+            jointEntities.reserve(skeleton->joints.size());
+            for (usize index = 0; index < skeleton->joints.size(); ++index) {
+                const LumaJoint& joint = skeleton->joints[index];
+                const Entity jointEntity = ActiveScene().CreateEntity(joint.name);
+                auto& jointComponent = ActiveScene().Registry().emplace<SkeletonJointComponent>(jointEntity);
+                jointComponent.skeletonAsset = *skeletonPath;
+                jointComponent.jointIndex = static_cast<u32>(index);
+
+                TransformComponent& jointTransform =
+                    ActiveScene().Registry().get<TransformComponent>(jointEntity);
+                Math::Quat rotation;
+                if (Math::DecomposeTRS(joint.localBindTransform, jointTransform.position,
+                                       rotation, jointTransform.scale)) {
+                    jointTransform.rotationEuler = Math::EulerYXZDegrees(rotation);
+                }
+
+                const Entity parent = joint.parentIndex < 0
+                                          ? e
+                                          : jointEntities[static_cast<usize>(joint.parentIndex)];
+                SetParent(ActiveScene(), jointEntity, parent);
+                jointEntities.push_back(jointEntity);
+            }
+        } else {
+            LUMA_USER_WARN("Skeleton", "Could not create Outliner joint hierarchy for '{}': {}",
+                           mesh, error.empty() ? "skeleton asset is unavailable" : error);
+        }
+    }
     SelectOnly(e);
-    LUMA_USER_INFO("Level", "Placed '{}'", name);
+    if (skeletal) {
+        LUMA_USER_INFO("Level", "Placed '{}' with {} skeletal mesh part(s)", name,
+                       mr.additionalSkeletalMeshes.size() + 1);
+    } else {
+        LUMA_USER_INFO("Level", "Placed '{}'", name);
+    }
 }
 
 void EditorScreen::OpenPluginsWindow() {
@@ -1023,13 +2001,16 @@ void EditorScreen::OpenPluginsWindow() {
 
 const Slate::Font* EditorScreen::BrandFont() {
     if (!m_pluginsBrandFont && m_renderer) {
-        // The branding face the Material Editor uses ("LUMA MATERIAL"), a little smaller.
+        // The single "LUMA ___" brand face, shared by every window (Material,
+        // Plugins, Code, Animation Blueprint, Rig Builder, Canvas) so the mark
+        // reads at one size and style everywhere. RubikIso, 64px (the Material
+        // Editor's original size).
         std::filesystem::path editorRoot =
             std::filesystem::path(m_uiFontPath).parent_path().parent_path().parent_path();
         std::error_code ec;
         if (!std::filesystem::exists(editorRoot / "Fonts/RubikIso", ec)) editorRoot = "Content/Editor";
         auto font = std::make_unique<Slate::Font>();
-        if (font->LoadFromFile(*m_renderer, (editorRoot / "Fonts/RubikIso/RubikIso-Regular.ttf").string(), 52.0f)) {
+        if (font->LoadFromFile(*m_renderer, (editorRoot / "Fonts/RubikIso/RubikIso-Regular.ttf").string(), 64.0f)) {
             m_pluginsBrandFont = std::move(font);
         }
     }
@@ -1045,6 +2026,231 @@ void EditorScreen::OpenCodeEditor() {
     m_codeEditor.brandFont = BrandFont();
     m_codeEditor.logo = m_icons.brandLogo;
     if (m_project) m_codeEditor.SetProjectRoot(m_project->RootDir());
+    m_codeEditor.onPythonCompleted = [this](const CodeEditor::ScriptExecutionContext& context,
+                                            const CodeEditor::ScriptExecutionResult& result) {
+        if (result.cancelled || context.commandFile.empty()) return;
+        std::ifstream commands(context.commandFile);
+        if (!commands) {
+            LUMA_USER_ERROR("PythonMaterials",
+                            "Python execution did not produce its editor command file for '{}'.",
+                            context.script.string());
+            return;
+        }
+        for (std::string line; std::getline(commands, line);) {
+            if (line.empty()) continue;
+            std::string parseError;
+            const auto command = ParseJson(line, &parseError);
+            if (!command || !command->IsObject()) continue;
+            const auto* op = command->Find("op");
+            if (!op || op->AsString() != "create_material") continue;
+            const std::string virtualPath = command->Find("path")
+                                                ? command->Find("path")->AsString()
+                                                : std::string{};
+            if (virtualPath.empty()) continue;
+
+            Material::GraphMaterial material;
+            material.name = command->Find("name")
+                                ? command->Find("name")->AsString()
+                                : virtualPath.substr(virtualPath.find_last_of('/') + 1);
+            bool settingsValid = true;
+            auto rejectSetting = [&](std::string_view key, const std::string& reason) {
+                settingsValid = false;
+                LUMA_USER_ERROR("PythonMaterials",
+                                "Rejected material '{}' setting '{}': {}",
+                                virtualPath, std::string(key), reason);
+            };
+            auto parseEnum = [&]<typename Enum>(
+                                 const SerialValue& value, std::string_view key, Enum& target,
+                                 std::initializer_list<std::pair<std::string_view, Enum>> choices) {
+                std::string validValues;
+                for (const auto& choice : choices) {
+                    if (!validValues.empty()) validValues += ", ";
+                    validValues += choice.first;
+                }
+                if (!value.IsString()) {
+                    rejectSetting(key, "expected a string; valid values: " + validValues);
+                    return;
+                }
+                const std::string requested = value.AsString();
+                for (const auto& [name, parsed] : choices) {
+                    if (requested == name) {
+                        target = parsed;
+                        return;
+                    }
+                }
+                rejectSetting(key, "invalid value '" + requested + "'; valid values: " + validValues);
+            };
+            if (const SerialValue* settings = command->Find("settings")) {
+                if (!settings->IsObject()) {
+                    rejectSetting("settings", "expected an object");
+                } else {
+                    for (const SerialValue::Member& setting : settings->Members()) {
+                        const std::string& key = setting.first;
+                        const SerialValue& value = setting.second;
+                        if (key == "domain") {
+                            parseEnum(value, key, material.settings.domain,
+                                      {{"Surface", Material::MaterialDomain::Surface},
+                                       {"PostProcess", Material::MaterialDomain::PostProcess}});
+                        } else if (key == "blendMode") {
+                            parseEnum(value, key, material.settings.blendMode,
+                                      {{"Opaque", Material::BlendMode::Opaque},
+                                       {"Masked", Material::BlendMode::Masked},
+                                       {"Translucent", Material::BlendMode::Translucent},
+                                       {"Additive", Material::BlendMode::Additive},
+                                       {"Modulate", Material::BlendMode::Modulate}});
+                        } else if (key == "shadingModel") {
+                            parseEnum(value, key, material.settings.shadingModel,
+                                      {{"DefaultLit", Material::ShadingModel::DefaultLit},
+                                       {"Unlit", Material::ShadingModel::Unlit},
+                                       {"Subsurface", Material::ShadingModel::Subsurface},
+                                       {"ClearCoat", Material::ShadingModel::ClearCoat},
+                                       {"TwoSidedFoliage", Material::ShadingModel::TwoSidedFoliage}});
+                        } else if (key == "twoSided") {
+                            if (!value.IsBool()) rejectSetting(key, "expected a bool");
+                            else material.settings.twoSided = value.AsBool();
+                        } else if (key == "opacityMaskClip") {
+                            const f64 clip = value.AsFloat();
+                            if (!value.IsNumber() || !std::isfinite(clip) || clip < 0.0 || clip > 1.0) {
+                                rejectSetting(key, "expected a finite number between 0.0 and 1.0");
+                            } else {
+                                material.settings.opacityMaskClip = static_cast<f32>(clip);
+                            }
+                        } else if (key == "translucencyLighting") {
+                            parseEnum(value, key, material.settings.translucencyLighting,
+                                      {{"SurfacePerPixel", Material::TranslucencyLighting::SurfacePerPixel},
+                                       {"Unlit", Material::TranslucencyLighting::Unlit}});
+                        } else if (key == "refraction") {
+                            parseEnum(value, key, material.settings.refraction,
+                                      {{"None", Material::RefractionMethod::None},
+                                       {"IndexOfRefraction", Material::RefractionMethod::IndexOfRefraction},
+                                       {"PixelOffset", Material::RefractionMethod::PixelOffset}});
+                        } else if (key == "postProcessLocation") {
+                            parseEnum(value, key, material.settings.ppLocation,
+                                      {{"BeforeTonemapping", Material::PostProcessLocation::BeforeTonemapping},
+                                       {"AfterTonemapping", Material::PostProcessLocation::AfterTonemapping}});
+                        } else if (key == "postProcessPriority") {
+                            if (!value.IsInt()) {
+                                rejectSetting(key, "expected a 32-bit integer");
+                            } else {
+                                const i64 priority = value.AsInt();
+                                if (priority < std::numeric_limits<i32>::min() ||
+                                    priority > std::numeric_limits<i32>::max()) {
+                                    rejectSetting(key, "integer is outside the 32-bit range");
+                                } else {
+                                    material.settings.ppPriority = static_cast<i32>(priority);
+                                }
+                            }
+                        } else {
+                            rejectSetting(key, "unknown material setting");
+                        }
+                    }
+                }
+            }
+            if (!settingsValid) continue;
+
+            const SerialValue* nodes = command->Find("nodes");
+            if (nodes && nodes->IsArray()) {
+                for (const SerialValue& nodeJson : nodes->Elements()) {
+                    if (!nodeJson.IsObject()) continue;
+                    const auto* idValue = nodeJson.Find("id");
+                    const auto* typeValue = nodeJson.Find("type");
+                    if (!idValue || !typeValue) continue;
+                    const u64 id = static_cast<u64>(idValue->AsInt());
+                    const std::string type = typeValue->AsString();
+                    Math::Vec2 position{0.0f, 0.0f};
+                    if (const SerialValue* positionJson = nodeJson.Find("position");
+                        positionJson && positionJson->IsArray() && positionJson->Size() >= 2) {
+                        position.x = static_cast<f32>(positionJson->At(0).AsFloat());
+                        position.y = static_cast<f32>(positionJson->At(1).AsFloat());
+                    }
+                    if (!material.graph.AddNodeWithId(id, type, position)) continue;
+                    MaterialGraph::Node* node = material.graph.Find(id);
+                    if (!node) continue;
+                    if (const SerialValue* properties = nodeJson.Find("properties");
+                        properties && properties->IsObject()) {
+                        for (const SerialValue::Member& property : properties->Members()) {
+                            const SerialValue& value = property.second;
+                            if (value.IsBool()) {
+                                node->properties[property.first] = MaterialGraph::PropertyValue(value.AsBool());
+                            } else if (value.IsInt()) {
+                                node->properties[property.first] = MaterialGraph::PropertyValue(value.AsInt());
+                            } else if (value.IsNumber()) {
+                                node->properties[property.first] = MaterialGraph::PropertyValue(value.AsFloat());
+                            } else if (value.IsString()) {
+                                node->properties[property.first] =
+                                    MaterialGraph::PropertyValue(value.AsString());
+                            } else if (value.IsArray() && value.Size() >= 4) {
+                                node->properties[property.first] = MaterialGraph::PropertyValue(
+                                    Math::Vec4{static_cast<f32>(value.At(0).AsFloat()),
+                                               static_cast<f32>(value.At(1).AsFloat()),
+                                               static_cast<f32>(value.At(2).AsFloat()),
+                                               static_cast<f32>(value.At(3).AsFloat())});
+                            }
+                        }
+                    }
+                }
+            }
+
+            const SerialValue* links = command->Find("links");
+            if (links && links->IsArray()) {
+                for (const SerialValue& link : links->Elements()) {
+                    if (!link.IsObject()) continue;
+                    const SerialValue* from = link.Find("from");
+                    const SerialValue* to = link.Find("to");
+                    if (!from || !to || !from->IsArray() || !to->IsArray() ||
+                        from->Size() < 2 || to->Size() < 2) continue;
+                    std::string error;
+                    material.graph.Connect(
+                        {static_cast<u64>(from->At(0).AsInt()),
+                         static_cast<u32>(from->At(1).AsInt())},
+                        {static_cast<u64>(to->At(0).AsInt()),
+                         static_cast<u32>(to->At(1).AsInt())},
+                        &error);
+                }
+            }
+            if (!material.graph.FindCycle().empty()) {
+                LUMA_USER_ERROR("PythonMaterials",
+                                "Rejected material '{}' because its graph contains a cycle.",
+                                virtualPath);
+                continue;
+            }
+
+            m_materials->SetGraphMaterial(virtualPath, material);
+            std::string saveError;
+            if (!m_materials->SaveGraphAsset(virtualPath, &saveError)) {
+                LUMA_USER_ERROR("PythonMaterials",
+                                "Could not save generated material '{}': {}",
+                                virtualPath, saveError);
+                continue;
+            }
+            const auto materialFile = m_assetPaths.MakeFilePath(virtualPath, "lmat");
+            if (!materialFile) {
+                LUMA_USER_ERROR("PythonMaterials",
+                                "Could not resolve the generated material path '{}'.",
+                                virtualPath);
+                continue;
+            }
+            for (const auto& root : m_assetRegistry.Roots()) {
+                const auto relativeParent =
+                    materialFile->parent_path().lexically_relative(root);
+                if (relativeParent.empty() || relativeParent == "." ||
+                    *relativeParent.begin() == "..") {
+                    continue;
+                }
+                std::filesystem::path folder = root;
+                for (const auto& segment : relativeParent) {
+                    if (segment == ".") continue;
+                    folder /= segment;
+                    m_assetRegistry.RefreshPath(folder);
+                }
+                break;
+            }
+            m_assetRegistry.RefreshPath(*materialFile);
+            LUMA_USER_INFO("PythonMaterials", "Generated material '{}'.", virtualPath);
+        }
+        std::error_code ec;
+        std::filesystem::remove(context.commandFile, ec);
+    };
     m_codeEditor.onDock = [this, id] { m_windows.Dock(id); };
     m_codeEditor.onFloat = [this, id] { m_windows.Float(id); };
     m_codeEditor.onMinimize = [this, id] { m_windows.Minimize(id); };
@@ -1054,6 +2260,304 @@ void EditorScreen::OpenCodeEditor() {
     desc.title = "Code Editor";
     desc.icon = m_icons.tabCode;
     desc.draw = [this](Slate::Context& ui, const Rect& area) { m_codeEditor.Draw(ui, area); };
+    desc.requestClose = [] { return true; };
+    m_windows.Open(std::move(desc), m_windowWorkArea);
+}
+
+void EditorScreen::OpenXGraphEditor(const std::filesystem::path& file) {
+    constexpr const char* id = "xgraph";
+    if (m_windows.Has(id)) {
+        if (!file.empty() && m_xgraphEditor) m_xgraphEditor->OpenFile(file);
+        m_windows.Focus(id);
+        return;
+    }
+    m_xgraphEditor = std::make_unique<XGraphEditor>();
+    m_xgraphEditor->SetWatermarkFont(BrandFont());
+    if (!file.empty()) m_xgraphEditor->OpenFile(file);
+    XGraphEditor* raw = m_xgraphEditor.get();
+    Editor::AssetWindowDesc desc;
+    desc.id = id;
+    desc.title = raw->Title();
+    desc.icon = m_icons.tabDetails;
+    desc.draw = [this](Slate::Context& ui, const Rect& area) { m_xgraphEditor->Draw(ui, area); };
+    desc.drawFloating = [this](Slate::Context& ui) { m_xgraphEditor->DrawFloating(ui); };
+    desc.liveTitle = [raw] { return raw->Title(); };
+    desc.requestClose = [this, raw] {
+        if (raw->IsDirty()) {
+            const std::string path = raw->AssetPath().filename().string();
+            m_closingEditor = path.empty() ? "XGraph" : path;
+            m_closingWindow = "xgraph";
+            return false;
+        }
+        return true;
+    };
+    desc.onClosed = [this] { m_xgraphEditor.reset(); };
+    m_windows.Open(std::move(desc), m_windowWorkArea);
+}
+
+void EditorScreen::OpenRigBuilder() {
+    const std::string id = "rigbuilder";
+    if (m_windows.Has(id)) {
+        m_windows.Focus(id);
+        return;
+    }
+    // Render the Rig Builder viewport through the shared preview renderer. A
+    // non-zero key gives it its own snapshot/texture so it re-renders on orbit
+    // without fighting other previews.
+    constexpr u64 kRigBuilderPreviewKey = 0x52696742;  // 'RigB'
+
+    // The character being edited: the selected skeletal mesh, or the first one in
+    // the selected actor's subtree. Carries the actor's extra skeletal parts so
+    // a split (joints + surface) import renders as the whole character.
+    struct RigCharacter {
+        std::string mesh;
+        std::vector<std::string> parts;
+        std::string name;
+    };
+    auto resolveCharacter = [this]() -> RigCharacter {
+        Scene& scene = ActiveScene();
+        auto skeletalMeshOf = [&scene](Entity e) -> const MeshRendererComponent* {
+            if (!scene.IsValid(e)) return nullptr;
+            const auto* mr = scene.Registry().try_get<MeshRendererComponent>(e);
+            return (mr && mr->skeletal && !mr->mesh.empty()) ? mr : nullptr;
+        };
+        Entity meshEntity = kNullEntity;
+        const MeshRendererComponent* mr = skeletalMeshOf(m_selected);
+        if (mr) {
+            meshEntity = m_selected;
+        } else if (scene.IsValid(m_selected)) {
+            for (Entity d : DescendantsOf(scene, m_selected)) {
+                if ((mr = skeletalMeshOf(d))) { meshEntity = d; break; }
+            }
+        }
+        if (!mr) return {};
+        RigCharacter out;
+        out.mesh = mr->mesh;
+        out.parts = mr->additionalSkeletalMeshes;
+        if (const auto* selName = scene.Registry().try_get<NameComponent>(m_selected))
+            out.name = selName->name;
+        else if (const auto* meshName = scene.Registry().try_get<NameComponent>(meshEntity))
+            out.name = meshName->name;
+        return out;
+    };
+
+    m_rigBuilder.renderViewport = [this, resolveCharacter](
+                                      const RigViewportRequest& req) -> TextureHandle {
+        // The Rig Builder's own preview scene, never the material/thumbnail one.
+        if (!m_characterPreview) return 0;
+        const RigCharacter c = resolveCharacter();
+        if (c.mesh.empty()) return 0;
+        std::vector<PreviewControlMarker> markers;
+        if (req.showControls) {
+            markers.reserve(req.controls.size());
+            for (const Rig::RigControl& ctrl : req.controls) {
+                PreviewControlMarker m;
+                m.position = ctrl.restPosition;
+                m.color = ctrl.color;
+                m.normal = ctrl.restDirection;
+                m.size = ctrl.size;
+                m.shape = static_cast<int>(ctrl.shape);
+                markers.push_back(m);
+            }
+        }
+        return m_characterPreview->RenderCharacter(c.mesh, c.parts, req.yaw, req.pitch, req.zoom,
+                                                   /*panX=*/0.0f, /*panY=*/0.0f, req.width,
+                                                   req.height, req.showMesh, req.showSkeleton,
+                                                   req.showGrid, markers, req.pose,
+                                                   kRigBuilderPreviewKey);
+    };
+    m_rigBuilder.viewportCamera = [this](Math::Mat4& view, Math::Mat4& proj,
+                                         f32& gizmoScale) -> bool {
+        if (!m_characterPreview) return false;
+        view = m_characterPreview->LastView();
+        proj = m_characterPreview->LastProjection();
+        gizmoScale = m_characterPreview->LastGizmoScale();
+        return true;
+    };
+    m_rigBuilder.characterInfo = [this, resolveCharacter]() -> RigBuilderCharacter {
+        const RigCharacter c = resolveCharacter();
+        RigBuilderCharacter info;
+        if (c.mesh.empty()) return info;
+        info.valid = true;
+        info.name = c.name;
+        info.meshPath = c.mesh;
+        info.partCount = 1 + static_cast<int>(c.parts.size());
+        if (const auto* sections = m_bridge.Sections(c.mesh))
+            info.materialCount = static_cast<int>(sections->size());
+        // The resolved skeleton (shared across parts), from the editor's bridge
+        // which already syncs the scene each frame.
+        const LumaSkeletonData* skeleton = m_bridge.LoadedSkeleton(c.mesh);
+        for (const std::string& part : c.parts) {
+            if (skeleton) break;
+            skeleton = m_bridge.LoadedSkeleton(part);
+        }
+        if (skeleton) {
+            info.joints.reserve(skeleton->joints.size());
+            for (const LumaJoint& j : skeleton->joints) {
+                RigBuilderJoint joint;
+                joint.name = j.name;
+                joint.parentIndex = j.parentIndex;
+                // Column-major: the bind translation is the last column.
+                joint.localPosition[0] = j.localBindTransform.m[12];
+                joint.localPosition[1] = j.localBindTransform.m[13];
+                joint.localPosition[2] = j.localBindTransform.m[14];
+                joint.localBind = j.localBindTransform;
+                info.joints.push_back(std::move(joint));
+            }
+        }
+        return info;
+    };
+    m_rigBuilder.loadRig = [this, resolveCharacter]() -> std::optional<Rig::RigMigration> {
+        const RigCharacter c = resolveCharacter();
+        if (c.mesh.empty()) return std::nullopt;
+        // The skeleton asset the character binds to; its `.lrig` sidecar sits
+        // next to it (written by migrate-on-import).
+        const std::string* skeletonVirtual = m_bridge.LoadedSkeletonAssetPath(c.mesh);
+        for (const std::string& part : c.parts) {
+            if (skeletonVirtual) break;
+            skeletonVirtual = m_bridge.LoadedSkeletonAssetPath(part);
+        }
+        if (!skeletonVirtual) return std::nullopt;
+        const auto skeletonFile = m_assetPaths.ToFile(*skeletonVirtual, {"lskeleton"});
+        if (!skeletonFile) return std::nullopt;
+        std::filesystem::path rigFile = *skeletonFile;
+        rigFile.replace_extension(".lrig");
+        return Rig::ReadRigDocument(rigFile);
+    };
+    m_rigBuilder.saveRig = [this, resolveCharacter](const Rig::RigMigration& migration) -> bool {
+        const RigCharacter c = resolveCharacter();
+        if (c.mesh.empty()) return false;
+        const std::string* skeletonVirtual = m_bridge.LoadedSkeletonAssetPath(c.mesh);
+        for (const std::string& part : c.parts) {
+            if (skeletonVirtual) break;
+            skeletonVirtual = m_bridge.LoadedSkeletonAssetPath(part);
+        }
+        if (!skeletonVirtual) return false;
+        const auto skeletonFile = m_assetPaths.ToFile(*skeletonVirtual, {"lskeleton"});
+        if (!skeletonFile) return false;
+        std::filesystem::path rigFile = *skeletonFile;
+        rigFile.replace_extension(".lrig");
+        if (!Rig::WriteRigDocument(rigFile, migration)) return false;
+        // Reload the character's cached rig slots so the new mapping drives
+        // retargeting in the level and direct playback, not just the Rig Builder.
+        m_bridge.OnSkeletonFileChanged();
+        return true;
+    };
+    m_rigBuilder.saveAnimation = [this, resolveCharacter](const LumaAnimationClipData& clip)
+        -> std::string {
+        const RigCharacter c = resolveCharacter();
+        if (c.mesh.empty()) return {};
+        std::string name = clip.name.empty() ? (c.name + "_Anim") : clip.name;
+        for (char& ch : name)
+            if (ch == '/' || ch == '\\' || ch == ':' || ch == '*' || ch == '?') ch = '_';
+        // Always inside the project's content, in an Animations/ folder, so it
+        // shows up in the Content Browser and the clip picker.
+        const std::string virtualPath = "/Game/Animations/" + name;
+        const auto outFile = m_assetPaths.MakeFilePath(virtualPath, "lanim");
+        if (!outFile) return {};  // no project game root
+        std::error_code ec;
+        std::filesystem::create_directories(outFile->parent_path(), ec);
+        LumaAnimationClipData toWrite = clip;
+        toWrite.name = name;
+        // Reference the character's own skeleton (optional) so the clip can be
+        // retargeted to other characters later; evalClip resolves it by registry
+        // id after the metadata GUID. Missing ref = plays directly on this rig.
+        const std::string* skeletonVirtual = m_bridge.LoadedSkeletonAssetPath(c.mesh);
+        for (const std::string& part : c.parts) {
+            if (skeletonVirtual) break;
+            skeletonVirtual = m_bridge.LoadedSkeletonAssetPath(part);
+        }
+        if (skeletonVirtual) {
+            if (const auto skFile = m_assetPaths.ToFile(*skeletonVirtual, {"lskeleton"}))
+                if (const AssetData* sa = m_assetRegistry.LookupByPath(*skFile))
+                    toWrite.skeletonAsset = sa->id;
+        }
+        if (!LumaAnimationIO::WriteAnimation(*outFile, toWrite)) return {};
+        m_assetRegistry.Scan();  // pick up the new asset so it lists and plays
+        return m_assetPaths.ToVirtual(*outFile).value_or(outFile->string());
+    };
+    m_rigBuilder.listClips = [this]() -> std::vector<RigClip> {
+        std::vector<RigClip> out;
+        for (const AssetData* a : m_assetRegistry.FilterByType(AssetType::AnimationClip)) {
+            RigClip clip;
+            clip.name = a->assetName;
+            clip.path = m_assetPaths.ToVirtual(a->packagePath).value_or(a->packagePath.string());
+            out.push_back(std::move(clip));
+        }
+        std::sort(out.begin(), out.end(),
+                  [](const RigClip& a, const RigClip& b) { return a.name < b.name; });
+        return out;
+    };
+    m_rigBuilder.assetThumbnail = [this](const std::string& path) { return AssetThumbnail(path); };
+    m_rigBuilder.watermarkFont = BrandFont();  // the shared "LUMA ___" brand face
+    m_rigBuilder.evalClip = [this, resolveCharacter](const std::string& clipPath, f64 time,
+                                                     bool looping, std::vector<Math::Mat4>& outPose,
+                                                     f64& outDuration) -> bool {
+        const RigCharacter c = resolveCharacter();
+        if (c.mesh.empty()) return false;
+        const LumaSkeletonData* target = m_bridge.LoadedSkeleton(c.mesh);
+        for (const std::string& part : c.parts) {
+            if (target) break;
+            target = m_bridge.LoadedSkeleton(part);
+        }
+        if (!target) return false;
+
+        const auto clipFile = m_assetPaths.ToFile(clipPath, {"lanim"});
+        if (!clipFile) return false;
+        std::string err;
+        const std::optional<LumaAnimationClipData> clip = LumaAnimationIO::ReadAnimation(*clipFile, &err);
+        if (!clip) return false;
+        outDuration = clip->durationSeconds;
+
+        // Resolve the clip's source skeleton and its rig mapping (its `.lrig`).
+        LumaSkeletonData sourceSkeleton;
+        bool haveSource = false;
+        std::vector<Rig::BoneMappingSlot> sourceSlots;
+        if (clip->skeletonAsset.IsValid()) {
+            // Clips reference their source skeleton by metadata GUID; resolve
+            // that first (as the level/ABP paths do) and only then by AssetId,
+            // or the source stays unresolved and the clip plays unretargeted.
+            const AssetData* sa = m_assetRegistry.LookupByMetadataGuid(clip->skeletonAsset);
+            if (sa == nullptr) sa = m_assetRegistry.Lookup(clip->skeletonAsset);
+            if (sa != nullptr) {
+                if (auto s = LumaSkeletonIO::ReadSkeleton(sa->packagePath)) {
+                    sourceSkeleton = std::move(*s);
+                    haveSource = true;
+                }
+                std::filesystem::path lrig = sa->packagePath;
+                lrig.replace_extension(".lrig");
+                if (auto m = Rig::ReadRigDocument(lrig)) sourceSlots = std::move(m->slots);
+            }
+        }
+
+        // Retarget onto the character: through the shared rig slots when both
+        // sides have a mapping, else by bone name. When the source skeleton is
+        // known but neither path works, show the bind pose rather than playing
+        // the source clip's indices on a different skeleton (which contorts it).
+        // With no source skeleton at all, assume the clip already targets this
+        // skeleton.
+        LumaAnimationClipData retargeted;
+        const LumaAnimationClipData* toEval = &*clip;
+        const std::optional<Rig::RigMigration> targetRig =
+            m_rigBuilder.loadRig ? m_rigBuilder.loadRig() : std::nullopt;
+        if (haveSource) {
+            if (!sourceSlots.empty() && targetRig && !targetRig->slots.empty() &&
+                Rig::RetargetClipThroughRig(sourceSkeleton, *target, sourceSlots, targetRig->slots,
+                                            *clip, retargeted, &err)) {
+                toEval = &retargeted;
+            } else if (RetargetAnimationToSkeleton(sourceSkeleton, *target, *clip, retargeted, &err)) {
+                toEval = &retargeted;
+            } else {
+                toEval = nullptr;  // incompatible: bind pose beats a contorted clip
+            }
+        }
+        return EvaluateSkeletalLocalPose(*target, toEval, time, looping, outPose, &err);
+    };
+    Editor::AssetWindowDesc desc;
+    desc.id = id;
+    desc.title = "Rig Builder";
+    desc.icon = m_icons.tabRigBuilder;
+    desc.draw = [this](Slate::Context& ui, const Rect& area) { m_rigBuilder.Draw(ui, area); };
     desc.requestClose = [] { return true; };
     m_windows.Open(std::move(desc), m_windowWorkArea);
 }
@@ -1238,8 +2742,9 @@ void EditorScreen::DropMaterial(const Math::Vec3& origin, const Math::Vec3& dir,
 
 TextureHandle EditorScreen::AssetThumbnail(const std::string& assetPath) {
     if (!m_renderer) return 0;
-    auto file = m_assetPaths.ToFile(assetPath, {"png", "jpg", "jpeg", "tga", "bmp", "psd", "gif",
-                                                "lmat", "lmatinst", "lmesh"});
+    auto file = m_assetPaths.ToFile(assetPath, {"png", "jpg", "jpeg", "tga", "bmp", "psd", "gif", "ltex", "webp",
+                                                "lmat", "lmatinst", "lmesh", "lskmesh", "lskeleton",
+                                                "lumex", "lmuex"});
     if (!file) return 0;
     const AssetData* data = m_assetRegistry.LookupByPath(*file);
     return data ? static_cast<TextureHandle>(
@@ -1316,6 +2821,120 @@ void EditorScreen::PollAssetChanges(f32 deltaSeconds) {
     m_assetWatcher.Poll();
 }
 
+void EditorScreen::UpdateAnimationBlueprintPreviews(f64 deltaSeconds) {
+    Scene& scene = ActiveScene();
+    auto& registry = scene.Registry();
+    std::unordered_set<u32> active;
+    for (Entity entity : registry.view<AnimationBlueprintComponent, MeshRendererComponent>()) {
+        const u32 key = static_cast<u32>(entt::to_integral(entity));
+        active.insert(key);
+        auto& component = registry.get<AnimationBlueprintComponent>(entity);
+        const auto& mesh = registry.get<MeshRendererComponent>(entity);
+        if (!component.playing || component.blueprint.empty() || !mesh.skeletal || mesh.mesh.empty()) {
+            registry.remove<AnimationPoseOverrideComponent>(entity);
+            continue;
+        }
+        auto& runtime = m_animationBlueprintPreviews[key];
+        if (runtime.scene != &scene || runtime.blueprint != component.blueprint || runtime.mesh != mesh.mesh ||
+            !runtime.instance) {
+            runtime = {};
+            runtime.scene = &scene;
+            runtime.blueprint = component.blueprint;
+            runtime.mesh = mesh.mesh;
+            auto fail = [&](std::string message) {
+                if (runtime.lastError != message) {
+                    runtime.lastError = message;
+                    LUMA_USER_WARN("Animation Blueprint", "{}", message);
+                }
+                registry.remove<AnimationPoseOverrideComponent>(entity);
+            };
+            const auto meshFile = m_assetPaths.ToFile(mesh.mesh, {"lskmesh"});
+            const auto blueprintFile = m_assetPaths.ToFile(component.blueprint, {"labg"});
+            if (!meshFile || !blueprintFile) { fail("Animation Blueprint preview asset is missing."); continue; }
+            std::string error;
+            const auto skinned = LumaSkinnedMeshIO::ReadSkinnedMesh(*meshFile, &error);
+            if (!skinned) { fail("Could not load skeletal mesh for Animation Blueprint preview: " + error); continue; }
+            const AssetData* skeletonAsset = m_assetRegistry.LookupByMetadataGuid(skinned->skin.skeletonAsset);
+            if (!skeletonAsset) skeletonAsset = m_assetRegistry.Lookup(skinned->skin.skeletonAsset);
+            if (!skeletonAsset) { fail("Skeletal mesh has no resolvable skeleton asset."); continue; }
+            const auto skeleton = LumaSkeletonIO::ReadSkeleton(skeletonAsset->packagePath);
+            if (!skeleton) { fail("Could not load Animation Blueprint skeleton."); continue; }
+            std::ifstream input(*blueprintFile, std::ios::binary);
+            const std::string text{std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+            AnimationBlueprintDocument document;
+            if (!input || !AnimationBlueprintDocument::FromJsonText(text, document, &error)) {
+                fail("Could not load Animation Blueprint: " + error); continue;
+            }
+            AnimationGraphCompileContext context;
+            context.targetSkeleton = &*skeleton;
+            context.loadAnimation = [this](std::string_view path, AnimationClipSourceData& result,
+                                           std::string* loadError) {
+                const auto file = m_assetPaths.ToFile(path, {"lanim"});
+                if (!file) { if (loadError) *loadError = "Animation clip asset is missing: " + std::string(path); return false; }
+                auto clip = LumaAnimationIO::ReadAnimation(*file, loadError);
+                if (!clip) return false;
+                result.clip = std::move(*clip);
+                const AssetData* source = m_assetRegistry.LookupByMetadataGuid(result.clip.skeletonAsset);
+                if (!source) source = m_assetRegistry.Lookup(result.clip.skeletonAsset);
+                if (!source) {
+                    if (loadError) *loadError = "Animation source skeleton is missing.";
+                    return false;
+                }
+                const auto sourceSkeleton = LumaSkeletonIO::ReadSkeleton(source->packagePath);
+                if (!sourceSkeleton) {
+                    if (loadError) *loadError = "Could not read animation source skeleton.";
+                    return false;
+                }
+                result.sourceSkeleton = *sourceSkeleton;
+                result.sourceSkeletonPath = source->packagePath.string();
+                return true;
+            };
+            // Cross-character playback: when name-based retargeting fails (a
+            // differently-named source skeleton), route the clip through the
+            // Luma rig via each skeleton's ".lrig" sidecar.
+            context.retargetThroughRig =
+                [targetPkg = skeletonAsset->packagePath, targetSkel = &*skeleton](
+                    const AnimationClipSourceData& src, LumaAnimationClipData& out,
+                    std::string* error) {
+                    return Editor::RetargetClipThroughRigSidecars(
+                        targetPkg, *targetSkel, src.sourceSkeletonPath, src.sourceSkeleton, src.clip,
+                        out, error);
+                };
+            CompiledAnimationGraph compiled;
+            AnimationGraphDiagnostic diagnostic;
+            if (!CompileAnimationBlueprintDocument(document, context, compiled, &diagnostic)) {
+                fail("Animation Blueprint compile failed: " + diagnostic.message); continue;
+            }
+            AnimationInstance instance;
+            if (!instance.Initialize(std::move(compiled), &error)) {
+                fail("Animation Blueprint runtime initialization failed: " + error); continue;
+            }
+            runtime.skeleton = *skeleton;
+            runtime.instance = std::move(instance);
+            runtime.lastError.clear();
+        }
+        if (const auto* controller = registry.try_get<CharacterControllerComponent>(entity)) {
+            const f32 speed = std::min(1.0f, std::sqrt(controller->inputForward * controller->inputForward +
+                                                        controller->inputRight * controller->inputRight)) *
+                              controller->moveSpeed;
+            if (!controller->speedParameter.empty())
+                runtime.instance->SetFloatParameter(controller->speedParameter, speed);
+            if (!controller->movingParameter.empty())
+                runtime.instance->SetBooleanParameter(controller->movingParameter, speed > 0.001f);
+        }
+        std::vector<Math::Mat4> pose;
+        std::string error;
+        if (!runtime.instance->Evaluate(runtime.skeleton, deltaSeconds * component.speed, pose, &error)) {
+            if (runtime.lastError != error) LUMA_USER_WARN("Animation Blueprint", "Preview evaluation failed: {}", error);
+            runtime.lastError = error;
+            registry.remove<AnimationPoseOverrideComponent>(entity);
+            continue;
+        }
+        registry.emplace_or_replace<AnimationPoseOverrideComponent>(entity).localTransforms = std::move(pose);
+    }
+    std::erase_if(m_animationBlueprintPreviews, [&active](const auto& entry) { return !active.contains(entry.first); });
+}
+
 void EditorScreen::OnAssetFileChanged(const std::filesystem::path& file) {
     const auto virtualPath = m_assetPaths.ToVirtual(file);
     if (!virtualPath) return;
@@ -1329,16 +2948,42 @@ void EditorScreen::OnAssetFileChanged(const std::filesystem::path& file) {
         RefreshThumbnailsFor(*virtualPath);
     } else if (ext == kPrefabExtension) {
         SyncPrefab(*virtualPath);  // saved elsewhere, edited on disk, or removed
-    } else if (ext == ".lmesh") {
+    } else if (ext == ".lmesh" || ext == ".lskmesh") {
         m_bridge.OnMeshFileChanged(*virtualPath);
         if (m_preview) m_preview->OnMeshFileChanged(*virtualPath);
+        if (m_characterPreview) m_characterPreview->OnMeshFileChanged(*virtualPath);
         RefreshThumbnailsFor(*virtualPath);
+        if (ext == ".lskmesh") {
+            m_skeletonPreviewMeshIndexBuilt = false;
+            m_skeletonPreviewMeshesByAsset.clear();
+            const auto skinned = LumaSkinnedMeshIO::ReadSkinnedMesh(file);
+            const AssetData* skeleton = skinned ? m_assetRegistry.Lookup(skinned->skin.skeletonAsset) : nullptr;
+            if (skeleton) {
+                ThumbnailManager::Get().DirtyThumbnail(skeleton->id);
+                m_contentBrowser.InvalidateThumbnail(skeleton->id);
+            }
+        }
+    } else if (ext == ".lskeleton") {
+        m_bridge.OnSkeletonFileChanged();
+        m_skeletonPreviewMeshIndexBuilt = false;
+        m_skeletonPreviewMeshesByAsset.clear();
+        if (const AssetData* skeleton = m_assetRegistry.LookupByPath(file)) {
+            ThumbnailManager::Get().DirtyThumbnail(skeleton->id);
+            m_contentBrowser.InvalidateThumbnail(skeleton->id);
+        }
+    } else if (ext == ".lanim") {
+        m_bridge.OnAnimationFileChanged(*virtualPath);
+        m_animationBlueprintPreviews.clear();
+    } else if (ext == ".labg") {
+        // The next frame recompiles any actor using this graph.
+        m_animationBlueprintPreviews.clear();
     } else {
         // Changed or removed texture: re-validate (missing -> constant, warned
         // once) and re-upload it in the viewport and the preview.
         m_materials->InvalidateTextures();
         m_bridge.OnTextureFileChanged(*virtualPath);
         if (m_preview) m_preview->OnTextureFileChanged(*virtualPath);
+        if (m_characterPreview) m_characterPreview->OnTextureFileChanged(*virtualPath);
         RefreshThumbnailsFor(*virtualPath);
     }
 }
@@ -1361,11 +3006,57 @@ void EditorScreen::SaveScene() {
     std::filesystem::create_directories(path.parent_path(), ec);
     std::string err;
     if (SceneSerializer::SaveToFile(ActiveScene(), path, &err)) {
+        m_history.MarkSaved();  // undoing back to here clears the modified state
+        CaptureSceneThumbnail();  // refresh the scene's Content Browser preview
         LUMA_USER_INFO("Scene", "Saved scene '{}'", ProjectRelative(path));
     } else {
+        // A failed save must not mark the document saved.
         LUMA_USER_ERROR("Scene", "Failed to save scene '{}': {}", ProjectRelative(path),
                        err);
     }
+}
+
+void EditorScreen::GenerateNavigation() {
+    if (m_runner.PlayScene()) {
+        LUMA_USER_WARN("Navigation", "Stop play before generating authoring navigation");
+        return;
+    }
+    std::size_t obstacleCount = 0;
+    std::string error;
+    if (!BuildNavigation(m_authoringScene, &obstacleCount, {}, &error)) {
+        LUMA_USER_ERROR("Navigation", "Generation failed: {}", error);
+        return;
+    }
+    m_viewportPanel.Settings().showNavigation = true;
+    LUMA_USER_INFO("Navigation", "Generated navigation preview with {} carving obstacle(s)", obstacleCount);
+}
+
+void EditorScreen::TestSelectedNavigationAgent() {
+    if (!m_runner.PlayScene()) {
+        LUMA_USER_WARN("Navigation", "Start Play, select an agent, then run Test Selected Agent");
+        return;
+    }
+    Scene& scene = ActiveScene();
+    const auto* transform = scene.Registry().try_get<TransformComponent>(m_selected);
+    if (!transform || !scene.Registry().all_of<NavigationAgentComponent, PathFollowingComponent,
+                                                CharacterControllerComponent>(m_selected)) {
+        LUMA_USER_ERROR("Navigation", "Selected actor needs Navigation Agent, Path Following, and Character Controller components");
+        return;
+    }
+    Math::Vec3 destination;
+    const unsigned int seed = static_cast<unsigned int>(entt::to_integral(m_selected)) +
+                              scene.Navigation().Service().Revision();
+    if (!scene.Navigation().Service().RandomReachablePoint(transform->position, 10000.0f, seed, destination)) {
+        LUMA_USER_ERROR("Navigation", "No reachable test destination is available");
+        return;
+    }
+    std::string error;
+    if (!RequestNavigationMove(scene, m_selected, destination, &error)) {
+        LUMA_USER_ERROR("Navigation", "Agent test failed: {}", error);
+        return;
+    }
+    m_viewportPanel.Settings().showNavigation = true;
+    LUMA_USER_INFO("Navigation", "Sent selected agent to a reachable test destination");
 }
 
 void EditorScreen::CaptureProjectPreview() {
@@ -1422,13 +3113,131 @@ void EditorScreen::FinalizeProjectPreview() {
     std::filesystem::remove(fullPath, ec);
 }
 
+void EditorScreen::CaptureSceneThumbnail() {
+    // Called only when a scene is saved (explicit Save or New Scene): the saved
+    // camera position is what becomes the thumbnail.
+    if (!m_project || !m_renderer || m_scenePath.empty() || m_runner.PlayScene()) return;
+    std::error_code ec;
+    const std::filesystem::path cacheDir = ThumbnailManager::Get().GetCacheDirectory();
+    std::filesystem::create_directories(cacheDir, ec);
+    m_scenePreviewScene = m_scenePath;
+    m_scenePreviewTarget = ThumbnailManager::SceneThumbnailSource(m_scenePath);
+    m_scenePreviewFull = cacheDir / "scene_capture.full.png";
+    std::filesystem::remove(m_scenePreviewFull, ec);
+    m_renderer->CaptureFrame(m_scenePreviewFull.string());  // writes the window next frame
+    m_scenePreviewPending = true;
+    m_scenePreviewDelay = 2;    // let the renderer render + write the capture
+    m_scenePreviewWait = 240;   // give up after ~4s at 60fps
+}
+
+void EditorScreen::UpdateSceneThumbnailCapture() {
+    if (!m_scenePreviewPending) return;
+    if (m_scenePreviewDelay > 0) {
+        --m_scenePreviewDelay;
+        return;
+    }
+    std::error_code ec;
+    if (!std::filesystem::exists(m_scenePreviewFull, ec)) {
+        if (--m_scenePreviewWait <= 0) m_scenePreviewPending = false;  // give up
+        return;
+    }
+    u32 sw = 0, sh = 0;
+    std::vector<u8> pixels;
+    if (!Slate::LoadImagePixels(m_scenePreviewFull.string(), sw, sh, pixels)) {
+        if (--m_scenePreviewWait <= 0) {  // give up; the file may be mid-write
+            std::filesystem::remove(m_scenePreviewFull, ec);
+            m_scenePreviewPending = false;
+        }
+        return;
+    }
+    m_scenePreviewPending = false;
+    std::filesystem::remove(m_scenePreviewFull, ec);
+
+    // The viewport region within the captured window.
+    const Rect vp = m_viewportPanel.Rect();
+    u32 vx = std::min<u32>(sw, static_cast<u32>(std::max(0.0f, vp.x)));
+    u32 vy = std::min<u32>(sh, static_cast<u32>(std::max(0.0f, vp.y)));
+    u32 vw = std::min<u32>(sw - vx, static_cast<u32>(std::max(1.0f, vp.w)));
+    u32 vh = std::min<u32>(sh - vy, static_cast<u32>(std::max(1.0f, vp.h)));
+    // Exclude the floating toolbar at the top of the viewport.
+    const u32 toolbarClear = std::min(vh / 2, 48u);
+    vy += toolbarClear;
+    vh -= toolbarClear;
+    if (vw == 0 || vh == 0) return;
+    // Centered square crop (so the square Content Browser tile is not squished).
+    const u32 side = std::min(vw, vh);
+    const u32 ox = vx + (vw - side) / 2;
+    const u32 oy = vy + (vh - side) / 2;
+    const u32 d = std::min<u32>(256, side);
+    if (d == 0) return;
+    std::vector<u8> out(static_cast<usize>(d) * d * 4);
+    for (u32 ry = 0; ry < d; ++ry) {
+        for (u32 rx = 0; rx < d; ++rx) {
+            const u32 srcx = ox + std::min(side - 1, rx * side / d);
+            const u32 srcy = oy + std::min(side - 1, ry * side / d);
+            const u8* s = pixels.data() + (static_cast<usize>(srcy) * sw + srcx) * 4;
+            u8* dst = out.data() + (static_cast<usize>(ry) * d + rx) * 4;
+            std::memcpy(dst, s, 4);
+        }
+    }
+    stbi_write_png(m_scenePreviewTarget.string().c_str(), static_cast<int>(d),
+                   static_cast<int>(d), 4, out.data(), static_cast<int>(d) * 4);
+    // Regenerate the scene asset's Content Browser thumbnail from the new capture.
+    if (const AssetData* a = m_assetRegistry.LookupByPath(m_scenePreviewScene))
+        ThumbnailManager::Get().DirtyThumbnail(a->id);
+    // Publish the same image as the project's preview (Project Browser card).
+    if (m_project) {
+        const std::filesystem::path projDir = m_project->IntermediateDir() / "Thumbnails";
+        std::filesystem::create_directories(projDir, ec);
+        stbi_write_png((projDir / "ProjectPreview.png").string().c_str(), static_cast<int>(d),
+                       static_cast<int>(d), 4, out.data(), static_cast<int>(d) * 4);
+    }
+}
+
 void EditorScreen::CreateActor(const std::string& templateId) {
     const EntityTemplate* t = EntityTemplates().Find(templateId);
     if (!t) {
         LUMA_USER_ERROR("Scene", "Cannot create '{}': no such entity template", templateId);
         return;
     }
-    SelectOnly(Instantiate(ActiveScene(), *t, {m_nextNumber++}));
+    const Entity e = Instantiate(ActiveScene(), *t, {m_nextNumber++});
+    SelectOnly(e);
+    RecordCreatedEntities({e}, "Create " + (t->displayName.empty() ? t->id : t->displayName));
+}
+
+void EditorScreen::RecordCreatedEntities(const std::vector<Entity>& created,
+                                         const std::string& label) {
+    // One undoable step for entities the editor just created (place actor,
+    // duplicate, paste). Each created subtree is snapshotted by value through the
+    // actor clipboard (serialized components, no raw pointers), so undo removes
+    // it and redo recreates it — recreation reuses the snapshot's names and
+    // structure. A live-id handle lets redo's new entity be removed by a later
+    // undo.
+    if (m_history.Applying() || created.empty()) return;
+    m_history.BeginTransaction(label);
+    for (Entity root : created) {
+        if (!ActiveScene().IsValid(root)) continue;
+        auto clip = std::make_shared<ActorClipboard>();
+        if (!clip->Copy(ActiveScene(), {root})) continue;  // e.g. a one-per-scene holder
+        const Entity parent = ParentOf(ActiveScene(), root);
+        auto live = std::make_shared<Entity>(root);
+        m_history.Push(
+            label,
+            [this, live] {
+                if (ActiveScene().IsValid(*live)) {
+                    if (m_selected == *live || IsDescendantOf(ActiveScene(), *live, m_selected))
+                        m_selected = kNullEntity;
+                    DestroySubtree(ActiveScene(), *live);
+                }
+                *live = kNullEntity;
+            },
+            [this, clip, parent, live] {
+                auto pasted = clip->Paste(
+                    ActiveScene(), ActiveScene().IsValid(parent) ? parent : kNullEntity, {});
+                *live = pasted.empty() ? kNullEntity : pasted.front();
+            });
+    }
+    m_history.CommitTransaction();
 }
 
 void EditorScreen::ReportMissingComponentPlugins() {
@@ -1465,8 +3274,39 @@ Editor::Panels::PanelContext EditorScreen::BuildPanelContext() {
     ctx.view = &m_view;
     ctx.gizmoScale = &m_gizmoScale;
     ctx.gizmo = &m_gizmo;
+    ctx.gizmoDragging = m_gizmo.Dragging();
+    ctx.drawViewportCanvas = [this](Slate::Context& ui, const Rect& viewport) {
+        DrawWorldSpaceCanvases(ui, viewport);
+    };
     ctx.onCreateEntity = [this](const std::string& templateId) { CreateActor(templateId); };
     ctx.onSaveScene = [this] { SaveScene(); };
+    ctx.landscapeMode = m_levelMode == LevelMode::Landscape;
+    ctx.onCreateLandscape = [this] { CreateLandscape(); };
+    ctx.onLandscapeHover = [this](const Math::Vec3& origin, const Math::Vec3& direction) {
+        Math::Vec3 hit;
+        const bool valid = Math::Dot(direction, direction) > 1e-12f &&
+                           m_landscapeSystem.Raycast(ActiveScene(), origin, direction, hit);
+        m_landscapeSystem.SetHover(valid, hit);
+    };
+    ctx.onLandscapeStroke = [this](const Math::Vec3& origin, const Math::Vec3& direction, bool invert) {
+        LandscapeStroke(origin, direction, invert);
+    };
+    ctx.onLandscapeStrokeEnd = [this] {
+        m_landscapeStrokeActive = false;
+        m_landscapeSystem.EndStroke(ActiveScene());
+        using Editor::Panels::LandscapeTool;
+        const char* label = "Sculpt";
+        switch (m_landscapePanel.Brush().tool) {
+            case LandscapeTool::Sculpt: label = "Sculpt"; break;
+            case LandscapeTool::Erase: label = "Erase"; break;
+            case LandscapeTool::Smooth: label = "Smooth"; break;
+            case LandscapeTool::Flatten: label = "Flatten"; break;
+            case LandscapeTool::Noise: label = "Noise"; break;
+            case LandscapeTool::Erosion: label = "Erosion"; break;
+            case LandscapeTool::Ramp: label = "Ramp"; break;
+        }
+        LandscapeRecordHeightEdit(label);
+    };
     ctx.onImportAssets = [this](const std::filesystem::path& folder) {
         ImportAssetsInto(folder);
     };
@@ -1487,6 +3327,7 @@ Editor::Panels::PanelContext EditorScreen::BuildPanelContext() {
     ctx.onDuplicateEntity = [this](Entity e) { DuplicateEntity(e); };
     ctx.onDeleteEntity = [this](Entity e) { DeleteEntity(e); };
     ctx.onFocusEntity = [this](Entity e) { FocusEntity(e); };
+    ctx.onOpenEntity = [this](Entity e) { OpenCanvasActor(e); };
     ctx.onCutEntities = [this](Entity e) { CutEntities(e); };
     ctx.onCopyEntities = [this](Entity e) { CopyEntities(e); };
     ctx.onPasteEntities = [this](Entity e, bool asChild) { PasteEntities(e, asChild); };
@@ -1494,15 +3335,26 @@ Editor::Panels::PanelContext EditorScreen::BuildPanelContext() {
     ctx.onCreateChild = [this](Entity e) { CreateEmptyChild(e); };
     ctx.onSelectChildren = [this](Entity e) { SelectChildren(e); };
     ctx.onMoveToRoot = [this](Entity e) { MoveToRoot(e); };
+    ctx.onRenameEntity = [this](Entity e, const std::string& name) { RenameEntity(e, name); };
+    ctx.onAddComponent = [this](Entity e, const std::string& id, int variant) {
+        AddComponentUndoable(e, id, variant);
+    };
+    ctx.onRemoveComponent = [this](Entity e, const std::string& id) { RemoveComponentUndoable(e, id); };
+    ctx.onResetComponent = [this](Entity e, const std::string& id) { ResetComponentUndoable(e, id); };
+    ctx.onReparentEntity = [this](Entity child, Entity parent) { ReparentEntity(child, parent); };
+    ctx.onCreateParent = [this](Entity e) { CreateParentForSelection(e); };
     ctx.onHideEntities = [this](Entity e) { HideEntities(e); };
     ctx.onShowAllActors = [this] { ShowAllActors(); };
     ctx.isEntityHidden = [this](Entity e) { return IsHidden(e); };
     ctx.entityHasChildren = [this](Entity e) { return !ChildrenOf(ActiveScene(), e).empty(); };
     ctx.entityIsRoot = [this](Entity e) { return ParentOf(ActiveScene(), e) == kNullEntity; };
     ctx.selection = &m_selection;
+    ctx.propertyEdit = &m_propEdit;  // InspectorRows reports edits here for undo
     ctx.onPickRay = [this](const Math::Vec3& origin, const Math::Vec3& dir) {
         SelectOnly(PickEntity(origin, dir));
     };
+    ctx.onTransformBegin = [this] { BeginTransformEdit(); };
+    ctx.onTransformEnd = [this](bool committed) { EndTransformEdit(committed); };
     ctx.materials = m_materials.get();
     ctx.jobs = m_jobs;
     ctx.tasks = m_tasks;
@@ -1518,13 +3370,108 @@ Editor::Panels::PanelContext EditorScreen::BuildPanelContext() {
         return m_preview->Render(path, static_cast<PreviewShape>(std::clamp(shape, 0, 3)), yaw,
                                  pitch, width, height, sky, true, kPanelPreviewKey);
     };
+    ctx.renderSkeletalMeshPreview = [this](const std::string& skeletonPath,
+                                           const std::string& previewMeshPath,
+                                           const std::string& animationPath, f64 animationTime,
+                                           f32 yaw, f32 pitch,
+                                           f32 zoom, f32 panX, f32 panY,
+                                           u32 width, u32 height,
+                                           bool showSky, bool showFloor,
+                                           bool postProcessing, int lightingMode) -> TextureHandle {
+        if (!m_preview) return 0;
+        const auto skeletonFile = m_assetPaths.ToFile(skeletonPath);
+        const AssetData* skeleton = skeletonFile ? m_assetRegistry.LookupByPath(*skeletonFile) : nullptr;
+        if (!skeleton) return 0;
+        if (!m_skeletonPreviewMeshIndexBuilt) RebuildSkeletonPreviewMeshIndex();
+        std::string meshPath = previewMeshPath;
+        if (meshPath.empty()) {
+            const auto found = m_skeletonPreviewMeshesByAsset.find(ToString(skeleton->id));
+            if (found == m_skeletonPreviewMeshesByAsset.end() || found->second.empty()) return 0;
+            meshPath = found->second.front();
+        } else if (!m_assetPaths.ToFile(meshPath, {"lskmesh"})) {
+            return 0;
+        }
+        constexpr u64 kAnimationPreviewKey = 0x4C41'4247'5052'0001ull;
+        return m_preview->RenderMesh(meshPath, animationPath, animationTime,
+                                    yaw, pitch, zoom, panX, panY,
+                                    width, height, showSky, showFloor,
+                                    postProcessing, lightingMode,
+                                    kAnimationPreviewKey);
+    };
+    ctx.renderSkeletalPosePreview = [this](const std::string& skeletonPath,
+                                           const std::string& previewMeshPath,
+                                           std::span<const Math::Mat4> localPose,
+                                           f32 yaw, f32 pitch, f32 zoom,
+                                           f32 panX, f32 panY, u32 width, u32 height,
+                                           bool showSky, bool showFloor,
+                                           bool postProcessing, int lightingMode) -> TextureHandle {
+        if (!m_preview || localPose.empty()) return 0;
+        const auto skeletonFile = m_assetPaths.ToFile(skeletonPath);
+        const AssetData* skeleton = skeletonFile ? m_assetRegistry.LookupByPath(*skeletonFile) : nullptr;
+        if (!skeleton) return 0;
+        if (!m_skeletonPreviewMeshIndexBuilt) RebuildSkeletonPreviewMeshIndex();
+        std::string meshPath = previewMeshPath;
+        if (meshPath.empty()) {
+            const auto found = m_skeletonPreviewMeshesByAsset.find(ToString(skeleton->id));
+            if (found == m_skeletonPreviewMeshesByAsset.end() || found->second.empty()) return 0;
+            meshPath = found->second.front();
+        } else if (!m_assetPaths.ToFile(meshPath, {"lskmesh"})) {
+            return 0;
+        }
+        constexpr u64 kAnimationPreviewKey = 0x4C41'4247'5052'0001ull;
+        return m_preview->RenderMesh(meshPath, {}, 0.0,
+                                    yaw, pitch, zoom, panX, panY,
+                                    width, height, showSky, showFloor,
+                                    postProcessing, lightingMode,
+                                    kAnimationPreviewKey, localPose);
+    };
+    ctx.resolveAssetFile = [this](const std::string& path) { return m_assetPaths.ToFile(path); };
     ctx.assetThumbnail = [this](const std::string& path) { return AssetThumbnail(path); };
     ctx.listTextures = [this] { return ListAssets(false); };
     ctx.listMaterials = [this] { return ListAssets(true); };
     ctx.listMeshes = [this] {
         std::vector<std::string> out;
-        for (const AssetData* a : m_assetRegistry.Filter(AssetType::Mesh, std::nullopt, {})) {
-            if (auto vp = m_assetPaths.ToVirtual(a->packagePath)) out.push_back(*vp);
+        for (AssetType type : {AssetType::Mesh, AssetType::SkeletalMesh}) {
+            for (const AssetData* a : m_assetRegistry.Filter(type, std::nullopt, {})) {
+                if (auto vp = m_assetPaths.ToVirtual(a->packagePath)) out.push_back(*vp);
+            }
+        }
+        std::sort(out.begin(), out.end());
+        return out;
+    };
+    ctx.isSkeletalMesh = [this](const std::string& path) {
+        return m_assetPaths.ToFile(path, {"lskmesh"}).has_value();
+    };
+    ctx.previewMeshForSkeleton = [this](const std::string& skeletonPath) {
+        const auto file = m_assetPaths.ToFile(skeletonPath, {"lskeleton"});
+        const AssetData* skeleton = file ? m_assetRegistry.LookupByPath(*file) : nullptr;
+        if (!skeleton) return std::string{};
+        if (!m_skeletonPreviewMeshIndexBuilt) RebuildSkeletonPreviewMeshIndex();
+        const auto found = m_skeletonPreviewMeshesByAsset.find(ToString(skeleton->id));
+        if (found == m_skeletonPreviewMeshesByAsset.end() || found->second.empty())
+            return std::string{};
+        return found->second.front();
+    };
+    ctx.listAnimations = [this] {
+        std::vector<std::string> out;
+        for (const AssetData* asset : m_assetRegistry.FilterByType(AssetType::AnimationClip)) {
+            if (auto path = m_assetPaths.ToVirtual(asset->packagePath)) out.push_back(*path);
+        }
+        std::sort(out.begin(), out.end());
+        return out;
+    };
+    ctx.listAnimationBlueprints = [this] {
+        std::vector<std::string> out;
+        for (const AssetData* asset : m_assetRegistry.FilterByType(AssetType::AnimationBlueprint)) {
+            if (auto path = m_assetPaths.ToVirtual(asset->packagePath)) out.push_back(*path);
+        }
+        std::sort(out.begin(), out.end());
+        return out;
+    };
+    ctx.listXGraphs = [this] {
+        std::vector<std::string> out;
+        for (const AssetData* asset : m_assetRegistry.FilterByType(AssetType::XGraph)) {
+            if (auto path = m_assetPaths.ToVirtual(asset->packagePath)) out.push_back(*path);
         }
         std::sort(out.begin(), out.end());
         return out;
@@ -1539,6 +3486,9 @@ Editor::Panels::PanelContext EditorScreen::BuildPanelContext() {
         return out;
     };
     ctx.onOpenAsset = [this](const std::string& path) { OpenMaterialEditor(path); };
+    ctx.onOpenCanvas = [this](const auto& file) { OpenCanvasEditor(file); };
+    ctx.onOpenLumeX = [this](const auto& file) { OpenLumeXEditor(file); };
+    ctx.onOpenXGraph = [this](const auto& file) { OpenXGraphEditor(file); };
     ctx.onOpenAssetWith = [this](const std::string& path, const std::string& editor) {
         if (!OpenGraphMaterialEditor(path, editor)) OpenMaterialEditor(path);
     };
@@ -1547,6 +3497,21 @@ Editor::Panels::PanelContext EditorScreen::BuildPanelContext() {
     };
     ctx.onCreateMaterial = [this](const std::filesystem::path& folder) {
         CreateMaterialAsset(folder);
+    };
+    ctx.onCreateCanvas = [this](const std::filesystem::path& folder) {
+        CreateCanvasAsset(folder);
+    };
+    ctx.onCreateLumeX = [this](const std::filesystem::path& folder) {
+        CreateLumeXAsset(folder);
+    };
+    ctx.onCreateAnimationBlueprint = [this](const std::filesystem::path& folder) {
+        BeginCreateAnimationBlueprintAsset(folder);
+    };
+    ctx.onCreateXGraph = [this](const std::filesystem::path& folder) {
+        CreateXGraphAsset(folder);
+    };
+    ctx.onCreateInputAsset = [this](const std::filesystem::path& folder) {
+        CreateInputAsset(folder);
     };
     ctx.onCreateMaterialInstance = [this](const std::string& parent,
                                           const std::filesystem::path& folder) {
@@ -1579,6 +3544,7 @@ Editor::Panels::PanelContext EditorScreen::BuildPanelContext() {
                                                                  MakeAssetIdFromKey(newPath), newPath));
         m_bridge.OnMeshFileChanged(oldPath);
         if (m_preview) m_preview->OnMeshFileChanged(oldPath);
+        if (m_characterPreview) m_characterPreview->OnMeshFileChanged(oldPath);
         if (changed > 0) {
             LUMA_USER_INFO("Content", "Updated {} reference(s) to '{}' in the open scene (save it to keep them)",
                            changed, newPath);
@@ -1587,7 +3553,8 @@ Editor::Panels::PanelContext EditorScreen::BuildPanelContext() {
     ctx.onBrowseToAsset = [this](const std::string& path) {
         if (m_materials->IsInstance(path)) {
             if (auto file = m_assetPaths.ToFile(path, {"lmatinst"})) m_contentBrowser.BrowseTo(*file);
-        } else if (auto file = m_assetPaths.ToFile(path, {"lmat", "lmesh", "lprefab", "png", "jpg", "jpeg",
+        } else if (auto file = m_assetPaths.ToFile(path, {"labg", "lxgraph", "lmat", "lmesh", "lskmesh", "lskeleton",
+                                                          "lanim", "lprefab", "png", "jpg", "jpeg",
                                                           "tga", "bmp", "psd", "gif"})) {
             m_contentBrowser.BrowseTo(*file);
         }
@@ -1620,6 +3587,308 @@ Editor::Panels::PanelContext EditorScreen::BuildPanelContext() {
     return ctx;
 }
 
+void EditorScreen::CreateLandscape() {
+    auto view = ActiveScene().Registry().view<LandscapeComponent>();
+    if (view.begin() != view.end()) {
+        SelectOnly(*view.begin());
+        LUMA_USER_WARN("Landscape", "This level already has a landscape; delete it to create a new one");
+        return;
+    }
+    // No material chosen = no layers (the Default Material); the user adds an
+    // auto material and its layers on the Paint tab.
+    const Editor::Panels::NewLandscapeSettings& s = m_landscapePanel.NewSettings();
+
+    Entity entity = ActiveScene().CreateEntity(UniqueEntityName(ActiveScene(), "Landscape"));
+    auto& tf = ActiveScene().Registry().get<TransformComponent>(entity);
+    tf.position = s.location;
+    tf.rotationEuler = s.rotation;
+    tf.scale = s.scale;
+    auto& ls = ActiveScene().Registry().emplace<LandscapeComponent>(entity);
+    ls.sectionSize = std::clamp(s.sectionSize, 1u, 255u);
+    ls.componentsX = std::clamp(s.componentsX, 1u, 64u);
+    ls.componentsY = std::clamp(s.componentsY, 1u, 64u);
+    ls.quadSize = std::max(s.quadSize, 0.01f);
+    ls.heightScale = std::max(s.heightScale, 1.0f);
+    ls.gridSize = std::max(s.gridSize, 1u);
+    ls.regionSize = std::max(s.regionSize, 1u);
+    ls.streamingDistance = std::max(s.streamingDistance, 1.0f);
+    ls.material = s.material;
+    Editor::LandscapeSystem::InitializeFlat(ls);
+    SelectOnly(entity);
+    // Big landscapes need a far plane that reaches across them.
+    const f32 span = std::max(ls.ExtentX() * s.scale.x, ls.ExtentY() * s.scale.z);
+    m_farZ = std::max(m_farZ, std::min(span * 2.0f, 200000.0f));
+    RecordLandscapeCreated(entity);
+    LUMA_USER_INFO("Landscape", "Created a {}x{} landscape ({}x{} components of {} quads)", ls.VertsX(), ls.VertsY(),
+                   ls.componentsX, ls.componentsY, ls.sectionSize);
+}
+
+void EditorScreen::SyncLandscapeHeightCache(const LandscapeComponent& ls, Entity entity,
+                                            SceneRenderer& renderer) {
+    const Terrain::TerrainData* terrain = m_landscapeSystem.Terrain();
+    if (!terrain || terrain->Heights().empty()) return;
+    // World mapping from the landscape's placement (axis-aligned: origin = the
+    // entity's world position, extent from the component).
+    Math::Vec3 origin{0.0f, 0.0f, 0.0f};
+    if (const auto* tf = ActiveScene().Registry().try_get<TransformComponent>(entity)) origin = tf->position;
+    m_landscapeHeightCacheParams = Material::MakeLandscapeHeightCacheParams(
+        origin.x, origin.z, ls.ExtentX(), ls.ExtentY(), ls.heightScale);
+    // The landscape surface an asset blends toward (evaluated per-layer).
+    m_landscapeTerrainSpecValid = false;
+    if (!ls.material.empty() && m_materials) {
+        if (const Material::GraphMaterial* gm = m_materials->GetGraphMaterial(ls.material)) {
+            if (const auto spec = Material::ReadLandscapeMaterialSpec(*gm)) {
+                m_landscapeTerrainSpec = *spec;
+                m_landscapeTerrainSpecValid = true;
+            }
+        }
+    }
+    // The u16 height field is the texture: upload it verbatim as R16 (linear).
+    TextureUploadDesc desc;
+    desc.width = terrain->VertsX();
+    desc.height = terrain->VertsY();
+    desc.format = TexturePixelFormat::R16;
+    desc.srgb = false;
+    desc.pixels = terrain->Heights().data();
+    const GpuTextureHandle handle =
+        m_bridge.SetRuntimeTexture(std::string(Material::kLandscapeHeightCachePath), desc, false, renderer);
+    const bool resident = handle != kInvalidHandle;
+    if (resident && !m_landscapeHeightCacheResident) {
+        LUMA_USER_INFO("Landscape",
+                       "Asset-blend height cache ready at '{}' ({}x{}). Height Sample mapping — "
+                       "origin ({:.1f}, {:.1f}), size ({:.1f} x {:.1f}), base {:.1f}, range {:.1f}.",
+                       Material::kLandscapeHeightCachePath, desc.width, desc.height,
+                       m_landscapeHeightCacheParams.originX, m_landscapeHeightCacheParams.originZ,
+                       m_landscapeHeightCacheParams.sizeX, m_landscapeHeightCacheParams.sizeZ,
+                       m_landscapeHeightCacheParams.heightBase, m_landscapeHeightCacheParams.heightRange);
+    }
+    m_landscapeHeightCacheResident = resident;
+}
+
+void EditorScreen::LandscapeBeginHeightEdit() {
+    const Terrain::TerrainData* t = m_landscapeSystem.Terrain();
+    if (!t || m_history.Applying()) {
+        m_landscapeEditCapturing = false;
+        return;
+    }
+    m_landscapeHeightsBefore = t->Heights();  // snapshot the whole field once per stroke
+    m_landscapeEditCapturing = true;
+}
+
+void EditorScreen::LandscapeRecordHeightEdit(const char* label) {
+    if (!m_landscapeEditCapturing) return;
+    m_landscapeEditCapturing = false;
+    const Terrain::TerrainData* t = m_landscapeSystem.Terrain();
+    if (!t) return;
+    const std::vector<u16>& after = t->Heights();
+    std::vector<u16> before;
+    before.swap(m_landscapeHeightsBefore);
+    if (before.empty() || before.size() != after.size()) return;
+
+    Entity e = kNullEntity;
+    for (Entity c : ActiveScene().Registry().view<LandscapeComponent>()) {
+        e = c;
+        break;
+    }
+    if (!ActiveScene().IsValid(e)) return;
+    const LandscapeComponent& ls = ActiveScene().Registry().get<LandscapeComponent>(e);
+    const u32 vertsX = ls.VertsX(), vertsY = ls.VertsY();
+    if (static_cast<usize>(vertsX) * vertsY != after.size()) return;
+
+    // Bounding rectangle of the changed vertices.
+    u32 minX = vertsX, minY = vertsY, maxX = 0, maxY = 0;
+    bool any = false;
+    for (u32 y = 0; y < vertsY; ++y) {
+        for (u32 x = 0; x < vertsX; ++x) {
+            const usize i = static_cast<usize>(y) * vertsX + x;
+            if (before[i] != after[i]) {
+                any = true;
+                minX = std::min(minX, x);
+                maxX = std::max(maxX, x);
+                minY = std::min(minY, y);
+                maxY = std::max(maxY, y);
+            }
+        }
+    }
+    if (!any) return;
+    const u32 w = maxX - minX + 1, h = maxY - minY + 1;
+    std::vector<u16> beforeRect(static_cast<usize>(w) * h), afterRect(static_cast<usize>(w) * h);
+    for (u32 j = 0; j < h; ++j) {
+        for (u32 i = 0; i < w; ++i) {
+            const usize src = static_cast<usize>(minY + j) * vertsX + (minX + i);
+            const usize dst = static_cast<usize>(j) * w + i;
+            beforeRect[dst] = before[src];
+            afterRect[dst] = after[src];
+        }
+    }
+    const u32 x0 = minX, y0 = minY;
+    m_history.Push(
+        label,
+        [this, e, x0, y0, w, h, beforeRect] { m_landscapeSystem.ApplyHeightPatch(ActiveScene(), e, x0, y0, w, h, beforeRect); },
+        [this, e, x0, y0, w, h, afterRect] { m_landscapeSystem.ApplyHeightPatch(ActiveScene(), e, x0, y0, w, h, afterRect); });
+}
+
+void EditorScreen::RecordLandscapeCreated(Entity e) {
+    if (!ActiveScene().IsValid(e) || m_history.Applying()) return;
+    std::string name = "Landscape";
+    if (const auto* n = ActiveScene().Registry().try_get<NameComponent>(e)) name = n->name;
+    const TransformComponent tf = ActiveScene().Registry().get<TransformComponent>(e);
+    const LandscapeComponent ls = ActiveScene().Registry().get<LandscapeComponent>(e);
+    m_history.Push(
+        "Create Landscape", [this] { RemoveCurrentLandscape(); },
+        [this, name, tf, ls] { RestoreLandscape(name, tf, ls); });
+}
+
+void EditorScreen::RestoreLandscape(const std::string& name, const TransformComponent& tf,
+                                    const LandscapeComponent& ls) {
+    Entity e = ActiveScene().CreateEntity(UniqueEntityName(ActiveScene(), name));
+    ActiveScene().Registry().get<TransformComponent>(e) = tf;
+    ActiveScene().Registry().emplace_or_replace<LandscapeComponent>(e, ls);
+    SelectOnly(e);
+    const f32 span = std::max(ls.ExtentX() * tf.scale.x, ls.ExtentY() * tf.scale.z);
+    m_farZ = std::max(m_farZ, std::min(span * 2.0f, 200000.0f));
+}
+
+void EditorScreen::RemoveCurrentLandscape() {
+    for (Entity e : ActiveScene().Registry().view<LandscapeComponent>()) {
+        if (m_selected == e) SelectOnly(kNullEntity);
+        ActiveScene().DestroyEntity(e);
+        return;
+    }
+}
+
+void EditorScreen::SaveLandscapeMaterial() {
+    Editor::Panels::PanelContext probe;
+    probe.scene = &ActiveScene();
+    const std::string target = m_landscapePanel.MaterialTarget(probe);
+    // Rebuild the landscape's auto material in place, or save a new one.
+    std::string path;
+    if (!target.empty() && m_landscapePanel.SpecReadable()) {
+        path = target;
+    } else {
+        path = UniqueMaterialPath("/Game/Landscape/M_Landscape");
+    }
+    Material::LandscapeMaterialSpec spec = m_landscapePanel.MaterialSpec();
+    spec.name = path.substr(path.find_last_of('/') + 1);
+    m_materials->SetGraphMaterial(path, Material::BuildLandscapeMaterial(spec));
+    std::string err;
+    if (!m_materials->SaveGraphAsset(path, &err)) {
+        LUMA_USER_ERROR("Landscape", "Could not save the landscape material '{}': {}", path, err);
+        m_materials->Revert(path);
+        return;
+    }
+    m_assetRegistry.Scan();
+    auto view = ActiveScene().Registry().view<LandscapeComponent>();
+    if (view.begin() != view.end()) {
+        ActiveScene().Registry().get<LandscapeComponent>(*view.begin()).material = path;
+    } else {
+        m_landscapePanel.NewSettings().material = path;
+    }
+    m_landscapePanel.MaterialSaved(path);
+    LUMA_USER_INFO("Landscape", "{} landscape material '{}'", path == target ? "Saved" : "Created", path);
+}
+
+Editor::LandscapeBrushSettings EditorScreen::LandscapeBrush() const {
+    using Editor::Panels::LandscapeFalloff;
+    using Editor::Panels::LandscapeTool;
+    const Editor::Panels::LandscapeBrushState& b = m_landscapePanel.Brush();
+    Editor::LandscapeBrushSettings out;
+    switch (b.tool) {
+        case LandscapeTool::Sculpt: out.tool = Editor::LandscapeSculptTool::Sculpt; break;
+        case LandscapeTool::Erase: out.tool = Editor::LandscapeSculptTool::Erase; break;
+        case LandscapeTool::Smooth: out.tool = Editor::LandscapeSculptTool::Smooth; break;
+        case LandscapeTool::Flatten: out.tool = Editor::LandscapeSculptTool::Flatten; break;
+        case LandscapeTool::Ramp: out.tool = Editor::LandscapeSculptTool::Ramp; break;
+        case LandscapeTool::Erosion: out.tool = Editor::LandscapeSculptTool::Erosion; break;
+        case LandscapeTool::Noise: out.tool = Editor::LandscapeSculptTool::Noise; break;
+    }
+    switch (b.falloffType) {
+        case LandscapeFalloff::Smooth: out.falloffType = Luma::Terrain::BrushFalloffType::Smooth; break;
+        case LandscapeFalloff::Linear: out.falloffType = Luma::Terrain::BrushFalloffType::Linear; break;
+        case LandscapeFalloff::Spherical: out.falloffType = Luma::Terrain::BrushFalloffType::Spherical; break;
+        case LandscapeFalloff::Tip: out.falloffType = Luma::Terrain::BrushFalloffType::Tip; break;
+    }
+    out.radius = std::max(b.size, 0.1f);
+    out.falloff = std::clamp(b.falloff, 0.0f, 1.0f);
+    out.strength = std::clamp(b.strength, 0.0f, 1.0f);
+    out.erosionTalusDeg = b.erosionTalusDeg;
+    return out;
+}
+
+void EditorScreen::LandscapeStroke(const Math::Vec3& origin, const Math::Vec3& direction, bool invert) {
+    // Manage > Select: a click picks the partition cell under the pointer
+    // (Shift toggles it into the selection; a click off the landscape clears).
+    if (m_landscapePanel.SelectingCells()) {
+        if (m_landscapeStrokeActive) return;  // once per click, not per drag frame
+        m_landscapeStrokeActive = true;
+        Math::Vec3 hit;
+        if (!m_landscapeSystem.Raycast(ActiveScene(), origin, direction, hit) ||
+            !m_landscapeSystem.SelectProxyAt(ActiveScene(), hit, invert)) {
+            if (!invert) m_landscapeSystem.ClearProxySelection();
+        }
+        return;
+    }
+    // Otherwise only the Sculpt tab edits heights (Paint clicks do nothing).
+    if (m_landscapePanel.Tab() != Editor::Panels::LandscapeTab::Sculpt) return;
+    const auto now = std::chrono::steady_clock::now();
+    f32 dt = 1.0f / 60.0f;
+    if (m_landscapeStrokeActive) {
+        dt = std::chrono::duration<f32>(now - m_landscapeStrokeTime).count();
+    } else {
+        LandscapeBeginHeightEdit();  // snapshot heights for undo on the first dab
+    }
+    m_landscapeStrokeActive = true;
+    m_landscapeStrokeTime = now;
+    m_landscapeSystem.Stroke(ActiveScene(), origin, direction, LandscapeBrush(), invert, dt);
+}
+
+void EditorScreen::DrawNewLandscapePreview() {
+    // Unreal shows the new landscape's footprint before it exists: the
+    // component grid (green) and the World Partition streaming proxies (cyan),
+    // at the chosen location / rotation / scale.
+    const Editor::Panels::NewLandscapeSettings& s = m_landscapePanel.NewSettings();
+    TransformComponent tf;
+    tf.position = s.location;
+    tf.rotationEuler = s.rotation;
+    tf.scale = s.scale;
+    const Math::Mat4 m = tf.Matrix();
+    auto world = [&m](f32 x, f32 z) {
+        return Math::Vec3(m.m[0] * x + m.m[8] * z + m.m[12], m.m[1] * x + m.m[9] * z + m.m[13],
+                          m.m[2] * x + m.m[10] * z + m.m[14]);
+    };
+    const f32 comp = static_cast<f32>(std::max(s.sectionSize, 1u)) * std::max(s.quadSize, 0.01f);
+    const u32 cx = std::clamp(s.componentsX, 1u, 64u), cy = std::clamp(s.componentsY, 1u, 64u);
+    const f32 ex = comp * static_cast<f32>(cx), ez = comp * static_cast<f32>(cy);
+    const f32 x0 = -ex * 0.5f, z0 = -ez * 0.5f;
+    const u32 g = std::max(s.gridSize, 1u);
+    const Math::Vec3 compColor{0.35f, 0.95f, 0.35f};
+    const Math::Vec3 proxyColor{0.3f, 0.85f, 1.0f};
+    auto& dd = DebugDrawer();
+    for (u32 i = 0; i <= cy; ++i) {
+        const bool proxy = i % g == 0 || i == cy;
+        const f32 z = z0 + comp * static_cast<f32>(i);
+        dd.Line(world(x0, z), world(x0 + ex, z), proxy ? proxyColor : compColor);
+    }
+    for (u32 i = 0; i <= cx; ++i) {
+        const bool proxy = i % g == 0 || i == cx;
+        const f32 x = x0 + comp * static_cast<f32>(i);
+        dd.Line(world(x, z0), world(x, z0 + ez), proxy ? proxyColor : compColor);
+    }
+    // Quad grid inside the component under the origin, so the density reads
+    // at a glance (only when it is not a wall of lines).
+    const u32 section = std::max(s.sectionSize, 1u);
+    if (section <= 64) {
+        const Math::Vec3 quadColor{0.2f, 0.5f, 0.2f};
+        const u32 ox = cx / 2, oz = cy / 2;
+        const f32 bx = x0 + comp * static_cast<f32>(ox), bz = z0 + comp * static_cast<f32>(oz);
+        const f32 q = std::max(s.quadSize, 0.01f);
+        for (u32 i = 1; i < section; ++i) {
+            dd.Line(world(bx + q * static_cast<f32>(i), bz), world(bx + q * static_cast<f32>(i), bz + comp), quadColor);
+            dd.Line(world(bx, bz + q * static_cast<f32>(i)), world(bx + comp, bz + q * static_cast<f32>(i)), quadColor);
+        }
+    }
+}
+
 SceneView EditorScreen::BuildSceneView() {
     using namespace Math;
     Vec3 eye{m_camTarget.x + m_camDistance * std::cos(m_camPitch) *
@@ -1635,7 +3904,13 @@ SceneView EditorScreen::BuildSceneView() {
         f32 dist = m_camDistance;
         if (ActiveScene().IsValid(m_selected) &&
             ActiveScene().Registry().all_of<TransformComponent>(m_selected)) {
-            const Vec3 d = ActiveScene().Registry().get<TransformComponent>(m_selected).position - eye;
+            Vec3 selectedPosition =
+                ActiveScene().Registry().get<TransformComponent>(m_selected).position;
+            if (ActiveScene().Registry().all_of<SkeletonJointComponent>(m_selected)) {
+                const Mat4 world = SkeletonJointWorldMatrix(ActiveScene(), m_selected);
+                selectedPosition = {world.m[12], world.m[13], world.m[14]};
+            }
+            const Vec3 d = selectedPosition - eye;
             dist = std::sqrt(Dot(d, d));
         }
         const f32 fovScale = std::tan(m_viewportPanel.Settings().fovYRadians * 0.5f) /
@@ -1647,9 +3922,89 @@ SceneView EditorScreen::BuildSceneView() {
     // through the renderer's SceneRenderer; the selection draws normally
     // (the selection outline marks it).
     if (SceneRenderer* sceneRenderer = m_renderer ? m_renderer->GetSceneRenderer() : nullptr) {
-        m_bridge.Sync(ActiveScene(), *sceneRenderer, *m_materials);
+        // Keep the landscape height cache resident before materials sync, so an
+        // asset material's Landscape Height Sample node resolves to it.
+        auto lv = ActiveScene().Registry().view<const LandscapeComponent>();
+        if (lv.begin() != lv.end()) {
+            const Entity le = *lv.begin();
+            SyncLandscapeHeightCache(lv.get<const LandscapeComponent>(le), le, *sceneRenderer);
+        } else {
+            m_landscapeHeightCacheResident = false;
+        }
+        m_bridge.SetLandscapeCacheParams(m_landscapeHeightCacheParams, m_landscapeHeightCacheResident,
+                                         m_landscapeTerrainSpecValid ? &m_landscapeTerrainSpec : nullptr);
+        m_bridge.Sync(ActiveScene(), *sceneRenderer, *m_materials, &m_assetRegistry);
     }
-    m_bridge.BuildInstances(ActiveScene(), m_selected, m_instances);
+    m_bridge.BuildInstances(ActiveScene(), m_selection, m_instances);
+    // CRXSH deformables (cloth, soft bodies): rewrite each one's dynamic mesh
+    // from the running simulation and append its draw instance. Play only.
+    if (m_runner.PlayScene()) {
+        if (SceneRenderer* sr = m_renderer ? m_renderer->GetSceneRenderer() : nullptr) {
+            m_crxshDeformables.Sync(ActiveScene(), *sr, m_instances);
+        }
+    }
+    if (SceneRenderer* sr = m_renderer ? m_renderer->GetSceneRenderer() : nullptr) {
+        m_waterTime += 1.0 / 60.0;
+        const f64 t = m_runner.PlayScene()
+                          ? (Waterscape::ActiveWaterscapeSystem(ActiveScene())
+                                 ? Waterscape::ActiveWaterscapeSystem(ActiveScene())->ElapsedTime(ActiveScene())
+                                 : m_waterTime)
+                          : m_waterTime;
+        MaterialHandle defaultWaterMat = kDefaultMaterialHandle;
+        {
+            auto waterView = ActiveScene().Registry().view<const Waterscape::WaterBodyComponent>();
+            if (waterView.begin() != waterView.end() && m_materials) {
+                const auto& wb = waterView.get<const Waterscape::WaterBodyComponent>(*waterView.begin());
+                MaterialParameterBlock wp;
+                wp.values = {
+                    {wb.absorption.x, wb.absorption.y, wb.absorption.z, wb.waterDepth},
+                    {wb.scattering.x, wb.scattering.y, wb.scattering.z, wb.refractionIndex},
+                    {wb.reflectionIntensity, wb.reflectionRoughness, wb.surfaceTurbulence, wb.flowSpeed},
+                    {wb.flowDirection.x, wb.flowDirection.y, wb.shorelineFoamDistance, wb.shorelineBlendDistance},
+                    {wb.underwaterFogColor.x, wb.underwaterFogColor.y, wb.underwaterFogColor.z, wb.underwaterFogDensity},
+                };
+                defaultWaterMat = m_bridge.EnsureWaterscapeLitMaterial(*sr, *m_materials, wp);
+            }
+        }
+        m_waterRender.Sync(ActiveScene(), *sr, m_instances, t, m_selected,
+                           [this, defaultWaterMat](std::string_view mat) {
+                               return mat.empty() ? defaultWaterMat : m_bridge.HandleFor(std::string(mat));
+                           });
+    }
+    // Landscape (World Partition streaming): components of the proxies within
+    // streaming distance of the camera are resident, at distance LODs; the
+    // rest are unloaded. Sculpt strokes rebuild only the touched components.
+    {
+        SceneRenderer* renderer = m_renderer ? m_renderer->GetSceneRenderer() : nullptr;
+        m_landscapeSystem.Update(ActiveScene(), renderer, eye);
+        auto landscapes = ActiveScene().Registry().view<const LandscapeComponent>();
+        if (landscapes.begin() != landscapes.end()) {
+            const auto& ls = landscapes.get<const LandscapeComponent>(*landscapes.begin());
+            m_landscapeSystem.AppendInstances(ActiveScene(), m_selected, m_bridge.HandleFor(ls.material),
+                                              m_instances);
+            // The far plane must reach the streamed-in landscape.
+            const f32 reach = std::max(ls.streamingDistance, std::max(ls.ExtentX(), ls.ExtentY()) * 0.75f);
+            m_farZ = std::max(m_farZ, std::min(reach * 1.5f, 200000.0f));
+        }
+        Editor::Panels::LandscapePanelStats stats;
+        const Editor::LandscapeStats& s = m_landscapeSystem.Stats();
+        stats.exists = landscapes.begin() != landscapes.end();
+        stats.proxiesTotal = s.proxiesTotal;
+        stats.proxiesResident = s.proxiesResident;
+        stats.componentsTotal = s.componentsTotal;
+        stats.componentsResident = s.componentsResident;
+        stats.verticesX = s.verticesX;
+        stats.verticesY = s.verticesY;
+        stats.rampPoints = m_landscapeSystem.HasRampEnd() ? 2 : m_landscapeSystem.HasRampStart() ? 1 : 0;
+        for (const auto& [px, py] : m_landscapeSystem.SelectedProxies()) {
+            stats.selectedCells.push_back({px, py, m_landscapeSystem.ProxyResident(px, py)});
+        }
+        m_landscapePanel.SetStats(stats);
+    }
+    // Drive root motion: during Play, advance each driven actor by the hips'
+    // per-frame travel that BuildInstances just measured (the hips are pinned
+    // in place on the actor, so the character walks forward instead of sliding).
+    if (m_runner.PlayScene()) m_bridge.ApplyRootMotion(ActiveScene());
     m_sceneInstanceCount = static_cast<u32>(m_instances.size());
     AppendCameraModels();
 
@@ -1672,15 +4027,36 @@ SceneView EditorScreen::BuildSceneView() {
         SceneLight sl;
         sl.type = static_cast<u32>(lc.type);
         sl.position = tf.position;
+        // Emission/focus axis = entity forward (the Inspector Direction field);
+        // used for the spot cone and the one-sided hemisphere. A tube's length
+        // runs along local X (perpendicular), carried separately as tubeAxis.
         sl.direction = fwd;
+        sl.tubeAxis = Normalize(Vec3(mtx.m[0], mtx.m[1], mtx.m[2]));
+        sl.oneSided = lc.oneSided;
         // The Inspector edits attenuationRadius/attenuationPower (the physical
         // falloff controls); those drive the light's reach and falloff curve.
-        sl.range = lc.attenuationRadius;
+        // A tube is a box light: its reach is the box (Length/Width/Height), so
+        // range here is just the box's bounding-sphere radius for cluster culling.
+        if (lc.type == LightType::Tube) {
+            const f32 hx = lc.length * 0.5f, hy = lc.rectWidth * 0.5f, hz = lc.rectHeight * 0.5f;
+            sl.range = std::sqrt(hx * hx + hy * hy + hz * hz);
+        } else {
+            sl.range = lc.attenuationRadius;
+        }
         sl.falloffExponent = lc.attenuationPower;
         sl.color = lc.color;
         sl.intensity = lc.intensity;
         sl.cosInner = std::cos(Radians(lc.innerAngleDeg));
         sl.cosOuter = std::cos(Radians(lc.outerAngleDeg));
+        // Area / shape (LTC); 0 size => punctual behaviour. The tube is a box
+        // emitter: it shades as a soft line along its length (X), with the soft
+        // radius taken from the smaller of the Width (Y)/Height (Z) box sides.
+        sl.sourceLength = lc.length;
+        sl.rectWidth = lc.rectWidth;
+        sl.rectHeight = lc.rectHeight;
+        sl.sourceRadius = (lc.type == LightType::Tube)
+                              ? 0.5f * std::min(lc.rectWidth, lc.rectHeight)
+                              : lc.sourceRadius;
         sl.castShadows = lc.castShadows;
         sl.shadowBias = lc.shadowBias;
         sl.normalBias = lc.normalBias;
@@ -1701,6 +4077,15 @@ SceneView EditorScreen::BuildSceneView() {
     }
 
     SceneView scene;
+    auto fogView = ActiveScene().Registry().view<const VolumetricFogComponent, const TransformComponent>();
+    for (Entity e : fogView) {
+        const auto& fog = fogView.get<const VolumetricFogComponent>(e);
+        if (!fog.enabled) continue;
+        const float height = fogView.get<const TransformComponent>(e).position.y;
+        scene.fog = {fog.scatteringColor, fog.density, height, fog.heightFalloff,
+                     fog.anisotropy, fog.maxDistance, fog.steps};
+        break;
+    }
     auto envView = ActiveScene().Registry().view<const EnvironmentComponent>();
     for (Entity e : envView) {
         const auto& env = envView.get<const EnvironmentComponent>(e);
@@ -1777,6 +4162,71 @@ SceneView EditorScreen::BuildSceneView() {
             out.autoExposureSpeed = active->autoExposureSpeed;
             out.autoExposureMinLuminance = active->autoExposureMin;
             out.autoExposureMaxLuminance = active->autoExposureMax;
+            // Color grading (neutral unless enabled; applied before tone mapping).
+            out.gradingEnabled = active->colorGradingEnabled;
+            out.gradingSaturation = active->colorGradingSaturation;
+            out.gradingContrast = active->colorGradingContrast;
+            out.gradingGamma = active->colorGradingGamma;
+            out.gradingTint = active->colorGradingTint;
+            out.gradingTemperature = active->colorGradingTemperature;
+            out.gradingTintStrength = active->colorGradingTintStrength;
+            // SSAO (modulates ambient in the lighting pass; off = no change).
+            out.ssaoEnabled = active->ssaoEnabled;
+            out.ssaoRadius = active->ssaoRadius;
+            out.ssaoIntensity = active->ssaoIntensity;
+            out.ssaoPower = active->ssaoPower;
+            out.ssaoBias = active->ssaoBias;
+            out.ssaoSamples = active->ssaoSamples;
+        }
+    }
+
+    // Native Waterscape Underwater post-processing: automatically activates
+    // when the active camera enters a Waterscape water body (respecting
+    // exclusion volumes and waterline hysteresis).
+    if (SceneRenderer* sr = m_renderer ? m_renderer->GetSceneRenderer() : nullptr;
+        sr != nullptr && m_materials != nullptr) {
+        const Mat4 invView = Math::Inverse(m_view);
+        const Vec3 camWorldPos{invView.m[12], invView.m[13], invView.m[14]};
+        const f64 uwTime = m_runner.PlayScene()
+                               ? (Waterscape::ActiveWaterscapeSystem(ActiveScene())
+                                      ? Waterscape::ActiveWaterscapeSystem(ActiveScene())->ElapsedTime(ActiveScene())
+                                      : m_waterTime)
+                               : m_waterTime;
+        Waterscape::UnderwaterCameraState uwState;
+        const bool uwActive = Waterscape::WaterscapeSystem::EvaluateCameraUnderwater(
+            ActiveScene(), camWorldPos, uwTime, m_cameraUnderwater, uwState);
+        m_cameraUnderwater = uwState.submerged;
+
+        if (uwActive && uwState.weight > 0.0f) {
+            const auto& s = uwState.settings;
+            u32 uwFlags = 0;
+            if (s.enableDepthFog) uwFlags |= 1u;
+            if (s.enableRippleWarping) uwFlags |= 2u;
+            if (s.enableLensDistortion) uwFlags |= 4u;
+            if (s.enableEdgeBlur && s.blurQuality != Waterscape::UnderwaterBlurQuality::Disabled) uwFlags |= 8u;
+            if (s.enableCaustics) uwFlags |= 16u;
+            if (s.enableWaterline) uwFlags |= 32u;
+            f32 uwFlagsFloat = 0.0f;
+            std::memcpy(&uwFlagsFloat, &uwFlags, sizeof(f32));
+
+            MaterialParameterBlock uwParams;
+            uwParams.values = {
+                {s.fogColor.x, s.fogColor.y, s.fogColor.z, s.fogStartDistance},
+                {s.fogEndDistance, s.fogFalloff, s.opticalDensity, s.scatteringIntensity},
+                {s.absorption.x, s.absorption.y, s.absorption.z, uwState.weight},
+                {s.scattering.x, s.scattering.y, s.scattering.z, uwState.surfaceY},
+                {s.rippleStrength, s.rippleFrequency, s.rippleSpeed, s.secondaryRippleStrength},
+                {s.secondaryRippleFrequency, s.lensScale, s.lensStrength, s.edgeFalloff},
+                {s.blurStrength, s.blurRadius, static_cast<f32>(static_cast<u8>(s.blurQuality)), s.blurDepthThreshold},
+                {s.causticsIntensity, s.causticsScale, s.causticsSpeed, s.waterlineThickness},
+                {uwFlagsFloat, uwState.body.waveAmplitude, uwState.body.waveFrequency, uwState.body.waveSpeed},
+            };
+
+            const MaterialHandle uwHandle =
+                m_bridge.EnsureWaterscapeUnderwaterMaterial(*sr, *m_materials, uwParams);
+            if (uwHandle != kInvalidHandle) {
+                scene.postProcess.materials.push_back({uwHandle, uwState.weight});
+            }
         }
     }
 
@@ -1784,6 +4234,78 @@ SceneView EditorScreen::BuildSceneView() {
     const auto& vp = m_viewportPanel.Settings();
     m_fovY = vp.fovYRadians;
     scene.viewMode = vp.viewMode;
+
+    // Lumenite Global Illumination: step in authoring mode (Play steps via
+    // SceneRunner), export probe grid & settings to SceneView::lumenite.
+    Lumenite::LumeniteSystem::SetViewPosition(ActiveScene(), eye);
+    if (!m_runner.PlayScene()) {
+        m_lumeniteSystem.StepScene(ActiveScene(), 1.0 / 60.0);
+    }
+    Lumenite::LumeniteSystem::BuildRenderData(ActiveScene(), m_lumeniteRenderData);
+    scene.lumenite.enabled = m_lumeniteRenderData.enabled;
+    scene.lumenite.quality = static_cast<u32>(m_lumeniteRenderData.quality);
+    // Keep the cross-module SceneView ABI stable: use a spare high bit in the
+    // existing debug field for the reflection toggle. The renderer strips it
+    // before selecting a debug visualization.
+    constexpr u32 kReflectionsDisabledBit = 0x80000000u;
+    constexpr u32 kHardwareBackendBit = 0x40000000u;
+    scene.lumenite.debugMode = static_cast<u32>(m_lumeniteRenderData.debugMode);
+    if (m_lumeniteRenderData.backend == Lumenite::LumeniteBackend::HardwareRayTracing) {
+        scene.lumenite.debugMode |= kHardwareBackendBit;
+    }
+    if (!Lumenite::LumeniteSystem::IsReflectionsEnabled(ActiveScene())) {
+        scene.lumenite.debugMode |= kReflectionsDisabledBit;
+    }
+    scene.lumenite.indirectIntensity = m_lumeniteRenderData.indirectIntensity;
+    scene.lumenite.indirectDistance = m_lumeniteRenderData.indirectDistance;
+    scene.lumenite.maxTraceDistance = m_lumeniteRenderData.maxTraceDistance;
+    scene.lumenite.emissiveContribution = m_lumeniteRenderData.emissiveContribution;
+    scene.lumenite.resolutionScale = m_lumeniteRenderData.resolutionScale;
+    scene.lumenite.temporalAccumulation = m_lumeniteRenderData.temporalAccumulation;
+    scene.lumenite.historyRejection = m_lumeniteRenderData.historyRejection;
+    scene.lumenite.spatialFiltering = m_lumeniteRenderData.spatialFiltering;
+    scene.lumenite.probeOrigin = m_lumeniteRenderData.probeOrigin;
+    scene.lumenite.probeSpacing = m_lumeniteRenderData.probeSpacing;
+    if (scene.viewMode == ViewMode::Lit) {
+        switch (m_lumeniteRenderData.debugMode) {
+            case Lumenite::LumeniteDebugMode::IndirectLightingOnly: scene.viewMode = ViewMode::IndirectLightingOnly; break;
+            case Lumenite::LumeniteDebugMode::ProbeCoverage: scene.viewMode = ViewMode::ProbeCoverage; break;
+            case Lumenite::LumeniteDebugMode::RadianceRepresentation: scene.viewMode = ViewMode::RadianceRepresentation; break;
+            case Lumenite::LumeniteDebugMode::GIUpdateRegions: scene.viewMode = ViewMode::GIUpdateRegions; break;
+            case Lumenite::LumeniteDebugMode::TemporalHistory: scene.viewMode = ViewMode::TemporalHistory; break;
+            case Lumenite::LumeniteDebugMode::PerformanceMetrics: scene.viewMode = ViewMode::PerformanceMetrics; break;
+            default: break;
+        }
+    }
+    scene.lumenite.probeDimX = m_lumeniteRenderData.probeDimX;
+    scene.lumenite.probeDimY = m_lumeniteRenderData.probeDimY;
+    scene.lumenite.probeDimZ = m_lumeniteRenderData.probeDimZ;
+    scene.lumenite.probeIrradiance = m_lumeniteRenderData.probeIrradiance.data();
+    scene.lumenite.probeCount = static_cast<u32>(m_lumeniteRenderData.probeIrradiance.size());
+
+    // LumeX Particles: step preview in authoring mode (Play steps via SceneRunner),
+    // then collect all active sprite particles into SceneView.
+    m_lumexScratchSprites.clear();
+    m_lumexRenderSprites.clear();
+    if (!m_runner.PlayScene()) {
+        m_lumeXPreviewSystem.StepAuthoring(ActiveScene(), 1.0 / 60.0);
+        m_lumeXPreviewSystem.CollectRenderSprites(ActiveScene(), m_lumexScratchSprites);
+    } else {
+        LumeX::LumeXSceneSystem::CollectActiveSceneSprites(ActiveScene(), m_lumexScratchSprites);
+    }
+    m_lumexRenderSprites.reserve(m_lumexScratchSprites.size());
+    for (const auto& sp : m_lumexScratchSprites) {
+        LumeXSpriteParticle rp;
+        rp.position = sp.position;
+        rp.normalizedAge = sp.normalizedAge;
+        rp.color = sp.color;
+        rp.size = sp.size;
+        rp.rotation = sp.rotation;
+        rp.seed = 0.0f;
+        m_lumexRenderSprites.push_back(rp);
+    }
+    scene.particles = m_lumexRenderSprites.data();
+    scene.particleCount = static_cast<u32>(m_lumexRenderSprites.size());
     if (!vp.showBloom) scene.postProcess.bloomEnabled = false;
     if (!vp.showEyeAdaptation) scene.postProcess.autoExposure = false;
 
@@ -1801,13 +4323,168 @@ SceneView EditorScreen::BuildSceneView() {
     scene.lights = m_lights.data();
     scene.lightCount = static_cast<u32>(m_lights.size());
 
+    // Viewport Show flags drive CRXSH diagnostics for both authoring and Play
+    // scenes. Colliders use serialized component data; deformables use live
+    // simulation vertices when a physics session is active and rest data otherwise.
+    if (vp.showPhysicsColliders) DrawPhysicsColliders(ActiveScene(), DebugDrawer());
+    if (vp.showPhysicsDeformables) DrawPhysicsDeformables(ActiveScene(), DebugDrawer());
+    if (vp.showNavigation) {
+        DrawNavigationDebug(ActiveScene(), DebugDrawer());
+
+        // The generated navigation preview is a real translucent surface, not
+        // a row of debug boxes.  Each quad is placed at the baked cell height,
+        // therefore it follows a Landscape (and leaves holes for rejected or
+        // obstructed cells) exactly as the navigation data does.
+        m_navigationSurface.clear();
+        const auto& navigation = ActiveScene().Navigation().Service();
+        if (navigation.IsBuilt()) {
+            const auto cells = navigation.DebugCells();
+            constexpr std::size_t kMaxSurfaceCells = 18000;
+            const std::size_t stride = std::max<std::size_t>(
+                1, static_cast<std::size_t>(std::ceil(std::sqrt(
+                       static_cast<float>(cells.size()) / static_cast<float>(kMaxSurfaceCells)))));
+            const f32 cellSize = navigation.CellSize();
+            const Vec3 color{0.08f, 0.92f, 0.20f};
+            m_navigationSurface.reserve(std::min(cells.size() * 6, kMaxSurfaceCells * 6));
+            const int width = cells.empty() ? 0 :
+                1 + std::max_element(cells.begin(), cells.end(), [](const Navigation::DebugCell& a,
+                                                                      const Navigation::DebugCell& b) {
+                    return a.x < b.x;
+                })->x;
+            const int height = cells.empty() ? 0 :
+                1 + std::max_element(cells.begin(), cells.end(), [](const Navigation::DebugCell& a,
+                                                                      const Navigation::DebugCell& b) {
+                    return a.z < b.z;
+                })->z;
+            auto cellAt = [&cells, width, height](int x, int z) -> const Navigation::DebugCell* {
+                if (x < 0 || z < 0 || x >= width || z >= height) return nullptr;
+                const auto& candidate = cells[static_cast<std::size_t>(z) * static_cast<std::size_t>(width) +
+                                              static_cast<std::size_t>(x)];
+                return candidate.x == x && candidate.z == z ? &candidate : nullptr;
+            };
+            // Height samples are stored at cell centres.  Derive every mesh
+            // vertex from the adjacent walkable samples, rather than drawing a
+            // flat quad at each centre.  Adjacent quads therefore share the
+            // exact same corners and form one continuous terrain-following
+            // surface rather than the striped, stepped triangles seen before.
+            auto cornerHeight = [&cellAt](int x, int z) {
+                f32 total = 0.0f;
+                int count = 0;
+                for (int dz = -1; dz <= 0; ++dz) {
+                    for (int dx = -1; dx <= 0; ++dx) {
+                        const auto* adjacent = cellAt(x + dx, z + dz);
+                        if (adjacent && adjacent->walkable) {
+                            total += adjacent->center.y;
+                            ++count;
+                        }
+                    }
+                }
+                return count != 0 ? total / static_cast<f32>(count) : 0.0f;
+            };
+            const f32 originX = cells.empty() ? 0.0f : cells.front().center.x - cellSize * 0.5f;
+            const f32 originZ = cells.empty() ? 0.0f : cells.front().center.z - cellSize * 0.5f;
+            auto emitBlock = [&](int x, int z, int spanX, int spanZ) {
+                if (m_navigationSurface.size() + 6 > kMaxSurfaceCells * 6) return false;
+                // A slight offset avoids z-fighting without changing the
+                // actual baked elevation used by navigation queries.
+                constexpr f32 kPreviewOffset = 0.03f;
+                const int x1 = x + spanX;
+                const int z1 = z + spanZ;
+                const Vec3 p0{originX + static_cast<f32>(x) * cellSize,
+                              cornerHeight(x, z) + kPreviewOffset,
+                              originZ + static_cast<f32>(z) * cellSize};
+                const Vec3 p1{originX + static_cast<f32>(x1) * cellSize,
+                              cornerHeight(x1, z) + kPreviewOffset,
+                              originZ + static_cast<f32>(z) * cellSize};
+                const Vec3 p2{originX + static_cast<f32>(x1) * cellSize,
+                              cornerHeight(x1, z1) + kPreviewOffset,
+                              originZ + static_cast<f32>(z1) * cellSize};
+                const Vec3 p3{originX + static_cast<f32>(x) * cellSize,
+                              cornerHeight(x, z1) + kPreviewOffset,
+                              originZ + static_cast<f32>(z1) * cellSize};
+                const OverlaySurfaceVertex a{p0, color, 0.38f};
+                const OverlaySurfaceVertex b{p1, color, 0.38f};
+                const OverlaySurfaceVertex c0{p2, color, 0.38f};
+                const OverlaySurfaceVertex d{p3, color, 0.38f};
+                m_navigationSurface.insert(m_navigationSurface.end(), {a, b, c0, a, c0, d});
+                return true;
+            };
+            // Coarsen only completely uniform regions.  A block containing an
+            // obstacle (or any other rejected cell) is subdivided until its
+            // boundary reaches the native bake-cell size, so a small obstacle
+            // cannot punch out a giant preview square.
+            auto emitAdaptive = [&](auto&& self, int x, int z, int spanX, int spanZ) -> void {
+                if (spanX <= 0 || spanZ <= 0 || m_navigationSurface.size() >= kMaxSurfaceCells * 6) return;
+                int walkable = 0;
+                const int count = spanX * spanZ;
+                for (int zz = z; zz < z + spanZ; ++zz) {
+                    for (int xx = x; xx < x + spanX; ++xx) {
+                        const auto* sample = cellAt(xx, zz);
+                        walkable += sample && sample->walkable ? 1 : 0;
+                    }
+                }
+                if (walkable == 0) return;
+                if (walkable == count) { emitBlock(x, z, spanX, spanZ); return; }
+                if (spanX == 1 && spanZ == 1) return;
+                const int left = std::max(1, spanX / 2);
+                const int right = spanX - left;
+                const int top = std::max(1, spanZ / 2);
+                const int bottom = spanZ - top;
+                self(self, x, z, left, top);
+                if (right > 0) self(self, x + left, z, right, top);
+                if (bottom > 0) self(self, x, z + top, left, bottom);
+                if (right > 0 && bottom > 0) self(self, x + left, z + top, right, bottom);
+            };
+            const int previewStride = static_cast<int>(stride);
+            for (int z = 0; z < height; z += previewStride) {
+                for (int x = 0; x < width; x += previewStride) {
+                    emitAdaptive(emitAdaptive, x, z, std::min(previewStride, width - x),
+                                 std::min(previewStride, height - z));
+                }
+            }
+            if (!m_navigationSurface.empty()) {
+                scene.overlaySurfaces = m_navigationSurface.data();
+                scene.overlaySurfaceVertexCount = static_cast<u32>(m_navigationSurface.size());
+            }
+        }
+    } else {
+        m_navigationSurface.clear();
+    }
+
     // Overlay lines: the gizmo plus DebugDraw overlay shapes; depth-tested
     // DebugDraw shapes go to SceneView::lines (editor tools and PIE systems).
     m_overlayLines.clear();
-    if (ActiveScene().IsValid(m_selected) &&
+    // Landscape mode: brush ring / ramp / partition grid on the surface, or the
+    // New Landscape layout preview before one exists (no transform gizmo).
+    const bool landscapeMode = m_levelMode == LevelMode::Landscape && !m_runner.PlayScene();
+    if (landscapeMode) {
+        auto landscapes = ActiveScene().Registry().view<const LandscapeComponent>();
+        if (landscapes.begin() == landscapes.end()) {
+            if (m_landscapePanel.Tab() == Editor::Panels::LandscapeTab::Manage) DrawNewLandscapePreview();
+        } else {
+            // Partition grid lines only while managing (Unreal shows them in
+            // Manage mode); Sculpt shows just the brush, Paint nothing.
+            const bool sculpt = m_landscapePanel.Tab() == Editor::Panels::LandscapeTab::Sculpt;
+            const bool manage = m_landscapePanel.Tab() == Editor::Panels::LandscapeTab::Manage;
+            const bool selecting = m_landscapePanel.SelectingCells();
+            Editor::LandscapeBrushSettings brush = LandscapeBrush();
+            if (!sculpt && !selecting) m_landscapeSystem.SetHover(false, {});
+            m_landscapeSystem.DrawOverlays(ActiveScene(), brush, manage && m_landscapePanel.ShowComponentGrid(),
+                                           manage && m_landscapePanel.ShowProxyGrid(), selecting);
+        }
+    }
+    if (!landscapeMode && ActiveScene().IsValid(m_selected) &&
         ActiveScene().Registry().all_of<TransformComponent>(m_selected)) {
         const auto& tf = ActiveScene().Registry().get<TransformComponent>(m_selected);
         GizmoTransform gt{tf.position, tf.rotationEuler, tf.scale};
+        if (ActiveScene().Registry().all_of<SkeletonJointComponent>(m_selected)) {
+            const Mat4 world = SkeletonJointWorldMatrix(ActiveScene(), m_selected);
+            Vec3 position, scale;
+            Quat rotation;
+            if (DecomposeTRS(world, position, rotation, scale)) {
+                gt = {position, EulerYXZDegrees(rotation), scale};
+            }
+        }
         const auto& lines = m_gizmo.BuildLines(gt, m_gizmoScale, m_view);
         m_overlayLines.assign(lines.begin(), lines.end());
 
@@ -1838,13 +4515,59 @@ SceneView EditorScreen::BuildSceneView() {
                     dd.Cone(pos, aim, lc.range, lc.outerAngleDeg, lc.color, Overlay::Overlay);
                     dd.Cone(pos, aim, lc.range, lc.innerAngleDeg, lc.color, Overlay::Overlay);
                     break;
-                case LightType::Point:
+                case LightType::Point: {
                     dd.Sphere(pos, lc.attenuationRadius, lc.color, Overlay::Overlay);
+                    if (lc.oneSided) {
+                        // Arrow showing the focused emission (aim) direction.
+                        const Vec3 up = Normalize(Vec3(world.m[4], world.m[5], world.m[6]));
+                        const Vec3 tip = pos + aim * std::max(lc.attenuationRadius * 0.5f, 0.5f);
+                        dd.Line(pos, tip, lc.color, Overlay::Overlay);
+                        dd.Line(tip, tip - aim * 0.3f + right * 0.15f, lc.color, Overlay::Overlay);
+                        dd.Line(tip, tip - aim * 0.3f - right * 0.15f, lc.color, Overlay::Overlay);
+                        dd.Line(tip, tip - aim * 0.3f + up * 0.15f, lc.color, Overlay::Overlay);
+                        dd.Line(tip, tip - aim * 0.3f - up * 0.15f, lc.color, Overlay::Overlay);
+                    }
                     break;
-                case LightType::Tube:
-                    dd.Capsule(pos - right * (lc.length * 0.5f), pos + right * (lc.length * 0.5f),
-                               lc.attenuationRadius, lc.color, Overlay::Overlay);
+                }
+                case LightType::Tube: {
+                    // Length runs along local X (right); the emission focus is
+                    // the entity forward (aim), perpendicular to the length.
+                    const Vec3 up = Normalize(Vec3(world.m[4], world.m[5], world.m[6]));
+                    // Oriented box aligned to the light's axes (X = length).
+                    Mat4 obb = Mat4::Identity();
+                    obb.m[0] = right.x;  obb.m[1] = right.y;  obb.m[2] = right.z;
+                    obb.m[4] = up.x;     obb.m[5] = up.y;     obb.m[6] = up.z;
+                    obb.m[8] = fwd.x;    obb.m[9] = fwd.y;    obb.m[10] = fwd.z;
+                    obb.m[12] = pos.x;   obb.m[13] = pos.y;   obb.m[14] = pos.z;
+                    // The box IS the lit region: Length (X), Width (Y),
+                    // Height (Z). Scale it on each axis to fit the space; the
+                    // light fills it and stops at the faces (no spherical reach).
+                    const f32 halfLen = std::max(lc.length * 0.5f, 0.01f);
+                    const f32 halfW = std::max(lc.rectWidth * 0.5f, 0.01f);
+                    const f32 halfH = std::max(lc.rectHeight * 0.5f, 0.01f);
+                    dd.OrientedBox(obb, Vec3{halfLen, halfW, halfH}, lc.color, Overlay::Overlay);
+                    // One-sided: arrow showing the focus (aim) direction.
+                    if (lc.oneSided) {
+                        const Vec3 tip = pos + aim * std::max(lc.length * 0.5f, 0.5f);
+                        dd.Line(pos, tip, lc.color, Overlay::Overlay);
+                        dd.Line(tip, tip - aim * 0.3f + right * 0.15f, lc.color, Overlay::Overlay);
+                        dd.Line(tip, tip - aim * 0.3f - right * 0.15f, lc.color, Overlay::Overlay);
+                    }
                     break;
+                }
+                case LightType::Rect: {
+                    // Rectangle in the light's local X (width) / Y (height) plane.
+                    const Vec3 up = Normalize(Vec3(world.m[4], world.m[5], world.m[6]));
+                    const Vec3 hw = right * (lc.rectWidth * 0.5f);
+                    const Vec3 hh = up * (lc.rectHeight * 0.5f);
+                    const Vec3 c0 = pos - hw - hh, c1 = pos + hw - hh;
+                    const Vec3 c2 = pos + hw + hh, c3 = pos - hw + hh;
+                    dd.Line(c0, c1, lc.color, Overlay::Overlay);
+                    dd.Line(c1, c2, lc.color, Overlay::Overlay);
+                    dd.Line(c2, c3, lc.color, Overlay::Overlay);
+                    dd.Line(c3, c0, lc.color, Overlay::Overlay);
+                    break;
+                }
                 case LightType::Directional: {
                     // Aim arrow: a shaft plus four angled head lines.
                     const f32 len = 2.0f;
@@ -1923,6 +4646,7 @@ void EditorScreen::BeginPlay() {
     m_inspectorPanel.ClosePopups();
     m_outlinerPanel.ClearSelection();
     m_bridge.ClearPlacementPreview();
+    m_bridge.ResetRootMotion();
     LUMA_LOG_INFO("Scene", "Started Play in Editor");
 }
 
@@ -1931,6 +4655,11 @@ void EditorScreen::StopPlay() {
     m_inspectorPanel.ClosePopups();
     m_outlinerPanel.ClearSelection();
     m_bridge.ClearPlacementPreview();
+    m_bridge.ResetRootMotion();
+    if (SceneRenderer* sr = m_renderer ? m_renderer->GetSceneRenderer() : nullptr) {
+        m_crxshDeformables.Clear(*sr);  // release the deformables' dynamic GPU meshes
+        m_waterRender.Clear(*sr);
+    }
     m_runner.End();
     m_selection = std::move(m_authoringSelection);
     std::erase_if(m_selection, [this](Entity e) { return !m_authoringScene.IsValid(e); });
@@ -1938,6 +4667,17 @@ void EditorScreen::StopPlay() {
     m_clipboard = std::move(m_authoringClipboard);
     m_nextNumber = m_authoringNextNumber;
     LUMA_LOG_INFO("Scene", "Stopped Play in Editor");
+}
+
+void EditorScreen::SetPlayMovementInput(f32 forward, f32 right) {
+    Scene* playScene = m_runner.PlayScene();
+    if (!playScene) return;
+    for (Entity entity : playScene->Registry().view<CharacterControllerComponent>()) {
+        auto& controller = playScene->Registry().get<CharacterControllerComponent>(entity);
+        if (!controller.playerControlled) continue;
+        controller.inputForward = std::clamp(forward, -1.0f, 1.0f);
+        controller.inputRight = std::clamp(right, -1.0f, 1.0f);
+    }
 }
 
 void EditorScreen::RegisterEditorUi() {
@@ -1970,6 +4710,57 @@ void EditorScreen::RegisterEditorUi() {
     auto hasProject = [this] { return m_project.has_value(); };
     auto hasSelection = [this] { return ActiveScene().IsValid(m_selected); };
 
+    {
+        MenuEntryDesc e = entry("File.NewScene", "File", "Scene", "New Scene", "Plus", -30,
+                                [this] { m_showNewSceneDialog = true; });
+        e.tooltip = "Create a new scene (choose Empty, Basic or Advanced).";
+        e.isEnabled = [this] { return m_project.has_value() && !m_runner.PlayScene(); };
+        reg.Add(menus.RegisterEntry(std::move(e)));
+    }
+    {
+        MenuEntryDesc e = entry("File.OpenScene", "File", "Scene", "Open Scene...", "Browse", -20,
+                                [this] { OpenSceneDialog(); });
+        e.tooltip = "Open an existing .lscene file.";
+        e.isEnabled = [this] { return m_project.has_value() && !m_runner.PlayScene(); };
+        reg.Add(menus.RegisterEntry(std::move(e)));
+    }
+    {
+        // Open Recent: a submenu rebuilt each time the File menu opens, listing the
+        // recently opened scenes that still exist on disk.
+        Editor::MenuSectionDesc s;
+        s.id = "File.OpenRecent";
+        s.menu = "File";
+        s.section = "Scene";
+        s.owner = "Engine";
+        s.order = -10;
+        s.fill = [this](Slate::MenuBuilder& b) {
+            if (!m_recentScenesLoaded) LoadRecentScenes();
+            std::vector<std::filesystem::path> existing;
+            for (const auto& p : m_recentScenes) {
+                std::error_code ec;
+                if (std::filesystem::exists(p, ec)) existing.push_back(p);
+            }
+            b.AddSubMenu(
+                "Open Recent", Slate::Icon::None,
+                [this, existing](Slate::MenuBuilder& sub) {
+                    if (existing.empty()) {
+                        Slate::MenuEntryOptions o;
+                        o.enabled = false;
+                        sub.AddEntry("(no recent scenes)", Slate::Icon::None, [] {}, o);
+                        return;
+                    }
+                    for (const std::filesystem::path& p : existing) {
+                        Slate::MenuEntryOptions o;
+                        o.enabled = m_project.has_value() && !m_runner.PlayScene();
+                        o.tooltip = p.string();
+                        sub.AddEntry(p.filename().string(), Slate::Icon::None,
+                                     [this, p] { OpenSceneFile(p); }, o);
+                    }
+                },
+                "Reopen a recently closed scene.");
+        };
+        reg.Add(menus.RegisterSection(std::move(s)));
+    }
     {
         MenuEntryDesc e = entry("File.SaveScene", "File", "Scene", "Save Scene", "Save", 0,
                                 [this] { SaveScene(); });
@@ -2006,6 +4797,33 @@ void EditorScreen::RegisterEditorUi() {
         e.tooltip = "Cook this project into a standalone, runnable build.";
         e.isEnabled = [this] { return m_project.has_value() && !m_runner.PlayScene(); };
         reg.Add(menus.RegisterEntry(std::move(e)));
+    }
+    {
+        // Dynamic Undo/Redo labels ("Undo Translate Cube"), rebuilt each time the
+        // Edit menu opens so they name the next operation and disable when none.
+        Editor::MenuSectionDesc s;
+        s.id = "Edit.History";
+        s.menu = "Edit";
+        s.section = "History";
+        s.owner = "Engine";
+        s.order = -110;
+        s.fill = [this](Slate::MenuBuilder& b) {
+            Slate::MenuEntryOptions u;
+            u.shortcut = "Ctrl+Z";
+            u.enabled = m_history.CanUndo();
+            u.tooltip = "Undo the last change.";
+            const std::string& ul = m_history.UndoLabel();
+            b.AddEntry(ul.empty() ? "Undo" : ("Undo " + ul), Slate::Icon::None,
+                       [this] { PerformUndo(); }, u);
+            Slate::MenuEntryOptions r;
+            r.shortcut = "Ctrl+Y";
+            r.enabled = m_history.CanRedo();
+            r.tooltip = "Redo the last undone change.";
+            const std::string& rl = m_history.RedoLabel();
+            b.AddEntry(rl.empty() ? "Redo" : ("Redo " + rl), Slate::Icon::None,
+                       [this] { PerformRedo(); }, r);
+        };
+        reg.Add(menus.RegisterSection(std::move(s)));
     }
     // Cut / Copy keep one-per-scene holders (e.g. the Environment) in the scene.
     auto canCopySelection = [this] {
@@ -2101,6 +4919,20 @@ void EditorScreen::RegisterEditorUi() {
     auto stop = entry("Tools.Stop", "Tools", "Simulation", "Stop", "Stop", 3, [this] { StopPlay(); });
     stop.isEnabled = [this] { return m_runner.PlayScene() != nullptr; };
     reg.Add(menus.RegisterEntry(std::move(stop)));
+    {
+        MenuEntryDesc e = entry("Tools.GenerateNavigation", "Tools", "Navigation", "Generate Navigation", "Grid", 20,
+                                [this] { GenerateNavigation(); });
+        e.tooltip = "Build navigation from the placed Nav Mesh Bounds Volumes and obstacles, then show the preview.";
+        e.isEnabled = [this] { return !m_runner.PlayScene(); };
+        reg.Add(menus.RegisterEntry(std::move(e)));
+    }
+    {
+        MenuEntryDesc e = entry("Tools.TestSelectedNavigationAgent", "Tools", "Navigation", "Test Selected Agent", "Play", 21,
+                                [this] { TestSelectedNavigationAgent(); });
+        e.tooltip = "In Play mode, sends the selected Navigation Agent to a reachable destination and displays its cyan path.";
+        e.isEnabled = [this] { return m_runner.PlayScene() != nullptr; };
+        reg.Add(menus.RegisterEntry(std::move(e)));
+    }
     reg.Add(Editor::Panels::RegisterGeneralPage(
         Editor::SettingsPages(), m_general,
         [this] { return m_project ? m_project->Name() : std::string{}; },
@@ -2117,6 +4949,12 @@ void EditorScreen::RegisterEditorUi() {
     reg.Add(Editor::Panels::RegisterNavigationPage(Editor::SettingsPages(), m_navigation));
     EditorPlugins::RegisterPluginsWindow(reg, menus, [this] { OpenPluginsWindow(); });
     CodeEditor::RegisterCodeEditorWindow(reg, menus, [this] { OpenCodeEditor(); });
+    {
+        MenuEntryDesc e = entry("Tools.XGraph", "Tools", "Programming", "XGraph", "Graph", 101,
+                                [this] { OpenXGraphEditor(); });
+        e.tooltip = "Open the XGraph visual-scripting editor.";
+        reg.Add(menus.RegisterEntry(std::move(e)));
+    }
     m_pluginsWindow.openUrl = [](std::string_view url) { OpenExternal(std::string(url)); };
     reg.Add(Editor::Panels::RegisterMapsAndModesPage(
         Editor::SettingsPages(), m_mapsAndModes, [this] {
@@ -2210,7 +5048,22 @@ void EditorScreen::RegisterEditorUi() {
         "outliner", "World Outliner", "TabOutliner", "Every object in the scene.", "viewport",
         Slate::DockDir::Left, 0.2f,
         [this](Slate::Context& c, const Rect& r, Editor::Panels::PanelContext& ctx) {
-            m_outlinerPanel.Draw(c, r, ctx);
+            if (m_levelMode == LevelMode::Landscape) {
+                m_landscapePanel.Draw(c, r, ctx);
+                // One-shot panel requests (buttons pressed this frame).
+                if (m_landscapePanel.ConsumeSaveMaterial()) SaveLandscapeMaterial();
+                if (m_landscapePanel.ConsumeResetRamp()) m_landscapeSystem.ResetRamp();
+                if (m_landscapePanel.ConsumeClearSelection()) m_landscapeSystem.ClearProxySelection();
+                if (m_landscapePanel.ConsumeApplyRamp()) {
+                    LandscapeBeginHeightEdit();
+                    if (!m_landscapeSystem.ApplyRamp(ActiveScene(), LandscapeBrush())) {
+                        LUMA_USER_WARN("Landscape", "The ramp did not touch the landscape");
+                    }
+                    LandscapeRecordHeightEdit("Ramp");
+                }
+            } else {
+                m_outlinerPanel.Draw(c, r, ctx);
+            }
         })));
     reg.Add(panels.Register(panel(
         "inspector", "Inspector", "TabDetails", "Components of the selected object.", "viewport",
@@ -2224,6 +5077,18 @@ void EditorScreen::RegisterEditorUi() {
         [this](Slate::Context& c, const Rect& r, Editor::Panels::PanelContext& ctx) {
             m_contentBrowser.Draw(c, r, ctx);
         })));
+    {
+        // Transaction History: the scene document's undo/redo timeline. Tabs with
+        // the Inspector; closed by default (opened from the Window menu).
+        PanelDesc history = panel(
+            "history", "History", "TabDetails", "Undo/redo timeline for the scene.", "inspector",
+            Slate::DockDir::Center, 0.24f,
+            [this](Slate::Context& c, const Rect& r, Editor::Panels::PanelContext&) {
+                DrawHistoryPanel(c, r);
+            });
+        history.openByDefault = false;
+        reg.Add(panels.Register(std::move(history)));
+    }
 }
 
 std::filesystem::path EditorScreen::LayoutStatePath() const {
@@ -2268,6 +5133,7 @@ Renderer2::DeferredSceneView EditorScreen::BuildDeferredSceneView(u32 width,
     using namespace Math;
     
     PollAssetChanges(deltaSeconds);
+    UpdateAnimationBlueprintPreviews(std::clamp(static_cast<f64>(deltaSeconds), 0.0, 0.25));
     // Build the RHI scene view first. Store it in a member so its instance /
     // light pointers stay valid for the lifetime of the returned view.
     m_deferredSceneSource = BuildSceneView();
@@ -2373,20 +5239,63 @@ void EditorScreen::AppendCameraModels() {
         inst.mesh = m_cameraModelMesh;
         inst.sectionCount = m_cameraModelSections;
         for (u32 s = 0; s < slots; ++s) inst.sectionMaterials[s] = mats[s];
-        inst.selected = (e == m_selected);
+        inst.selected = std::find(m_selection.begin(), m_selection.end(), e) != m_selection.end();
         m_instances.push_back(inst);
     }
 }
 
 bool EditorScreen::BuildCameraPreviewView(Renderer2::DeferredSceneView& out, u32 width,
                                           u32 height, std::string* name) {
-    using namespace Math;
-    if (!ActiveScene().IsValid(m_selected)) return false;
-    auto& reg = ActiveScene().Registry();
-    if (!reg.all_of<TransformComponent, CameraComponent>(m_selected)) return false;
+    return m_windows.HomeActive() &&
+           BuildSceneCameraPreviewView(m_selected, out, width, height, name);
+}
 
-    const auto& tf = reg.get<TransformComponent>(m_selected);
-    const auto& cam = reg.get<CameraComponent>(m_selected);
+CanvasEditor::CanvasEditor* EditorScreen::VisibleCanvasEditor() {
+    auto find = [&](const std::string& id) -> CanvasEditor::CanvasEditor* {
+        if (!id.starts_with("canvas:")) return nullptr;
+        for (const auto& editor : m_canvasEditors)
+            if (editor->AssetPath().generic_string() == id.substr(7)) return editor.get();
+        return nullptr;
+    };
+    const auto windows = m_windows.Ids();
+    for (auto it = windows.rbegin(); it != windows.rend(); ++it)
+        if (m_windows.State(*it) == Editor::AssetWindowState::Floating)
+            if (auto* editor = find(*it); editor && editor->WantsCamera()) return editor;
+    return find(m_windows.ActiveTab());
+}
+
+bool EditorScreen::BuildCanvasCameraPreviewView(Renderer2::DeferredSceneView& out,
+                                                u32 width, u32 height, std::string* name) {
+    auto* editor = VisibleCanvasEditor();
+    if (!editor || !editor->WantsCamera()) return false;
+    Entity camera = kNullEntity;
+    if (const auto selected = editor->ChosenCamera()) camera = static_cast<Entity>(*selected);
+    else {
+        const auto view = ActiveScene().Registry().view<const CameraComponent, const TransformComponent>();
+        for (const Entity entity : view) {
+            if (camera == kNullEntity) camera = entity;
+            if (view.get<const CameraComponent>(entity).primary) { camera = entity; break; }
+        }
+    }
+    return BuildSceneCameraPreviewView(camera, out, width, height, name);
+}
+
+void EditorScreen::SetCanvasCameraPreview(TextureHandle texture, std::string name, f32 aspect) {
+    auto* visible = VisibleCanvasEditor();
+    for (const auto& editor : m_canvasEditors)
+        editor->SetCameraPreview(editor.get() == visible ? texture : 0,
+                                 editor.get() == visible ? name : std::string{}, aspect);
+}
+
+bool EditorScreen::BuildSceneCameraPreviewView(Entity camera, Renderer2::DeferredSceneView& out,
+                                               u32 width, u32 height, std::string* name) {
+    using namespace Math;
+    if (!ActiveScene().IsValid(camera)) return false;
+    auto& reg = ActiveScene().Registry();
+    if (!reg.all_of<TransformComponent, CameraComponent>(camera)) return false;
+
+    const auto& tf = reg.get<TransformComponent>(camera);
+    const auto& cam = reg.get<CameraComponent>(camera);
 
     // Reuse this frame's scene content, but strip the editor grid and overlay/
     // debug lines so the preview reads like the game view. The shallow copy
@@ -2394,6 +5303,9 @@ bool EditorScreen::BuildCameraPreviewView(Renderer2::DeferredSceneView& out, u32
     m_cameraPreviewSceneSource = m_deferredSceneSource;
     // Drop the editor camera models (appended after the real instances) so a
     // camera never sees its own or other cameras' gizmo meshes.
+    m_cameraPreviewInstances.assign(m_instances.begin(), m_instances.begin() + m_sceneInstanceCount);
+    for (auto& instance : m_cameraPreviewInstances) instance.selected = false;
+    m_cameraPreviewSceneSource.instances = m_cameraPreviewInstances.data();
     m_cameraPreviewSceneSource.instanceCount = m_sceneInstanceCount;
     m_cameraPreviewSceneSource.grid.enabled = false;
     m_cameraPreviewSceneSource.overlayLines = nullptr;
@@ -2425,8 +5337,8 @@ bool EditorScreen::BuildCameraPreviewView(Renderer2::DeferredSceneView& out, u32
     out.lightingParams = &m_cameraPreviewSceneSource.lighting;
 
     if (name != nullptr) {
-        *name = reg.all_of<NameComponent>(m_selected)
-                    ? reg.get<NameComponent>(m_selected).name
+        *name = reg.all_of<NameComponent>(camera)
+                    ? reg.get<NameComponent>(camera).name
                     : std::string("Camera");
     }
     return true;
@@ -2489,6 +5401,17 @@ void CollectImportFiles(const std::filesystem::path& path, const Import::Transla
 }
 
 }  // namespace
+
+void EditorScreen::HandleInputEvent(Luma::Event& event) {
+    const std::vector<std::string> windows = m_windows.Ids();
+    for (const auto& editor : m_inputEditors) {
+        const std::string id = "input:" + editor->AssetPath().generic_string();
+        const bool activeDocked = m_windows.ActiveTab() == id;
+        const bool focusedFloating = m_windows.State(id) == Editor::AssetWindowState::Floating &&
+            !windows.empty() && windows.back() == id;
+        if (activeDocked || focusedFloating) editor->OnInputEvent(event);
+    }
+}
 
 void EditorScreen::HandleDroppedFiles(const std::vector<std::filesystem::path>& files) {
     if (files.empty() || !m_project) return;
@@ -2633,6 +5556,41 @@ void EditorScreen::FinishOpenImport(std::unique_ptr<Import::ImportSession> sessi
     // overwrite them) and replaces the existing assets.
     const SerialValue restored = reimport ? session->Settings().ToJson() : SerialValue{};
     m_importSession = std::move(session);
+    std::vector<Editor::Panels::ImportDialog::SkeletonAssetOption> skeletonOptions;
+    std::unordered_map<std::string, size_t> skeletonOptionByPath;
+    for (const AssetData* asset : m_assetRegistry.FilterByType(AssetType::Skeleton)) {
+        if (!asset) continue;
+        if (const auto path = m_assetPaths.ToVirtual(asset->packagePath)) {
+            skeletonOptionByPath.emplace(*path, skeletonOptions.size());
+            skeletonOptions.push_back({asset->assetName + " [" +
+                                           asset->packagePath.parent_path().filename().string() + "]",
+                                       *path,
+                                       {}});
+        }
+    }
+    // Let users choose a rig through a familiar character mesh, but always store
+    // the referenced .lskeleton path expected by the animation importer.
+    for (const AssetData* mesh : m_assetRegistry.FilterByType(AssetType::SkeletalMesh)) {
+        if (!mesh) continue;
+        const auto skinned = LumaSkinnedMeshIO::ReadSkinnedMesh(mesh->packagePath);
+        if (!skinned) continue;
+        const AssetData* skeleton = m_assetRegistry.LookupByMetadataGuid(skinned->skin.skeletonAsset);
+        if (!skeleton) skeleton = m_assetRegistry.Lookup(skinned->skin.skeletonAsset);
+        if (!skeleton || skeleton->type != AssetType::Skeleton) continue;
+        const auto skeletonPath = m_assetPaths.ToVirtual(skeleton->packagePath);
+        if (!skeletonPath) continue;
+        const auto option = skeletonOptionByPath.find(*skeletonPath);
+        if (option == skeletonOptionByPath.end()) continue;
+        auto& aliases = skeletonOptions[option->second].aliases;
+        aliases.push_back(mesh->packagePath.string());
+        aliases.push_back(mesh->packagePath.generic_string());
+        if (const auto meshVirtualPath = m_assetPaths.ToVirtual(mesh->packagePath))
+            aliases.push_back(*meshVirtualPath);
+    }
+    std::sort(skeletonOptions.begin(), skeletonOptions.end(), [](const auto& a, const auto& b) {
+        return a.label == b.label ? a.path < b.path : a.label < b.label;
+    });
+    m_importDialog.SetSkeletonAssets(std::move(skeletonOptions));
     m_importDialog.Open(m_importSession.get(), m_importDest, m_importVirtual, reimport);
     m_importDialog.LoadPresets(m_project->ConfigDir());
     if (reimport) {
@@ -2643,8 +5601,53 @@ void EditorScreen::FinishOpenImport(std::unique_ptr<Import::ImportSession> sessi
 
 void EditorScreen::ReimportAsset(const std::filesystem::path& asset) {
     if (!m_project) return;
+    // Source relocation: when the recorded source has moved or been deleted, let
+    // the user locate a replacement (same format) so the asset keeps its GUID and
+    // references. An empty override reimports from the recorded source as usual.
+    std::filesystem::path overrideSource;
+    if (const auto meta = Import::ReadMetadata(asset)) {
+        std::error_code io;
+        if (!meta->sourceFile.empty() && !std::filesystem::exists(meta->sourceFile, io)) {
+            const std::string ext = std::filesystem::path(meta->sourceFile).extension().string();
+#ifdef _WIN32
+            char buffer[2048] = {0};
+            // OPENFILENAME filter: null-separated pairs, double-null terminated.
+            std::string filter;
+            filter += "Original format (*" + ext + ")";
+            filter.push_back('\0');
+            filter += "*" + ext;
+            filter.push_back('\0');
+            filter += "All Files (*.*)";
+            filter.push_back('\0');
+            filter += "*.*";
+            filter.push_back('\0');
+            filter.push_back('\0');
+            OPENFILENAMEA ofn{};
+            ofn.lStructSize = sizeof(ofn);
+            ofn.lpstrFilter = filter.c_str();
+            ofn.lpstrFile = buffer;
+            ofn.nMaxFile = static_cast<DWORD>(sizeof(buffer));
+            ofn.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST;
+            const std::string title = "Locate source for " + asset.filename().string();
+            ofn.lpstrTitle = title.c_str();
+            if (GetOpenFileNameA(&ofn)) {
+                overrideSource = std::filesystem::path(buffer);
+            } else {
+                LUMA_USER_WARN("Import", "Reimport of '{}' cancelled: source not located",
+                               asset.filename().string());
+                return;
+            }
+#else
+            LUMA_USER_ERROR("Import", "Source for '{}' is missing and cannot be located on this "
+                                      "platform", asset.filename().string());
+            return;
+#endif
+        }
+    }
     BeginTranslate("Reading source of " + asset.filename().string(), asset.parent_path(), true,
-                   [asset](std::string* err) { return Import::ImportSession::ForReimport(asset, err); });
+                   [asset, overrideSource](std::string* err) {
+                       return Import::ImportSession::ForReimport(asset, err, overrideSource);
+                   });
 }
 
 void EditorScreen::OnImportDialog(Editor::Panels::ImportDialog::Action action) {
@@ -2701,11 +5704,25 @@ void EditorScreen::PollImport() {
     }
     m_assetRegistry.Scan();
     if (m_sourceWatch) m_sourceWatch->InvalidateAll();
+    if (std::any_of(result->files.begin(), result->files.end(), [](const auto& file) {
+            return file.extension() == ".lskmesh" || file.extension() == ".lskeleton";
+        })) {
+        m_skeletonPreviewMeshIndexBuilt = false;
+        m_skeletonPreviewMeshesByAsset.clear();
+    }
     for (const std::filesystem::path& file : result->files) {
         const AssetData* data = m_assetRegistry.LookupByPath(file);
         const AssetId id = data != nullptr ? data->id : MakeAssetIdFromKey(file.string());
         ThumbnailManager::Get().DirtyThumbnail(id);
         m_contentBrowser.InvalidateThumbnail(id);
+        if (file.extension() == ".lskmesh") {
+            const auto skinned = LumaSkinnedMeshIO::ReadSkinnedMesh(file);
+            const AssetData* skeleton = skinned ? m_assetRegistry.Lookup(skinned->skin.skeletonAsset) : nullptr;
+            if (skeleton) {
+                ThumbnailManager::Get().DirtyThumbnail(skeleton->id);
+                m_contentBrowser.InvalidateThumbnail(skeleton->id);
+            }
+        }
     }
     const u32 imported = result->created + result->overwritten;
     LUMA_USER_INFO("Import", "Imported {} assets into {} ({} skipped, {} failed, {} warnings)", imported,
@@ -2741,6 +5758,34 @@ void EditorScreen::Draw(Slate::Context& ui, f32 width, f32 height) {
     PollTranslate();
     PollImport();
     if (m_sourceWatch) m_sourceWatch->Update();
+
+    // Free editors closed last frame now, at the frame's start before anything
+    // draws (ids: "mated:" / "instance:" / "material:" / "labg:" / "canvas:" +
+    // path). Deferring a frame matters for a floating editor closed by its own
+    // title-bar X: its window and preview were drawn into last frame's list, so
+    // freeing its GPU snapshot here -- not mid-frame right after DrawFloating --
+    // keeps that list from referencing a destroyed texture (a close-time crash).
+    for (const std::string& key : m_editorsToDelete) {
+        const auto colon = key.find(':');
+        const std::string kind = key.substr(0, colon), path = key.substr(colon + 1);
+        auto same = [&](const auto& e) { return e->AssetPath() == path; };
+        if (kind == "mated") std::erase_if(m_materialEditors, same);
+        if (kind == "material") std::erase_if(m_graphEditors, same);
+        if (kind == "instance") std::erase_if(m_instanceEditors, same);
+        if (kind == "labg") std::erase_if(m_animationBlueprintEditors, same);
+        if (kind == "input") {
+            std::erase_if(m_inputEditors, [&](const auto& editor) {
+                return editor->AssetPath().generic_string() == path;
+            });
+        }
+        if (kind == "canvas") {
+            std::erase_if(m_canvasEditors, [&](const auto& editor) {
+                return editor->AssetPath().generic_string() == path;
+            });
+        }
+    }
+    m_editorsToDelete.clear();
+
     Slate::Theme& t = ui.theme();
     if (!m_layoutBuilt) {
         m_panelHost->BuildLayout();
@@ -2820,7 +5865,7 @@ void EditorScreen::Draw(Slate::Context& ui, f32 width, f32 height) {
     // A floating window over the editor below it owns the pointer.
     const Slate::Vec2 realMouse = ui.mouse();
     const bool covered = m_windows.CapturesPointer(realMouse);
-    if (covered) ui.WarpMouse(-100000.0f, -100000.0f);
+    const bool suspendedHomeInput = covered && ui.SuspendInput();
     const bool home = !m_windows.DrawDocked(ui, m_windowWorkArea);
     if (home) {
     Rect toolbar{0, top, width, 36};
@@ -2835,6 +5880,41 @@ void EditorScreen::Draw(Slate::Context& ui, f32 width, f32 height) {
         ui.Tooltip(Slate::Context::ID("tip.save"), saveR,
                    "Save Scene (Ctrl+S)\nWrite the open scene to disk.");
     }
+    const Rect generateNavigationR{48.0f, top + 4.0f, 142.0f, 27.0f};
+    if (ui.Button(Slate::Context::ID("toolbar.generateNavigation"), generateNavigationR,
+                  "Generate Navigation")) {
+        GenerateNavigation();
+    }
+    ui.Tooltip(Slate::Context::ID("tip.generateNavigation"), generateNavigationR,
+               "Generate Navigation\nBuild the current scene's navigation preview and show it in the viewport.");
+    const Rect modeR{198.0f, top + 4.0f, 154.0f, 27.0f};
+    const u64 modeId = Slate::Context::ID("toolbar.levelmode");
+    const char* modeLabel = m_levelMode == LevelMode::Selection ? "Selection Mode" : "Landscape Mode";
+    const bool modeOpen = ui.IsMenuOpen(modeId);
+    const Slate::Icon modeIcon = m_levelMode == LevelMode::Selection
+                                     ? Slate::Icon::UseSelected : Slate::Icon::Plane;
+    if (ui.IconTextButton(modeId, modeR, modeIcon, modeLabel, t.textDim, modeOpen, 15.0f)) {
+        Slate::MenuBuilder modeMenu;
+        modeMenu.BeginSection("Editor Mode");
+        Slate::MenuEntryOptions selection;
+        selection.checked = m_levelMode == LevelMode::Selection;
+        selection.shortcut = "Shift+1";
+        modeMenu.AddEntry("Selection", Slate::Icon::UseSelected,
+                          [this] { m_levelMode = LevelMode::Selection; }, selection);
+        Slate::MenuEntryOptions landscape;
+        landscape.checked = m_levelMode == LevelMode::Landscape;
+        landscape.shortcut = "Shift+2";
+        modeMenu.AddEntry("Landscape", Slate::Icon::Plane,
+                          [this] { m_levelMode = LevelMode::Landscape; }, landscape);
+        modeMenu.EndSection();
+        Slate::MenuOptions options;
+        options.minWidth = 220.0f;
+        ui.OpenMenuBelow(modeId, modeR, modeMenu.Build(), options);
+    }
+    Slate::DrawIcon(ui, {modeR.Right() - 20.0f, modeR.y + 7.0f, 13.0f, 13.0f},
+                    modeOpen ? Slate::Icon::ChevronUp : Slate::Icon::ChevronDown, t.textDim);
+    ui.Tooltip(Slate::Context::ID("tip.levelmode"), modeR,
+               "Switch between normal actor selection and terrain editing.");
     const Rect playR{width / 2 - 46, top + 3.0f, 30, 28};
     const Rect pauseR{width / 2 - 14, top + 3.0f, 30, 28};
     const Rect stopR{width / 2 + 18, top + 3.0f, 30, 28};
@@ -2856,10 +5936,12 @@ void EditorScreen::Draw(Slate::Context& ui, f32 width, f32 height) {
     for (const auto& editor : m_materialEditors) {
         m_dock.SetTitle("mated:" + editor->AssetPath(), editor->Title());
     }
+    m_dock.SetTitle("outliner", m_levelMode == LevelMode::Landscape ? "Landscape" : "World Outliner");
     for (const auto& editor : m_materialEditors) editor->BeginFrame();
+    BeginPropertyEditFrame();  // snapshot selection before the Inspector draws
     m_dock.Draw(ui, {0, top + 36.0f, width, height - top - 36.0f - kStatusBarH});
     }  // home
-    if (covered) ui.WarpMouse(realMouse.x, realMouse.y);
+    ui.ResumeInput(suspendedHomeInput);
     m_panelHost->Sync();  // follow panel (un)registrations; after the dock applied closes
     // Status bar: the latest Output Log message and background tasks.
     const Rect statusBar{0, height - kStatusBarH, width, kStatusBarH};
@@ -2894,16 +5976,6 @@ void EditorScreen::Draw(Slate::Context& ui, f32 width, f32 height) {
     }
     // Floating asset editor windows sit above the level editor.
     m_windows.DrawFloating(ui, m_windowWorkArea);
-    // Editors closed this frame are freed now (ids: "mated:" / "instance:" / "material:" + path).
-    for (const std::string& key : m_editorsToDelete) {
-        const auto colon = key.find(':');
-        const std::string kind = key.substr(0, colon), path = key.substr(colon + 1);
-        auto same = [&](const auto& e) { return e->AssetPath() == path; };
-        if (kind == "mated") std::erase_if(m_materialEditors, same);
-        if (kind == "material") std::erase_if(m_graphEditors, same);
-        if (kind == "instance") std::erase_if(m_instanceEditors, same);
-    }
-    m_editorsToDelete.clear();
     HandleShortcuts(ui);
 
     // Content Browser double-click: open the right editor for the activated
@@ -2917,8 +5989,16 @@ void EditorScreen::Draw(Slate::Context& ui, f32 width, f32 height) {
             if (desc && desc->open) {
                 AssetOpenContext context;
                 context.openMaterial = [this](const auto& file) {
-                    if (auto path = m_assetPaths.ToVirtual(file)) OpenMaterialEditor(*path);
+                    if (file.extension() == ".lxgraph") {
+                        OpenXGraphEditor(file);
+                    } else if (auto path = m_assetPaths.ToVirtual(file)) {
+                        if (file.extension() == ".labg") OpenAnimationBlueprintEditor(*path);
+                        else OpenMaterialEditor(*path);
+                    }
                 };
+                context.openCanvas = [this](const auto& file) { OpenCanvasEditor(file); };
+                context.openLumeX = [this](const auto& file) { OpenLumeXEditor(file); };
+                context.openXGraph = [this](const auto& file) { OpenXGraphEditor(file); };
                 desc->open(data->packagePath, context);
             }
         }
@@ -2929,12 +6009,18 @@ void EditorScreen::Draw(Slate::Context& ui, f32 width, f32 height) {
     {
         auto ctx = BuildPanelContext();
         m_inspectorPanel.DrawFloatingPickers(ui, ctx);
+        if (m_levelMode == LevelMode::Landscape) m_landscapePanel.DrawFloatingPickers(ui);
         for (const auto& editor : m_materialEditors) editor->DrawFloatingPickers(ui);
     }
+    EndPropertyEditFrame(ui);  // record one undo step when an Inspector edit ends
     if (m_tasks) m_backgroundTasks.DrawPanel(ui, *m_tasks);
     DrawMaterialEditorClosePrompt(ui);
     DrawClosePrompt(ui);
     DrawPackagePrompt(ui);
+    DrawAnimationBlueprintCreationDialog(ui);
+    DrawCanvasCreationDialog(ui);
+    DrawNewSceneDialog(ui);
+    UpdateSceneThumbnailCapture();  // finalize a pending viewport->scene preview
     if (m_importDialog.IsOpen()) {
         OnImportDialog(m_importDialog.Draw(ui, width, height));
     }
@@ -2987,9 +6073,28 @@ Entity EditorScreen::PickEntity(const Math::Vec3& origin, const Math::Vec3& dir)
             // unnormalized local direction keeps t in world ray units).
             Vec3 lo{-0.5f, -0.5f, -0.5f}, hi{0.5f, 0.5f, 0.5f};
             if (mr->UsesMeshAsset()) {
-                if (const Editor::MeshBounds* bounds = m_bridge.Bounds(mr->mesh)) {
-                    lo = bounds->min;
-                    hi = bounds->max;
+                bool foundBounds = false;
+                auto includeBounds = [&](std::string_view path) {
+                    if (const Editor::MeshBounds* bounds = m_bridge.Bounds(path)) {
+                        if (!foundBounds) {
+                            lo = bounds->min;
+                            hi = bounds->max;
+                            foundBounds = true;
+                        } else {
+                            lo.x = std::min(lo.x, bounds->min.x);
+                            lo.y = std::min(lo.y, bounds->min.y);
+                            lo.z = std::min(lo.z, bounds->min.z);
+                            hi.x = std::max(hi.x, bounds->max.x);
+                            hi.y = std::max(hi.y, bounds->max.y);
+                            hi.z = std::max(hi.z, bounds->max.z);
+                        }
+                    }
+                };
+                includeBounds(mr->mesh);
+                if (mr->skeletal) {
+                    for (const std::string& part : mr->additionalSkeletalMeshes) {
+                        includeBounds(part);
+                    }
                 }
             } else if (mr->primitive == MeshPrimitive::Plane) {
                 lo.y = -0.02f;
@@ -3030,8 +6135,31 @@ void EditorScreen::HandleShortcuts(Slate::Context& ui) {
     // Editor-wide shortcuts. Text entry owns the keyboard while focused, and
     // an open menu hides key presses from this pass entirely.
     if (ui.textFieldFocused() || ui.AnyMenuOpen()) return;
+    if (m_windows.ActiveTab().starts_with("canvas:") ||
+        (m_windows.CapturesPointer(ui.mouse()) && std::any_of(m_canvasEditors.begin(), m_canvasEditors.end(),
+             [&](const auto& editor) { return editor->Hovered(ui.mouse()); }))) return;
     constexpr int kKeyS = 83, kKeyD = 68, kKeyF = 70, kKeyC = 67, kKeyX = 88, kKeyV = 86;
+    constexpr int kKeyZ = 90, kKeyY = 89;
     const bool ctrl = ui.ctrlDown();
+    // Undo / redo (Ctrl+Z, Ctrl+Shift+Z, Ctrl+Y). A focused text field keeps its
+    // own in-field editing; the Material/Graph editors drive their own history
+    // when hovered, so the global stack stays out of their way.
+    if (ctrl && !ui.textFieldFocused()) {
+        const bool overGraphEditor =
+            std::any_of(m_materialEditors.begin(), m_materialEditors.end(),
+                        [&](const auto& e) { return e->Hovered(ui); });
+        if (!overGraphEditor) {
+            if (ui.keyPressed(kKeyZ)) {
+                if (ui.shiftDown()) PerformRedo(); else PerformUndo();
+                return;
+            }
+            if (ui.keyPressed(kKeyY)) { PerformRedo(); return; }
+        }
+    }
+    if (!ctrl && ui.shiftDown()) {
+        if (ui.keyPressed(49)) { m_levelMode = LevelMode::Selection; return; }
+        if (ui.keyPressed(50)) { m_levelMode = LevelMode::Landscape; return; }
+    }
     if (ctrl && ui.keyPressed(kKeyS)) {
         const bool overMaterialEditor =
             std::any_of(m_materialEditors.begin(), m_materialEditors.end(),
@@ -3115,20 +6243,71 @@ void EditorScreen::DuplicateEntity(Entity e) {
     if (created.empty()) return;
     m_selection = created;
     m_selected = created.back();
+    RecordCreatedEntities(created, created.size() > 1
+                                       ? ("Duplicate " + std::to_string(created.size()) + " Objects")
+                                       : "Duplicate Object");
 }
 
 void EditorScreen::DeleteEntity(Entity e) {
     const std::vector<Entity> roots = ActionRoots(e);
     if (roots.empty()) return;
     m_inspectorPanel.ClosePopups();
+    const bool record = !m_history.Applying();
+    if (record) {
+        m_history.BeginTransaction(
+            roots.size() > 1
+                ? ("Delete " + std::to_string(roots.size()) + " Objects")
+                : ("Delete '" + ActiveScene().Registry().get<NameComponent>(roots.front()).name + "'"));
+    }
     for (Entity root : roots) {
         if (!ActiveScene().IsValid(root)) continue;
         const bool selectedInSubtree = m_selected == root || IsDescendantOf(ActiveScene(), root, m_selected);
         const std::string name = ActiveScene().Registry().get<NameComponent>(root).name;
-        DestroySubtree(ActiveScene(), root);
+        // A landscape is a single actor with an embedded heightmap: record it so
+        // deletion is undoable (Landscape owns this restore path).
+        if (record && ActiveScene().Registry().all_of<LandscapeComponent>(root)) {
+            const TransformComponent tf = ActiveScene().Registry().get<TransformComponent>(root);
+            const LandscapeComponent ls = ActiveScene().Registry().get<LandscapeComponent>(root);
+            m_history.Push(
+                "Delete Landscape", [this, name, tf, ls] { RestoreLandscape(name, tf, ls); },
+                [this] { RemoveCurrentLandscape(); });
+            DestroySubtree(ActiveScene(), root);
+        } else {
+            // Generic subtree: snapshot by value before destroying so undo can
+            // paste it back under its original parent, and redo removes the
+            // restored copy. A one-per-scene holder (Environment) can't snapshot;
+            // it is still deleted but not restorable (documented limitation).
+            std::shared_ptr<ActorClipboard> clip;
+            Entity parent = kNullEntity;
+            if (record) {
+                parent = ParentOf(ActiveScene(), root);
+                clip = std::make_shared<ActorClipboard>();
+                if (!clip->Copy(ActiveScene(), {root})) clip.reset();
+            }
+            DestroySubtree(ActiveScene(), root);
+            if (clip) {
+                auto live = std::make_shared<Entity>(kNullEntity);
+                m_history.Push(
+                    "Delete",
+                    [this, clip, parent, live] {
+                        auto pasted = clip->Paste(
+                            ActiveScene(), ActiveScene().IsValid(parent) ? parent : kNullEntity, {});
+                        *live = pasted.empty() ? kNullEntity : pasted.front();
+                    },
+                    [this, live] {
+                        if (ActiveScene().IsValid(*live)) {
+                            if (m_selected == *live || IsDescendantOf(ActiveScene(), *live, m_selected))
+                                m_selected = kNullEntity;
+                            DestroySubtree(ActiveScene(), *live);
+                        }
+                        *live = kNullEntity;
+                    });
+            }
+        }
         if (selectedInSubtree) m_selected = kNullEntity;
         LUMA_USER_INFO("Scene", "Deleted '{}'", name);
     }
+    if (record) m_history.CommitTransaction();
     std::vector<Entity> still;
     for (Entity entity : m_selection) {
         if (ActiveScene().IsValid(entity)) still.push_back(entity);
@@ -3179,17 +6358,55 @@ void EditorScreen::PasteEntities(Entity clicked, bool asChild) {
             }
         }
     }
-    const std::vector<Entity> ignore = m_clipboard.IsCut() ? m_clipboard.CutSources() : std::vector<Entity>{};
+    const bool cut = m_clipboard.IsCut();
+    const std::vector<Entity> ignore = cut ? m_clipboard.CutSources() : std::vector<Entity>{};
+    const bool record = !m_history.Applying();
+    // A cut-paste moves actors: snapshot the sources before they are destroyed so
+    // the whole move is one reversible step (undo restores the sources and
+    // removes the pasted copies).
+    struct SourceSnapshot {
+        std::shared_ptr<ActorClipboard> clip;
+        Entity parent = kNullEntity;
+    };
+    std::vector<SourceSnapshot> cutSnaps;
+    if (record && cut) {
+        for (Entity source : m_clipboard.CutSources()) {
+            if (!ActiveScene().IsValid(source)) continue;
+            auto clip = std::make_shared<ActorClipboard>();
+            if (clip->Copy(ActiveScene(), {source}))
+                cutSnaps.push_back({clip, ParentOf(ActiveScene(), source)});
+        }
+    }
     const std::vector<Entity> created = m_clipboard.Paste(ActiveScene(), parent, ignore);
     if (created.empty()) return;
     for (Entity e : created) DetachDuplicatedPrefabObjects(ActiveScene(), e);
-    if (m_clipboard.IsCut()) {
+
+    if (record) m_history.BeginTransaction(cut ? "Move Objects" : ("Paste " + std::to_string(created.size()) + " Objects"));
+    if (cut) {
         for (Entity source : m_clipboard.CutSources()) DestroySubtree(ActiveScene(), source);
         m_clipboard.Clear();
+        for (auto& snap : cutSnaps) {
+            auto live = std::make_shared<Entity>(kNullEntity);
+            m_history.Push(
+                "Move Objects",
+                [this, snap, live] {
+                    auto r = snap.clip->Paste(
+                        ActiveScene(), ActiveScene().IsValid(snap.parent) ? snap.parent : kNullEntity, {});
+                    *live = r.empty() ? kNullEntity : r.front();
+                },
+                [this, live] {
+                    if (ActiveScene().IsValid(*live)) DestroySubtree(ActiveScene(), *live);
+                    *live = kNullEntity;
+                });
+        }
     }
     m_selection = created;
     m_selected = created.back();
     LUMA_USER_INFO("Scene", "Pasted {} actor(s)", created.size());
+    // Record the pasted entities (inside the same transaction when cutting).
+    RecordCreatedEntities(created, cut ? "Move Objects"
+                                       : ("Paste " + std::to_string(created.size()) + " Objects"));
+    if (record) m_history.CommitTransaction();
 }
 
 void EditorScreen::CreateEmptyChild(Entity parent) {
@@ -3197,6 +6414,111 @@ void EditorScreen::CreateEmptyChild(Entity parent) {
     Entity child = ActiveScene().CreateEntity(UniqueEntityName(ActiveScene(), "Empty Actor"));
     SetParent(ActiveScene(), child, parent);
     SelectOnly(child);
+    RecordCreatedEntities({child}, "Create Child");
+}
+
+void EditorScreen::RenameEntity(Entity e, const std::string& newName) {
+    if (!ActiveScene().IsValid(e) || newName.empty()) return;
+    auto* nc = ActiveScene().Registry().try_get<NameComponent>(e);
+    if (!nc) return;
+    const std::string before = nc->name;
+    if (before == newName) return;  // no-op
+    nc->name = newName;
+    LUMA_USER_INFO("Scene", "Renamed '{}' to '{}'", before, newName);
+    if (m_history.Applying()) return;
+    m_history.Push(
+        "Rename '" + newName + "'",
+        [this, e, before] {
+            if (ActiveScene().IsValid(e))
+                if (auto* n = ActiveScene().Registry().try_get<NameComponent>(e)) n->name = before;
+        },
+        [this, e, newName] {
+            if (ActiveScene().IsValid(e))
+                if (auto* n = ActiveScene().Registry().try_get<NameComponent>(e)) n->name = newName;
+        });
+}
+
+void EditorScreen::AddComponentUndoable(Entity e, const std::string& id, int variant) {
+    const ComponentDesc* d = Components().Find(id);
+    if (!d || !ActiveScene().IsValid(e) || !d->has || d->has(ActiveScene(), e)) return;
+    if (variant < 0 || static_cast<usize>(variant) >= d->variants.size())
+        d->add(ActiveScene(), e);
+    else
+        d->variants[static_cast<usize>(variant)].apply(ActiveScene(), e);
+    LUMA_USER_INFO("Scene", "Added {}", d->displayName);
+    if (m_history.Applying()) return;
+    // Snapshot the added component so redo restores the same values.
+    SerialValue payload;
+    if (d->write) d->write(ActiveScene(), e, payload);
+    m_history.Push(
+        "Add " + d->displayName,
+        [this, e, id] {
+            const ComponentDesc* dd = Components().Find(id);
+            if (dd && ActiveScene().IsValid(e) && dd->has(ActiveScene(), e))
+                dd->remove(ActiveScene(), e);
+        },
+        [this, e, id, payload] {
+            const ComponentDesc* dd = Components().Find(id);
+            if (!dd || !ActiveScene().IsValid(e) || dd->has(ActiveScene(), e)) return;
+            dd->add(ActiveScene(), e);
+            if (dd->read) {
+                SerialValue p = payload;
+                dd->read(ActiveScene(), e, p);
+            }
+        });
+}
+
+void EditorScreen::RemoveComponentUndoable(Entity e, const std::string& id) {
+    const ComponentDesc* d = Components().Find(id);
+    if (!d || !ActiveScene().IsValid(e) || !d->has || !d->has(ActiveScene(), e)) return;
+    SerialValue payload;
+    if (d->write) d->write(ActiveScene(), e, payload);
+    d->remove(ActiveScene(), e);
+    LUMA_USER_INFO("Scene", "Removed {}", d->displayName);
+    if (m_history.Applying()) return;
+    m_history.Push(
+        "Remove " + d->displayName,
+        [this, e, id, payload] {
+            const ComponentDesc* dd = Components().Find(id);
+            if (!dd || !ActiveScene().IsValid(e) || dd->has(ActiveScene(), e)) return;
+            dd->add(ActiveScene(), e);
+            if (dd->read) {
+                SerialValue p = payload;
+                dd->read(ActiveScene(), e, p);
+            }
+        },
+        [this, e, id] {
+            const ComponentDesc* dd = Components().Find(id);
+            if (dd && ActiveScene().IsValid(e) && dd->has(ActiveScene(), e))
+                dd->remove(ActiveScene(), e);
+        });
+}
+
+void EditorScreen::ResetComponentUndoable(Entity e, const std::string& id) {
+    const ComponentDesc* d = Components().Find(id);
+    if (!d || !ActiveScene().IsValid(e) || !d->has || !d->has(ActiveScene(), e)) return;
+    SerialValue before, after;
+    if (d->write) d->write(ActiveScene(), e, before);
+    d->reset(ActiveScene(), e);
+    if (d->write) d->write(ActiveScene(), e, after);
+    LUMA_USER_INFO("Scene", "Reset {}", d->displayName);
+    if (m_history.Applying() || WriteJson(before, false) == WriteJson(after, false)) return;
+    m_history.Push(
+        "Reset " + d->displayName,
+        [this, e, id, before] {
+            const ComponentDesc* dd = Components().Find(id);
+            if (dd && dd->read && ActiveScene().IsValid(e) && dd->has(ActiveScene(), e)) {
+                SerialValue p = before;
+                dd->read(ActiveScene(), e, p);
+            }
+        },
+        [this, e, id, after] {
+            const ComponentDesc* dd = Components().Find(id);
+            if (dd && dd->read && ActiveScene().IsValid(e) && dd->has(ActiveScene(), e)) {
+                SerialValue p = after;
+                dd->read(ActiveScene(), e, p);
+            }
+        });
 }
 
 void EditorScreen::SelectChildren(Entity parent) {
@@ -3213,13 +6535,448 @@ void EditorScreen::MoveToRoot(Entity entity) {
     }
 }
 
-void EditorScreen::HideEntities(Entity clicked) {
-    for (Entity root : ActionRoots(clicked)) {
-        ActiveScene().Registry().emplace_or_replace<EditorHiddenComponent>(root);
-        for (Entity child : DescendantsOf(ActiveScene(), root)) {
-            ActiveScene().Registry().emplace_or_replace<EditorHiddenComponent>(child);
+void EditorScreen::ReparentEntity(Entity dragged, Entity newParent) {
+    Scene& scene = ActiveScene();
+    if (newParent != kNullEntity && !scene.IsValid(newParent)) return;
+    // Drag normalizes to the selection roots when the dragged actor is part of a
+    // multi-selection, so dropping several actors parents them all. Transforms
+    // are world-space, so SetParent does not move anything; it also rejects
+    // self-parenting and cycles (dropping a parent onto its own descendant).
+    // Record (root, previous parent) for each actor that actually moves so the
+    // change is a single undoable entry.
+    std::vector<std::pair<Entity, Entity>> moved;  // (root, old parent)
+    for (Entity root : ActionRoots(dragged)) {
+        if (root == newParent) continue;
+        if (newParent != kNullEntity && IsDescendantOf(scene, root, newParent)) continue;
+        const Entity oldParent = ParentOf(scene, root);
+        if (oldParent == newParent) continue;
+        if (SetParent(scene, root, newParent)) moved.emplace_back(root, oldParent);
+    }
+    if (moved.empty()) return;
+    if (newParent == kNullEntity)
+        LUMA_USER_INFO("Scene", "Moved {} actor(s) to the scene root", moved.size());
+    else
+        LUMA_USER_INFO("Scene", "Parented {} actor(s) under '{}'", moved.size(),
+                       scene.Registry().get<NameComponent>(newParent).name);
+
+    m_history.Push(
+        newParent == kNullEntity ? "Unparent" : "Reparent",
+        [this, moved] {
+            Scene& s = ActiveScene();
+            for (const auto& [root, oldParent] : moved)
+                if (s.IsValid(root)) SetParent(s, root, s.IsValid(oldParent) ? oldParent : kNullEntity);
+        },
+        [this, moved, newParent] {
+            Scene& s = ActiveScene();
+            if (newParent != kNullEntity && !s.IsValid(newParent)) return;
+            for (const auto& [root, oldParent] : moved)
+                if (s.IsValid(root)) SetParent(s, root, newParent);
+        });
+}
+
+void EditorScreen::CreateParentForSelection(Entity clicked) {
+    Scene& scene = ActiveScene();
+    const std::vector<Entity> roots = ActionRoots(clicked);
+    if (roots.empty()) return;
+
+    // The new parent sits under the roots' common parent when they share one,
+    // otherwise at the scene root; its position is the roots' average so the
+    // group reads as centred. Transforms are world-space, so parenting the
+    // roots under it leaves every actor exactly where it was.
+    Entity commonParent = ParentOf(scene, roots.front());
+    Math::Vec3 pivot{0.0f, 0.0f, 0.0f};
+    int counted = 0;
+    for (Entity root : roots) {
+        if (ParentOf(scene, root) != commonParent) commonParent = kNullEntity;
+        if (const auto* tf = scene.Registry().try_get<TransformComponent>(root)) {
+            pivot = pivot + tf->position;
+            ++counted;
         }
     }
+    if (counted > 0) pivot = pivot * (1.0f / static_cast<f32>(counted));
+
+    // Capture each root's previous parent so undo can detach them again before
+    // the group is destroyed.
+    std::vector<std::pair<Entity, Entity>> reparented;  // (root, old parent)
+    reparented.reserve(roots.size());
+    for (Entity root : roots) reparented.emplace_back(root, ParentOf(scene, root));
+
+    const std::string groupName = UniqueEntityName(scene, "Group");
+    Entity group = scene.CreateEntity(groupName);
+    scene.Registry().get<TransformComponent>(group).position = pivot;
+    if (commonParent != kNullEntity) SetParent(scene, group, commonParent);
+    for (Entity root : roots) SetParent(scene, root, group);
+
+    SelectOnly(group);
+    m_outlinerPanel.BeginRename(group);
+    LUMA_USER_INFO("Scene", "Grouped {} actor(s) under a new parent", roots.size());
+
+    // Undo detaches the roots to their old parents and deletes the group; redo
+    // recreates the group (a fresh id, tracked through `groupId`) and re-parents
+    // the roots under it. Transforms are world-space, so nothing moves either way.
+    auto groupId = std::make_shared<Entity>(group);
+    m_history.Push(
+        "Create Parent",
+        [this, groupId, reparented] {
+            Scene& s = ActiveScene();
+            for (const auto& [root, oldParent] : reparented)
+                if (s.IsValid(root)) SetParent(s, root, s.IsValid(oldParent) ? oldParent : kNullEntity);
+            if (s.IsValid(*groupId)) {
+                if (m_selected == *groupId) SelectOnly(kNullEntity);
+                s.DestroyEntity(*groupId);
+            }
+            *groupId = kNullEntity;
+        },
+        [this, groupId, reparented, pivot, commonParent] {
+            Scene& s = ActiveScene();
+            Entity g = s.CreateEntity(UniqueEntityName(s, "Group"));
+            *groupId = g;
+            s.Registry().get<TransformComponent>(g).position = pivot;
+            if (commonParent != kNullEntity && s.IsValid(commonParent)) SetParent(s, g, commonParent);
+            for (const auto& [root, oldParent] : reparented)
+                if (s.IsValid(root)) SetParent(s, root, g);
+            SelectOnly(g);
+        });
+}
+
+void EditorScreen::HideEntities(Entity clicked) {
+    // Per-actor visibility toggle: if the clicked actor is currently hidden,
+    // show it (and its subtree) again; otherwise hide it. The Outliner labels
+    // the menu entry "Hide Actor" / "Show Actor" from the same state, so a
+    // hidden actor always has a way back without needing "Show All Actors".
+    const bool makeHidden = !IsHidden(clicked);
+    auto& reg = ActiveScene().Registry();
+    // Record only the entities whose flag actually flips, so undo restores the
+    // exact prior visibility (descendants that were already hidden stay hidden).
+    std::vector<Entity> changed;
+    auto apply = [&reg](Entity e, bool hide) {
+        if (hide)
+            reg.emplace_or_replace<EditorHiddenComponent>(e);
+        else
+            reg.remove<EditorHiddenComponent>(e);
+    };
+    for (Entity root : ActionRoots(clicked)) {
+        std::vector<Entity> subtree{root};
+        const std::vector<Entity> kids = DescendantsOf(ActiveScene(), root);
+        subtree.insert(subtree.end(), kids.begin(), kids.end());
+        for (Entity e : subtree) {
+            const bool wasHidden = reg.all_of<EditorHiddenComponent>(e);
+            if (wasHidden == makeHidden) continue;
+            apply(e, makeHidden);
+            changed.push_back(e);
+        }
+    }
+    if (changed.empty()) return;
+
+    m_history.Push(
+        makeHidden ? "Hide Actor" : "Show Actor",
+        [this, changed, makeHidden] {
+            auto& r = ActiveScene().Registry();
+            for (Entity e : changed)
+                if (ActiveScene().IsValid(e)) {
+                    if (makeHidden) r.remove<EditorHiddenComponent>(e);
+                    else r.emplace_or_replace<EditorHiddenComponent>(e);
+                }
+        },
+        [this, changed, makeHidden] {
+            auto& r = ActiveScene().Registry();
+            for (Entity e : changed)
+                if (ActiveScene().IsValid(e)) {
+                    if (makeHidden) r.emplace_or_replace<EditorHiddenComponent>(e);
+                    else r.remove<EditorHiddenComponent>(e);
+                }
+        });
+}
+
+void EditorScreen::BeginTransformEdit() {
+    // Snapshot the transforms the viewport is about to manipulate (the whole
+    // selection, which the gizmo moves together) so the drag becomes one
+    // reversible step. Nested begins keep the earliest snapshot.
+    if (m_history.Applying() || m_transformEditing) return;
+    m_transformEdit.clear();
+    // Snapshot the selection and all descendants (the viewport moves the whole
+    // subtree). Entities that do not actually change are dropped at commit, so a
+    // superset here is safe; each entity is captured once.
+    std::unordered_set<Entity> seen;
+    auto snapshot = [&](Entity e) {
+        if (!ActiveScene().IsValid(e) || !seen.insert(e).second) return;
+        if (const auto* tf = ActiveScene().Registry().try_get<TransformComponent>(e))
+            m_transformEdit.push_back({e, *tf});
+    };
+    for (Entity e : m_selection) {
+        snapshot(e);
+        for (Entity d : DescendantsOf(ActiveScene(), e)) snapshot(d);
+    }
+    m_transformEditing = !m_transformEdit.empty();
+}
+
+void EditorScreen::EndTransformEdit(bool committed) {
+    if (!m_transformEditing) return;
+    m_transformEditing = false;
+    std::vector<std::pair<Entity, TransformComponent>> before;
+    before.swap(m_transformEdit);
+    if (!committed) return;  // the viewport already restored the originals
+
+    auto equalTf = [](const TransformComponent& a, const TransformComponent& b) {
+        auto eq = [](const Math::Vec3& u, const Math::Vec3& v) {
+            return u.x == v.x && u.y == v.y && u.z == v.z;
+        };
+        return eq(a.position, b.position) && eq(a.rotationEuler, b.rotationEuler) &&
+               eq(a.scale, b.scale);
+    };
+    // Keep only entities that still exist and actually changed.
+    struct Change {
+        Entity e;
+        TransformComponent before, after;
+    };
+    std::vector<Change> changes;
+    for (auto& [e, start] : before) {
+        if (!ActiveScene().IsValid(e)) continue;
+        const auto* tf = ActiveScene().Registry().try_get<TransformComponent>(e);
+        if (!tf || equalTf(*tf, start)) continue;
+        changes.push_back({e, start, *tf});
+    }
+    if (changes.empty()) return;  // a click or a drag that returned to the start
+
+    m_history.Push(
+        "Transform",
+        [this, changes] {
+            for (const auto& c : changes)
+                if (ActiveScene().IsValid(c.e))
+                    if (auto* tf = ActiveScene().Registry().try_get<TransformComponent>(c.e))
+                        *tf = c.before;
+        },
+        [this, changes] {
+            for (const auto& c : changes)
+                if (ActiveScene().IsValid(c.e))
+                    if (auto* tf = ActiveScene().Registry().try_get<TransformComponent>(c.e))
+                        *tf = c.after;
+        });
+}
+
+std::vector<EditorScreen::PropSnapshotEntity> EditorScreen::CapturePropertySnapshot() const {
+    std::vector<PropSnapshotEntity> out;
+    // The entities the Inspector can edit this frame: the multi-selection, or the
+    // single selected entity. (Asset-inspector edits touch no entity component,
+    // so they diff empty and record nothing.)
+    std::vector<Entity> entities;
+    if (!m_selection.empty())
+        entities = m_selection;
+    else if (ActiveScene().IsValid(m_selected))
+        entities.push_back(m_selected);
+
+    const Scene& scene = ActiveScene();
+    for (Entity e : entities) {
+        if (!scene.IsValid(e)) continue;
+        PropSnapshotEntity snap;
+        snap.entity = e;
+        for (const ComponentDesc* desc : Components().All()) {
+            if (!desc->has || !desc->write) continue;
+            // The Landscape component serializes its whole base64 heightmap; it
+            // has its own sculpt undo, so never snapshot it per frame.
+            if (desc->id == "Landscape") continue;
+            if (!desc->has(scene, e)) continue;
+            SerialValue payload;
+            desc->write(scene, e, payload);
+            snap.components.push_back({desc->id, std::move(payload)});
+        }
+        out.push_back(std::move(snap));
+    }
+    return out;
+}
+
+void EditorScreen::BeginPropertyEditFrame() {
+    m_propEdit = {};
+    m_propFrameCaptured = false;
+    // Only track while editing a scene selection (not in Landscape mode, which
+    // has its own undo) and not while an undo/redo is being applied.
+    if (m_history.Applying() || m_levelMode != LevelMode::Selection) return;
+    if (m_selection.empty() && !ActiveScene().IsValid(m_selected)) return;
+    m_propFrameBefore = CapturePropertySnapshot();
+    m_propFrameCaptured = true;
+}
+
+void EditorScreen::EndPropertyEditFrame(Slate::Context& ui) {
+    const Editor::Panels::PropertyEditSignal sig = m_propEdit;
+    m_propEdit = {};
+    if (!m_propFrameCaptured || m_history.Applying()) {
+        m_propSessionOpen = false;
+        m_propSpinDrag = false;
+        return;
+    }
+    // A numeric scrub spans frames: track it from its start/end pulses.
+    if (sig.dragStarted) m_propSpinDrag = true;
+    if (sig.dragEnded) m_propSpinDrag = false;
+    // An edit is in progress while a scrub drags, a field has keyboard focus, or
+    // a colour picker is open; the session stays open until all of that clears.
+    const bool editActive = m_propSpinDrag || ui.textFieldFocused() || sig.active;
+
+    if (!m_propSessionOpen) {
+        if (sig.changed || editActive) {
+            m_propSessionBefore = m_propFrameBefore;  // state before this frame's edit
+            m_propSessionOpen = true;
+        }
+    }
+    if (m_propSessionOpen && !editActive) {
+        PushPropertyEditUndo(m_propSessionBefore);
+        m_propSessionBefore.clear();
+        m_propSessionOpen = false;
+    }
+}
+
+void EditorScreen::PushPropertyEditUndo(const std::vector<PropSnapshotEntity>& before) {
+    const std::vector<PropSnapshotEntity> after = CapturePropertySnapshot();
+    auto payloadEqual = [](const SerialValue& a, const SerialValue& b) {
+        return WriteJson(a, false) == WriteJson(b, false);
+    };
+    auto findEntity = [](const std::vector<PropSnapshotEntity>& v, Entity e) -> const PropSnapshotEntity* {
+        for (const auto& s : v)
+            if (s.entity == e) return &s;
+        return nullptr;
+    };
+    auto findComp = [](const PropSnapshotEntity& s, const std::string& id) -> const SerialValue* {
+        for (const auto& c : s.components)
+            if (c.id == id) return &c.payload;
+        return nullptr;
+    };
+
+    struct Change {
+        Entity entity;
+        std::string id;
+        SerialValue before, after;
+    };
+    std::vector<Change> changes;
+    for (const PropSnapshotEntity& b : before) {
+        const PropSnapshotEntity* a = findEntity(after, b.entity);
+        if (!a) continue;
+        for (const PropComponent& bc : b.components) {
+            const SerialValue* ac = findComp(*a, bc.id);
+            if (!ac || payloadEqual(bc.payload, *ac)) continue;
+            changes.push_back({b.entity, bc.id, bc.payload, *ac});
+        }
+    }
+    if (changes.empty()) return;
+
+    std::string label;
+    bool sameComponent = true;
+    for (const Change& c : changes)
+        if (c.id != changes.front().id) sameComponent = false;
+    if (sameComponent) {
+        const ComponentDesc* d = Components().Find(changes.front().id);
+        label = "Edit " + (d ? d->displayName : changes.front().id);
+    } else {
+        label = "Edit Properties";
+    }
+
+    auto apply = [this](const std::vector<Change>& cs, bool redo) {
+        for (const Change& c : cs) {
+            const ComponentDesc* d = Components().Find(c.id);
+            if (!d || !d->read || !d->has) continue;
+            if (!ActiveScene().IsValid(c.entity) || !d->has(ActiveScene(), c.entity)) continue;
+            d->read(ActiveScene(), c.entity, redo ? c.after : c.before);
+        }
+    };
+    m_history.Push(
+        std::move(label), [apply, changes] { apply(changes, false); },
+        [apply, changes] { apply(changes, true); });
+}
+
+void EditorScreen::PerformUndo() {
+    if (!m_history.CanUndo()) return;
+    const std::string label = m_history.UndoLabel();  // captured before the cursor moves
+    m_history.Undo();
+    SyncSelectionToScene();
+    if (label.empty())
+        LUMA_USER_INFO("Editor", "Undo");
+    else
+        LUMA_USER_INFO("Editor", "Undo: {}", label);
+}
+
+void EditorScreen::PerformRedo() {
+    if (!m_history.CanRedo()) return;
+    const std::string label = m_history.RedoLabel();
+    m_history.Redo();
+    SyncSelectionToScene();
+    if (label.empty())
+        LUMA_USER_INFO("Editor", "Redo");
+    else
+        LUMA_USER_INFO("Editor", "Redo: {}", label);
+}
+
+void EditorScreen::HistoryJumpTo(usize position) {
+    if (position == m_history.Cursor()) return;
+    m_history.JumpTo(position);
+    SyncSelectionToScene();
+    LUMA_USER_INFO("Editor", "History -> {}", position);
+}
+
+void EditorScreen::DrawHistoryPanel(Slate::Context& ui, const Slate::Rect& body) {
+    using Slate::Rect;
+    Slate::Theme& t = ui.theme();
+    ui.Panel(body, t.surface0);
+    const f32 pad = 8.0f;
+    const f32 btnH = 24.0f;
+    const f32 gap = 6.0f;
+    const f32 btnW = (body.w - pad * 2.0f - gap * 2.0f) / 3.0f;
+    const f32 y0 = body.y + pad;
+    f32 bx = body.x + pad;
+    if (ui.Button(Slate::Context::ID("hist.undo"), {bx, y0, btnW, btnH}, "Undo")) {
+        if (m_history.CanUndo()) PerformUndo();
+    }
+    bx += btnW + gap;
+    if (ui.Button(Slate::Context::ID("hist.redo"), {bx, y0, btnW, btnH}, "Redo")) {
+        if (m_history.CanRedo()) PerformRedo();
+    }
+    bx += btnW + gap;
+    if (ui.Button(Slate::Context::ID("hist.clear"), {bx, y0, btnW, btnH}, "Clear")) {
+        if (m_history.Count() > 0) {
+            m_history.ClearHistory();
+            LUMA_USER_INFO("Editor", "Cleared the undo history");
+        }
+    }
+
+    // Rows: position 0 is the baseline ("Scene Opened"), then one per committed
+    // entry (position i+1 = the state after entry i). The current cursor row is
+    // highlighted; redoable rows (ahead of the cursor) are dimmed; the saved
+    // position carries a marker. Clicking a row jumps the document there.
+    const Rect list{body.x, y0 + btnH + pad, body.w, body.Bottom() - (y0 + btnH + pad)};
+    if (list.h <= 0.0f) return;
+    ui.PushClip(list);
+    const std::vector<std::string>& labels = m_history.Labels();
+    const usize count = labels.size();
+    const usize cursor = m_history.Cursor();
+    const isize saved = m_history.SavedCursor();
+    constexpr f32 rowH = 22.0f;
+    const f32 contentH = rowH * static_cast<f32>(count + 1);
+    m_historyScroll = ui.VerticalScroll(Slate::Context::ID("hist.scroll"), list, contentH, m_historyScroll);
+    f32 ry = list.y - m_historyScroll;
+    auto row = [&](usize pos, const std::string& label, bool redoable) {
+        const Rect r{list.x, ry, list.w, rowH};
+        ry += rowH;
+        if (r.Bottom() < list.y || r.y > list.Bottom()) return;  // clipped
+        const bool current = pos == cursor;
+        std::string text = label;
+        if (saved >= 0 && static_cast<usize>(saved) == pos) text += "   (saved)";
+        if (ui.Selectable(Slate::Context::ID("hist.row." + std::to_string(pos)), r, text, current)) {
+            HistoryJumpTo(pos);
+        }
+        if (redoable && !current) {  // overlay a dim tint on redoable rows
+            ui.drawList().AddRectFilled(r, t.surface0.WithAlpha(120));
+        }
+    };
+    row(0, "Scene Opened", 0 > cursor);
+    for (usize i = 0; i < count; ++i) row(i + 1, labels[i], (i + 1) > cursor);
+    ui.PopClip();
+}
+
+void EditorScreen::SyncSelectionToScene() {
+    // An undo/redo may have destroyed or recreated the selected entity; drop any
+    // dangling ids so the Inspector/gizmo never reference a dead entity.
+    m_selection.erase(std::remove_if(m_selection.begin(), m_selection.end(),
+                                     [this](Entity e) { return !ActiveScene().IsValid(e); }),
+                      m_selection.end());
+    if (!ActiveScene().IsValid(m_selected))
+        m_selected = m_selection.empty() ? kNullEntity : m_selection.front();
 }
 
 void EditorScreen::ShowAllActors() {
@@ -3244,6 +7001,336 @@ void EditorScreen::CreateSceneAsset(const std::filesystem::path& folder) {
     }
     m_assetRegistry.RefreshPath(path);
     LUMA_USER_INFO("Content", "Created scene '{}'", ProjectRelative(path));
+}
+
+void EditorScreen::PopulateScene(SceneTemplate type) {
+    auto spawn = [&](const char* id) {
+        if (const EntityTemplate* t = EntityTemplates().Find(id))
+            Instantiate(ActiveScene(), *t, {1});
+    };
+    switch (type) {
+        case SceneTemplate::Empty:
+            break;  // nothing — the user adds their own actors
+        case SceneTemplate::Basic:
+            spawn("Environment");
+            spawn("DirectionalLight");
+            break;
+        case SceneTemplate::Advanced: {
+            spawn("Environment");
+            spawn("DirectionalLight");
+            spawn("PostProcessVolume");
+            // A camera actor (no dedicated template): an empty actor carrying a
+            // Camera component.
+            Entity cam = ActiveScene().CreateEntity(UniqueEntityName(ActiveScene(), "Camera"));
+            if (const ComponentDesc* d = Components().Find("Camera")) d->add(ActiveScene(), cam);
+            break;
+        }
+    }
+}
+
+void EditorScreen::NewScene(SceneTemplate type) {
+    if (!m_project) {
+        LUMA_USER_WARN("Scene", "Open a project before creating a scene");
+        return;
+    }
+    if (m_runner.PlayScene()) {
+        LUMA_USER_WARN("Scene", "Stop play before creating a new scene");
+        return;
+    }
+    // Reset the authoring scene + editor state (mirrors LoadScene's teardown).
+    ActiveScene().Registry().clear();
+    m_selected = kNullEntity;
+    m_selection.clear();
+    m_history.Clear();
+    m_landscapeEditCapturing = false;
+    m_outlinerPanel.ClearSelection();
+    m_inspectorPanel.ClosePopups();
+    m_bridge.ClearPlacementPreview();
+
+    PopulateScene(type);
+
+    // Write the new scene to a fresh file under the project's Scenes folder and
+    // make it the active scene path.
+    std::error_code ec;
+    const std::filesystem::path dir = m_project->ScenesDir();
+    std::filesystem::create_directories(dir, ec);
+    std::filesystem::path path = dir / "NewScene.lscene";
+    for (int n = 1; std::filesystem::exists(path, ec); ++n)
+        path = dir / ("NewScene" + std::to_string(n) + ".lscene");
+
+    std::string err;
+    if (!SceneSerializer::SaveToFile(ActiveScene(), path, &err)) {
+        LUMA_USER_ERROR("Scene", "Could not create scene '{}': {}", ProjectRelative(path), err);
+        return;
+    }
+    m_scenePath = path;
+    m_history.Clear();  // the populate steps are not an undoable edit of a fresh scene
+    m_assetRegistry.RefreshPath(path);
+    RegisterRecentScene(path);
+    CaptureSceneThumbnail();  // next-frame render of the new scene becomes its preview
+    SyncScenePrefabs();
+    const char* kind = type == SceneTemplate::Empty ? "empty"
+                     : (type == SceneTemplate::Basic ? "basic" : "advanced");
+    LUMA_USER_INFO("Scene", "Created {} scene '{}'", kind, ProjectRelative(path));
+}
+
+void EditorScreen::OpenSceneFile(const std::filesystem::path& path) {
+    if (m_runner.PlayScene()) {
+        LUMA_USER_WARN("Scene", "Stop play before opening another scene");
+        return;
+    }
+    std::error_code ec;
+    if (path.empty() || !std::filesystem::exists(path, ec)) {
+        LUMA_USER_ERROR("Scene", "Scene not found: '{}'", path.string());
+        return;
+    }
+    m_scenePath = path;
+    if (LoadScene()) RegisterRecentScene(path);
+}
+
+void EditorScreen::OpenSceneDialog() {
+    if (!m_project) {
+        LUMA_USER_WARN("Scene", "Open a project before opening a scene");
+        return;
+    }
+#ifdef _WIN32
+    char buffer[2048] = {0};
+    const std::string initialDir = m_project->ScenesDir().string();
+    OPENFILENAMEA ofn{};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.lpstrFilter = "Luma Scene (*.lscene)\0*.lscene\0All Files\0*.*\0";
+    ofn.lpstrFile = buffer;
+    ofn.nMaxFile = static_cast<DWORD>(sizeof(buffer));
+    ofn.lpstrInitialDir = initialDir.c_str();
+    ofn.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
+    ofn.lpstrTitle = "Open Scene";
+    if (GetOpenFileNameA(&ofn)) OpenSceneFile(std::filesystem::path(buffer));
+#else
+    LUMA_USER_WARN("Scene", "Open Scene dialog is only available on Windows");
+#endif
+}
+
+std::filesystem::path EditorScreen::RecentScenesStorePath() {
+    const char* local = std::getenv("LOCALAPPDATA");
+    std::filesystem::path base =
+        local ? std::filesystem::path(local) : std::filesystem::temp_directory_path();
+    return base / "LumaEngine" / "RecentScenes.json";
+}
+
+void EditorScreen::LoadRecentScenes() {
+    m_recentScenesLoaded = true;
+    m_recentScenes.clear();
+    const std::filesystem::path store = RecentScenesStorePath();
+    std::error_code ec;
+    if (!std::filesystem::exists(store, ec)) return;
+    std::ifstream in(store, std::ios::binary);
+    if (!in) return;
+    std::string contents((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    std::string parseError;
+    auto doc = ParseJson(contents, &parseError);
+    if (!doc || !doc->IsArray()) return;
+    for (const SerialValue& e : doc->Elements()) {
+        if (e.IsString()) m_recentScenes.emplace_back(e.AsString());
+    }
+}
+
+void EditorScreen::SaveRecentScenes() const {
+    const std::filesystem::path store = RecentScenesStorePath();
+    std::error_code ec;
+    std::filesystem::create_directories(store.parent_path(), ec);
+    SerialValue arr = SerialValue::MakeArray();
+    for (const std::filesystem::path& p : m_recentScenes) arr.PushBack(SerialValue{p.string()});
+    const std::filesystem::path temp = store.string() + ".tmp";
+    {
+        std::ofstream out(temp, std::ios::binary | std::ios::trunc);
+        if (!out || !(out << WriteJson(arr, true))) return;
+    }
+    std::filesystem::rename(temp, store, ec);
+    if (ec) std::filesystem::remove(temp, ec);
+}
+
+void EditorScreen::RegisterRecentScene(const std::filesystem::path& path) {
+    if (!m_recentScenesLoaded) LoadRecentScenes();
+    std::error_code ec;
+    const std::filesystem::path abs = std::filesystem::absolute(path, ec);
+    // Move to front, de-duplicating by normalized path.
+    m_recentScenes.erase(std::remove_if(m_recentScenes.begin(), m_recentScenes.end(),
+                                        [&](const std::filesystem::path& p) {
+                                            return std::filesystem::absolute(p, ec).lexically_normal() ==
+                                                   abs.lexically_normal();
+                                        }),
+                         m_recentScenes.end());
+    m_recentScenes.insert(m_recentScenes.begin(), abs);
+    if (m_recentScenes.size() > 15) m_recentScenes.resize(15);
+    SaveRecentScenes();
+}
+
+void EditorScreen::DrawSceneThumb(Slate::Context& ui, const Rect& r, SceneTemplate type) {
+    auto& dl = ui.drawList();
+    ui.PushClip(r);
+    const bool lit = type != SceneTemplate::Empty;
+    if (lit) {
+        // Sky gradient + a ground strip: reads as a tiny 3D scene preview.
+        dl.AddRectFilledGradient(r, Color{92, 132, 186, 255}, Color{188, 206, 224, 255});
+        const f32 horizon = r.y + r.h * 0.64f;
+        dl.AddRectFilled({r.x, horizon, r.w, r.Bottom() - horizon}, Color{74, 92, 68, 255});
+        dl.AddRectFilled({r.x, horizon, r.w, 2.0f}, Color{60, 74, 56, 255});
+        // Sun / directional light, top-right.
+        dl.AddCircleFilled({r.Right() - r.w * 0.22f, r.y + r.h * 0.26f}, r.h * 0.11f,
+                           Color{255, 236, 170, 255});
+    } else {
+        // Empty: a flat dark panel with a faint grid.
+        dl.AddRectFilled(r, Color{34, 36, 42, 255});
+        const Color grid{255, 255, 255, 20};
+        for (int i = 1; i < 4; ++i) {
+            const f32 gx = r.x + r.w * static_cast<f32>(i) / 4.0f;
+            const f32 gy = r.y + r.h * static_cast<f32>(i) / 4.0f;
+            dl.AddLine({gx, r.y}, {gx, r.Bottom()}, grid);
+            dl.AddLine({r.x, gy}, {r.Right(), gy}, grid);
+        }
+    }
+    const f32 cx = r.x + r.w * 0.5f, cy = r.y + r.h * 0.5f;
+    const f32 glyph = std::min(r.w, r.h) * 0.3f;
+    auto iconBox = [&](f32 ox, f32 oy) {
+        return Rect{cx + ox - glyph * 0.5f, cy + oy - glyph * 0.5f, glyph, glyph};
+    };
+    switch (type) {
+        case SceneTemplate::Empty:
+            Slate::DrawIcon(ui, iconBox(0, 0), Slate::Icon::Plus, Color{255, 255, 255, 120});
+            break;
+        case SceneTemplate::Basic:
+            // A ground sphere (environment) centred on the horizon.
+            Slate::DrawIcon(ui, iconBox(0, r.h * 0.08f), Slate::Icon::Sphere, Color{230, 236, 244, 255});
+            break;
+        case SceneTemplate::Advanced:
+            Slate::DrawIcon(ui, iconBox(-r.w * 0.16f, r.h * 0.08f), Slate::Icon::Sphere,
+                            Color{230, 236, 244, 255});
+            Slate::DrawIcon(ui, iconBox(r.w * 0.18f, r.h * 0.10f), Slate::Icon::Camera,
+                            Color{40, 44, 52, 255});
+            break;
+    }
+    ui.PopClip();
+}
+
+void EditorScreen::DrawNewSceneDialog(Slate::Context& ui) {
+    if (!m_showNewSceneDialog) return;
+    const auto id = Slate::Context::ID("scene.new.modal");
+    const Rect content = ui.BeginModal(id, "New Scene", {760.0f, 460.0f}, m_icons.tabDetails,
+                                       true, false);
+    Slate::Theme& t = ui.theme();
+
+    struct Option {
+        SceneTemplate type;
+        const char* title;
+        const char* desc;
+        const char* contents[4];  // null-terminated list of contents
+    };
+    static const Option kOptions[3] = {
+        {SceneTemplate::Empty, "Empty Scene",
+         "A blank scene with nothing in it. Start from scratch and add your own "
+         "actors, lights and environment.",
+         {"No actors", nullptr, nullptr, nullptr}},
+        {SceneTemplate::Basic, "Basic Scene",
+         "A ready-to-light starting point: a sky & environment actor and a "
+         "directional light so your objects are lit immediately.",
+         {"Environment (sky)", "Directional Light", nullptr, nullptr}},
+        {SceneTemplate::Advanced, "Advanced Scene",
+         "A fuller setup for cinematic work: a camera, directional light, "
+         "environment and a post-process volume for grading and effects.",
+         {"Camera", "Directional Light", "Environment (sky)", "Post Process Volume"}},
+    };
+
+    // --- Left: a column of selectable scene thumbnails with names underneath. ---
+    const f32 gap = 16.0f;
+    const f32 leftW = content.w * 0.54f;
+    const f32 availH = content.h;
+    const f32 cardGap = 12.0f;
+    const f32 cardH = (availH - cardGap * 2.0f) / 3.0f;
+    const f32 nameH = 24.0f;
+    for (int i = 0; i < 3; ++i) {
+        const Option& o = kOptions[i];
+        const Rect card{content.x, content.y + static_cast<f32>(i) * (cardH + cardGap), leftW, cardH};
+        const bool selected = m_newSceneSelection == o.type;
+        const bool hovered = card.Contains(ui.mouse());
+        ui.PanelRoundedBordered(card, hovered || selected ? t.cardHover : t.cardBg,
+                                selected ? t.accent : t.panelBorder, t.rounding);
+        const Rect thumb{card.x + 8.0f, card.y + 8.0f, card.h - 16.0f, card.h - 16.0f};
+        DrawSceneThumb(ui, thumb, o.type);
+        ui.LabelIn({thumb.Right() + 12.0f, card.y, card.Right() - thumb.Right() - 20.0f,
+                    card.h - nameH},
+                   o.title, selected ? t.text : t.text, Align::Left, true);
+        ui.LabelIn({thumb.Right() + 12.0f, card.Bottom() - nameH - 6.0f,
+                    card.Right() - thumb.Right() - 20.0f, nameH},
+                   o.type == SceneTemplate::Empty ? "Empty" : (o.type == SceneTemplate::Basic ? "Basic" : "Advanced"),
+                   t.textDim, Align::Left);
+        // Clicking the card selects it (Create commits the selection).
+        if (hovered && ui.mousePressed(0)) m_newSceneSelection = o.type;
+    }
+
+    // --- Right: detail panel for the selected scene (large preview + details). ---
+    const Option& sel = kOptions[static_cast<int>(m_newSceneSelection)];
+    const Rect detail{content.x + leftW + gap, content.y, content.w - leftW - gap, content.h};
+    ui.PanelRoundedBordered(detail, t.surface0, t.panelBorder, t.rounding);
+    const f32 pad = 14.0f;
+    const Rect preview{detail.x + pad, detail.y + pad, detail.w - pad * 2.0f,
+                       (detail.w - pad * 2.0f) * 0.56f};
+    ui.PanelRounded(preview, t.surface2, t.rounding);
+    DrawSceneThumb(ui, preview.Inset(1.0f, 1.0f), m_newSceneSelection);
+    f32 dy = preview.Bottom() + 12.0f;
+    ui.LabelIn({detail.x + pad, dy, detail.w - pad * 2.0f, 24.0f}, sel.title, t.text, Align::Left,
+               true);
+    dy += 30.0f;
+    // Word-wrapped description (Slate has no paragraph widget; wrap by metrics).
+    {
+        const Slate::Font& f = ui.uiFont();
+        const f32 wrapW = detail.w - pad * 2.0f;
+        const f32 lineH = f.LineHeight();
+        std::string line, word;
+        std::istringstream words(sel.desc);
+        auto flush = [&] {
+            if (!line.empty()) {
+                ui.LabelIn({detail.x + pad, dy, wrapW, lineH}, line, t.textDim, Align::Left);
+                dy += lineH;
+                line.clear();
+            }
+        };
+        while (words >> word) {
+            const std::string candidate = line.empty() ? word : line + " " + word;
+            if (f.Measure(candidate).x > wrapW && !line.empty()) {
+                flush();
+                line = word;
+            } else {
+                line = candidate;
+            }
+        }
+        flush();
+    }
+    dy += 8.0f;
+    ui.LabelIn({detail.x + pad, dy, detail.w - pad * 2.0f, 20.0f}, "Includes:", t.text);
+    dy += 24.0f;
+    for (const char* item : sel.contents) {
+        if (!item) break;
+        ui.LabelIn({detail.x + pad + 6.0f, dy, detail.w - pad * 2.0f - 6.0f, 20.0f},
+                   std::string("- ") + item, t.textDim, Align::Left);
+        dy += 22.0f;
+    }
+
+    // --- Footer buttons: Create (commits the selection) + Cancel. ---
+    constexpr f32 buttonW = 110.0f, buttonH = Slate::Context::kModalButtonH;
+    const f32 buttonY = content.Bottom() + ui.theme().space.lg +
+                        (Slate::Context::kModalFooterH - buttonH) * 0.5f;
+    const Rect create{content.Right() - buttonW, buttonY, buttonW, buttonH};
+    const Rect cancel{create.x - buttonW - 8.0f, buttonY, buttonW, buttonH};
+    if (ui.Button(id ^ 0x55u, cancel, "Cancel") || ui.ModalDismissed(id)) {
+        m_showNewSceneDialog = false;
+        ui.CloseModal();
+    } else if (ui.PrimaryButton(id ^ 0x54u, create, "Create")) {
+        const SceneTemplate chosen = m_newSceneSelection;
+        m_showNewSceneDialog = false;
+        ui.CloseModal();
+        NewScene(chosen);
+    }
+    ui.EndModal();
 }
 
 void EditorScreen::DeleteAssetPath(const std::filesystem::path& path) {

@@ -26,9 +26,15 @@ TEST_CASE("Renaming an asset retargets meshes and material slots", "[scene][refe
     Scene scene;
     const Entity a = Actor(scene, "A", "/Game/Props/SM_Rock", {"/Game/M_Moss", ""});
     const Entity b = Actor(scene, "B", "/Game/Props/SM_Tree", {"/Game/M_Moss"});
+    scene.Registry().get<MeshRendererComponent>(a).additionalSkeletalMeshes = {
+        "/Game/Props/SM_Rock_Part"};
 
     CHECK(RetargetAssetReferences(scene, "/Game/Props/SM_Rock", "/Game/Props/SM_Boulder") == 1);
     CHECK(Mesh(scene, a).mesh == "/Game/Props/SM_Boulder");
+    CHECK(Mesh(scene, a).additionalSkeletalMeshes[0] == "/Game/Props/SM_Rock_Part");
+    CHECK(RetargetAssetReferences(scene, "/Game/Props/SM_Rock_Part",
+                                  "/Game/Props/SM_Boulder_Part") == 1);
+    CHECK(Mesh(scene, a).additionalSkeletalMeshes[0] == "/Game/Props/SM_Boulder_Part");
     CHECK(Mesh(scene, b).mesh == "/Game/Props/SM_Tree");
 
     CHECK(RetargetAssetReferences(scene, "/Game/M_Moss", "/Game/M_Lichen") == 2);
@@ -51,4 +57,16 @@ TEST_CASE("Moving a folder retargets everything under it", "[scene][references]"
 
     CHECK(RetargetAssetReferences(scene, "/Game/Nothing", "/Game/Else") == 0);
     CHECK(RetargetAssetReferences(scene, "", "/Game/Else") == 0);
+}
+
+TEST_CASE("Renaming an animation blueprint retargets assigned actors", "[scene][references]") {
+    Scene scene;
+    const Entity actor = scene.CreateEntity("Character");
+    scene.Registry().emplace<AnimationBlueprintComponent>(actor).blueprint =
+        "/Game/Animations/ABP_Eyes";
+
+    CHECK(RetargetAssetReferences(scene, "/Game/Animations/ABP_Eyes",
+                                  "/Game/Animations/ABP_Face") == 1);
+    CHECK(scene.Registry().get<AnimationBlueprintComponent>(actor).blueprint ==
+          "/Game/Animations/ABP_Face");
 }

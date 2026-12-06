@@ -1,4 +1,5 @@
 #include "Luma/Scene/ComponentRegistry.h"
+#include "Luma/Scene/VolumetricFog.h"
 #include "Luma/Scene/Prefab.h"
 
 #include <algorithm>
@@ -241,6 +242,86 @@ RegistrationSet RegisterBuiltinComponents(ComponentRegistry& registry) {
     };
     set.Add(registry.Register<MeshRendererComponent>(std::move(mesh)));
 
+    ComponentDesc assetBlend = EngineComponent(
+        "LandscapeAssetBlend", "Landscape Asset Blend", "Rendering", "ActorPlane",
+        "Blends this mesh into the landscape where it meets the ground (add to a mesh on terrain).");
+    set.Add(registry.Register<LandscapeAssetBlendComponent>(std::move(assetBlend)));
+
+    ComponentDesc landscape = EngineComponent(
+        "Landscape", "Landscape", "Rendering", "ActorPlane",
+        "Editable height-field terrain with sculpting and material layers.");
+    landscape.outlinerPriority = 35;
+    landscape.outlinerIcon = [](const Scene&, Entity) { return "ActorPlane"; };
+    landscape.onePerScene = true;
+    set.Add(registry.Register<LandscapeComponent>(std::move(landscape)));
+
+    ComponentDesc animation;
+    animation.id = "AnimationPlayer";
+    animation.displayName = "Animation Player";
+    animation.category = "Rendering";
+    animation.tooltip = "Plays a skeletal animation clip on this entity's skeletal mesh.";
+    animation.icon = "File";
+    animation.owner = "Engine";
+    set.Add(registry.Register<AnimationPlayerComponent>(std::move(animation)));
+
+    ComponentDesc animationBlueprint;
+    animationBlueprint.id = "AnimationBlueprint";
+    animationBlueprint.displayName = "Animation Blueprint";
+    animationBlueprint.category = "Animation";
+    animationBlueprint.tooltip = "Evaluates an Animation Blueprint on this entity's skeletal mesh.";
+    animationBlueprint.icon = "Animation";
+    animationBlueprint.owner = "Engine";
+    set.Add(registry.Register<AnimationBlueprintComponent>(std::move(animationBlueprint)));
+
+    ComponentDesc characterController = EngineComponent(
+        "CharacterController", "Character Controller", "Animation", "Actor",
+        "Moves a player-controlled actor and supplies Speed / IsMoving values to its Animation Blueprint.");
+    set.Add(registry.Register<CharacterControllerComponent>(std::move(characterController)));
+
+    ComponentDesc navBounds = EngineComponent(
+        "NavMeshBoundsVolume", "Nav Mesh Bounds Volume", "Navigation", "Actor",
+        "Defines the world region used to generate navigation data.");
+    navBounds.onePerScene = false;
+    set.Add(registry.Register<NavMeshBoundsVolumeComponent>(std::move(navBounds)));
+    set.Add(registry.Register<NavigationModifierComponent>(EngineComponent(
+        "NavigationModifier", "Navigation Modifier", "Navigation", "Actor",
+        "Changes walkability and traversal cost inside this actor's bounds.")));
+    set.Add(registry.Register<NavigationObstacleComponent>(EngineComponent(
+        "NavigationObstacle", "Navigation Obstacle", "Navigation", "Actor",
+        "Carves an obstacle from generated navigation data.")));
+    set.Add(registry.Register<NavigationLinkComponent>(EngineComponent(
+        "NavigationLink", "Navigation Link", "Navigation", "Actor",
+        "Connects separated navigation regions for special traversal.")));
+    set.Add(registry.Register<NavigationAgentComponent>(EngineComponent(
+        "NavigationAgent", "Navigation Agent", "Navigation", "Actor",
+        "Configures autonomous path queries and movement for this actor.")));
+    set.Add(registry.Register<PathFollowingComponent>(EngineComponent(
+        "PathFollowing", "Path Following", "Navigation", "Actor",
+        "Executes a navigation path through the actor movement system.")));
+
+    ComponentDesc skeletonJoint = EngineComponent(
+        "SkeletonJoint", "Skeleton Joint", "Animation", "Bone",
+        "An imported bind-pose joint. Its Outliner parent relationship mirrors the source rig; playback is driven by the actor's Animation Player.");
+    skeletonJoint.userAddable = false;
+    skeletonJoint.outlinerPriority = 40;
+    skeletonJoint.outlinerIcon = [](const Scene&, Entity) { return "ActorBone"; };
+    set.Add(registry.Register<SkeletonJointComponent>(std::move(skeletonJoint)));
+
+    ComponentDesc canvas = EngineComponent(
+        "Canvas", "Canvas", "User Interface", "Image",
+        "Hosts a Canvas Asset and controls its runtime rendering, input and lifetime.");
+    canvas.outlinerPriority = 35;
+    canvas.outlinerIcon = [](const Scene&, Entity) { return "Image"; };
+    set.Add(registry.Register<CanvasComponent>(std::move(canvas)));
+
+    ComponentDesc xgraph = EngineComponent(
+        "XGraph", "XGraph Blueprint", "Scripting", "Script",
+        "Runs an XGraph Blueprint (.lxgraph) on this actor: its BeginPlay, Tick and "
+        "EndPlay entry points fire while the scene plays.");
+    xgraph.outlinerPriority = 25;
+    xgraph.outlinerIcon = [](const Scene&, Entity) { return "Script"; };
+    set.Add(registry.Register<XGraphComponent>(std::move(xgraph)));
+
     set.Add(registry.Register<CameraComponent>(
         EngineComponent("Camera", "Camera", "Rendering", "Camera",
                         "A view into the scene. The primary camera drives the game view.")));
@@ -275,6 +356,11 @@ RegistrationSet RegisterBuiltinComponents(ComponentRegistry& registry) {
     };
     set.Add(registry.Register<LightComponent>(std::move(light)));
 
+    auto fog = EngineComponent("VolumetricFog", "Volumetric Fog", "Environment", "CategoryEnvironment",
+                               "Height fog with shadowed directional light scattering.");
+    fog.onePerScene = true;
+    set.Add(registry.Register<VolumetricFogComponent>(std::move(fog)));
+
     ComponentDesc env = EngineComponent(
         "Environment", "Sky & Environment", "Environment", "Sphere",
         "Physically based sky atmosphere and ambient (sky) lighting.");
@@ -286,19 +372,6 @@ RegistrationSet RegisterBuiltinComponents(ComponentRegistry& registry) {
     set.Add(registry.Register<PostProcessComponent>(
         EngineComponent("PostProcess", "Post Process Volume", "Volumes", "Eye",
                         "Bloom, exposure, tone mapping and other camera effects.")));
-
-    ComponentDesc rigidBody = EngineComponent(
-        "RigidBody", "Rigid Body", "Physics", "",
-        "Simulates the entity with the CRXSH physics engine: gravity, collisions "
-        "and forces. Needs a Collider to collide.");
-    rigidBody.outlinerPriority = 15;
-    set.Add(registry.Register<RigidBodyComponent>(std::move(rigidBody)));
-
-    ComponentDesc collider = EngineComponent(
-        "Collider", "Collider", "Physics", "",
-        "A collision shape (box, sphere, capsule or convex). Without a Rigid Body "
-        "it acts as static world geometry.");
-    set.Add(registry.Register<ColliderComponent>(std::move(collider)));
 
     // Prefab instance link (serialized with the scene; not user-addable).
     set.Add(RegisterPrefabLinkComponent(registry));

@@ -48,6 +48,10 @@ struct PluginEditorServices {
     Editor::EditorImageRegistry* images = nullptr;
     // Opens (or focuses) a registered panel id. Bound by the editor host.
     std::function<void(std::string_view panelId)> openPanel;
+    // Opens (or focuses) an editor window by id (e.g. "rigbuilder"). Bound by
+    // the editor host. Lets a plugin contribute a full editor window (not just a
+    // dock panel) while the window's content stays owned by the editor core.
+    std::function<void(std::string_view windowId)> openWindow;
 };
 
 // What the host passes into every plugin. Asset pointers may be null in tests.

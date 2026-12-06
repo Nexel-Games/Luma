@@ -1,0 +1,63 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+#include "ParticleCommon.glsl"
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) buffer ParticleBuffer {
+    GpuParticle particles[];
+};
+
+layout(std430, set = 0, binding = 1) buffer DeadListBuffer {
+    uint deadIndices[];
+};
+
+layout(std430, set = 0, binding = 2) buffer CounterBuffer {
+    uint aliveCount;
+    uint deadCount;
+    uint spawnCount;
+    uint frameSeed;
+};
+
+layout(push_constant) uniform SpawnParams {
+    vec4 emitterOriginRadius;  // xyz = origin, w = spawnRadius
+    vec4 initialVelSpread;     // xyz = baseVelocity, w = velSpread
+    vec4 color;                // rgba
+    vec4 lifeSize;             // x = minLife, y = maxLife, z = sizeX, w = sizeY
+} params;
+
+void main() {
+    uint gid = gl_GlobalInvocationID.x;
+    if (gid >= spawnCount) return;
+
+    uint deadIdx = atomicAdd(deadCount, uint(-1));
+    if (deadIdx == 0u || deadIdx > 0x7FFFFFFFu) {
+        atomicAdd(deadCount, 1u);
+        return;
+    }
+    uint pIdx = deadIndices[deadIdx - 1u];
+
+    uint rng = LumeXHash(gid ^ frameSeed ^ (pIdx * 747796405u));
+    vec3 offset = vec3(
+        LumeXRandomFloat(rng) * 2.0 - 1.0,
+        LumeXRandomFloat(rng) * 2.0 - 1.0,
+        LumeXRandomFloat(rng) * 2.0 - 1.0
+    ) * params.emitterOriginRadius.w;
+
+    vec3 velJitter = vec3(
+        LumeXRandomFloat(rng) * 2.0 - 1.0,
+        LumeXRandomFloat(rng) * 2.0 - 1.0,
+        LumeXRandomFloat(rng) * 2.0 - 1.0
+    ) * params.initialVelSpread.w;
+
+    float life = mix(params.lifeSize.x, params.lifeSize.y, LumeXRandomFloat(rng));
+
+    GpuParticle p;
+    p.positionAge = vec4(params.emitterOriginRadius.xyz + offset, 0.0);
+    p.velocityLife = vec4(params.initialVelSpread.xyz + velJitter, max(life, 0.01));
+    p.color = params.color;
+    p.sizeRotSeed = vec4(params.lifeSize.zw, LumeXRandomFloat(rng) * 6.2831853, uintBitsToFloat(rng));
+    p.custom0 = vec4(0.0);
+    particles[pIdx] = p;
+}

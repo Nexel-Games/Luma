@@ -48,6 +48,9 @@ TEST_CASE("Project::Create builds the folder layout and .luma", "[project]") {
     REQUIRE(fs::is_directory(project->AssetsDir()));
     REQUIRE(fs::is_directory(project->ConfigDir()));
     REQUIRE(fs::is_directory(project->SourceDir()));
+    REQUIRE(fs::is_directory(project->ScriptsDir()));
+    REQUIRE(fs::is_directory(project->ScriptsDir() / "Python"));
+    REQUIRE_FALSE(fs::exists(project->RootDir() / "Source"));
     REQUIRE(fs::is_directory(project->IntermediateDir()));
 }
 

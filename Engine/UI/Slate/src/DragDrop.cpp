@@ -25,12 +25,13 @@ void DragDropState::BeginFrame(Vec2 mouse, bool pressed, bool down, bool release
     }
 }
 
-bool DragDropState::Offer(u64 sourceId, const Rect& source, const DragPayload& payload) {
+bool DragDropState::Offer(u64 sourceId, const Rect& source, const DragPayload& payload, u64 scope) {
     if (m_phase == Phase::Dragging) return m_source == sourceId;
     if (m_phase == Phase::Dropping || !m_pressHeld || !m_down) return false;
     if (!source.Contains(m_pressPos)) return false;
     if (m_phase == Phase::Idle || m_source != sourceId) {
         m_source = sourceId;
+        m_scope = scope;
         m_phase = Phase::Pending;
     }
     m_payload = payload;
@@ -44,10 +45,10 @@ bool DragDropState::Offer(u64 sourceId, const Rect& source, const DragPayload& p
 }
 
 const DragPayload* DragDropState::Accept(const Rect& target, std::string_view type,
-                                         bool& hovered) {
+                                         bool& hovered, u64 scope) {
     hovered = false;
     if (m_phase != Phase::Dragging && m_phase != Phase::Dropping) return nullptr;
-    if (m_payload.type != type || !target.Contains(m_mouse)) return nullptr;
+    if (m_payload.type != type || m_scope != scope || !target.Contains(m_mouse)) return nullptr;
     hovered = true;
     if (m_phase != Phase::Dropping || m_delivered) return nullptr;
     m_delivered = true;

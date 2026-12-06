@@ -64,6 +64,11 @@ public:
     // continue to resolve.
     void Scan();
 
+    // Bumped on every Scan(): a cheap signal that the indexed set may have
+    // changed, so callers can cache derived lists (e.g. "all textures") and
+    // rebuild only when it moves.
+    u64 Generation() const noexcept { return m_generation; }
+
     // Clears all indexed entries. Roots are kept.
     void Clear();
 
@@ -72,6 +77,9 @@ public:
 
     // Lookup by AssetId. Returns nullptr if not present.
     const AssetData* Lookup(const AssetId& id) const noexcept;
+
+    // Lookup by the stable GUID stored in an asset's .meta sidecar.
+    const AssetData* LookupByMetadataGuid(const AssetId& guid) const noexcept;
 
     // Lookup by absolute package path. Returns nullptr if not present.
     const AssetData* LookupByPath(const std::filesystem::path& path) const noexcept;
@@ -120,11 +128,14 @@ public:
     const std::string& Salt() const noexcept { return m_salt; }
 
 private:
+    u64 m_generation = 0;  // bumped by Scan()
     std::string m_salt = "luma";
     std::vector<std::filesystem::path> m_roots;
     std::vector<ContentRoot> m_rootInfos;
     std::unordered_map<AssetId, AssetData> m_byId;
     std::unordered_map<std::string, AssetId> m_byPath;  // path.string() -> id
+    std::unordered_map<AssetId, AssetId> m_byMetadataGuid;  // metadata GUID -> registry ID
+    std::unordered_map<AssetId, AssetId> m_metadataGuidById;  // registry ID -> metadata GUID
     // Path tree: parent folder (packagePath.parent_path().string()) -> direct
     // children. Folder listings (Filter with a directory: Content Browser grid,
     // folder tree) read only that folder's entries instead of walking every

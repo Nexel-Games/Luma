@@ -21,6 +21,7 @@ namespace Luma {
 class VulkanUIPass;
 class VulkanGridPass;
 class VulkanOverlayLinePass;
+class VulkanOverlaySurfacePass;
 class VulkanSkyLight;
 class VulkanEyeAdaptation;
 class VulkanTextureCache;
@@ -32,6 +33,7 @@ class VulkanSelectionOutlinePass;
 class VulkanGpuTimer;
 struct GpuMesh;
 namespace Rendering {
+class VulkanLumeniteHardware;
 
 /**
  * Vulkan deferred renderer for the editor viewport (and asset thumbnails).
@@ -91,7 +93,8 @@ public:
                            VkQueue graphicsQueue, uint32_t graphicsQueueFamilyIndex,
                            VulkanUIPass& uiPass, const std::string& shaderDir,
                            bool useEnvironment = false,
-                           std::string environmentPath = {}, u32 anisotropy = 16, f32 mipBias = 0);  // "" = the default HDRI
+                           std::string environmentPath = {}, u32 anisotropy = 16, f32 mipBias = 0,
+                           bool hardwareRayTracing = false);  // "" = the default HDRI
     ~VulkanDeferredRenderer();
 
     VulkanDeferredRenderer(const VulkanDeferredRenderer&) = delete;
@@ -134,6 +137,7 @@ public:
     MeshHandle UploadMesh(u64 key, const MeshData& mesh) override;
     void ReleaseMesh(MeshHandle mesh) override;
     bool SetMeshLods(MeshHandle mesh, const std::vector<MeshLodData>& lods) override;
+    bool UpdateDynamicMesh(MeshHandle mesh, const MeshData& data) override;
     GpuTextureHandle UploadTexture(u64 key, const TextureUploadDesc& texture) override;
     void ReleaseTexture(GpuTextureHandle texture) override;
     MaterialHandle UpdateMaterial(u64 key, const CompiledMaterialGpu& material,
@@ -155,6 +159,9 @@ public:
     // True once Initialize() succeeded (resources exist: command pool, GBuffer
     // descriptor set, samplers).
     bool IsInitialized() const { return m_initialized; }
+    bool HardwareRayTracingAvailable() const;
+    bool HardwareRayTracingActive() const;
+    std::string HardwareRayTracingStatus() const;
 
     // Name GPU timings and CPU scopes are reported under ("Viewport",
     // "Preview"). Set before the first frame.
@@ -166,12 +173,18 @@ public:
 
 private:
     struct GpuLight {
-        f32 posType[4];   // xyz position, w type (0 dir, 1 point, 2 spot)
+        f32 posType[4];   // xyz position, w type (0 dir,1 point,2 spot,3 tube,4 rect)
         f32 dirRange[4];  // xyz direction, w range
         f32 color[4];     // rgb color, w intensity
-        f32 spot[4];      // x cosInner, y cosOuter, z falloff exponent
+        f32 spot[4];      // x cosInner, y cosOuter, z falloff exponent, w sourceRadius
+        f32 area[4];      // x sourceLength, y rectWidth, z rectHeight, w flags (1=one-sided)
+        f32 extra[4];     // xyz tube length axis (local X), w unused
     };
-    static constexpr u32 kMaxLights = 16;
+    static_assert(sizeof(GpuLight) == 96, "GpuLight must match std430 Light (6*vec4)");
+    static constexpr u32 kMaxLights = 16;  // forward/translucent pass UBO array cap
+    // Deferred light SSBO capacity (>= the Epic tier's maxLights); the per-frame
+    // light count is clamped to the active RenderQuality.maxSceneLights.
+    static constexpr u32 kMaxSceneLightsCap = 8192;
     static constexpr u32 kCascadesUBO = 4;
     Renderer2::RenderQuality m_quality;
     std::vector<Renderer2::Aabb> m_worldBounds;
@@ -205,6 +218,19 @@ private:
         Math::Mat4 cascadeViewProj[kCascadesUBO];
         Rendering::AtmosphereParams atmo;  // physical sky params (sky_atmosphere.glsl)
         GpuLight lights[kMaxLights];
+        // Lumenite GI parameters:
+        // lumenite0: x = enabled, y = indirectIntensity, z = maxTraceDistance, w = emissiveContribution
+        // lumenite1: xyz = probeOrigin, w = probeSpacing
+        // lumenite2: x = dimX, y = dimY, z = dimZ, w = quality
+        f32 lumenite0[4];
+        f32 lumenite1[4];
+        f32 lumenite2[4];
+        // x = reflections enabled, y = GI resolution scale, z = temporal accumulation,
+        // w = spatial filtering. Kept separate from the probe-grid layout.
+        f32 lumenite3[4];
+        f32 fogColorDensity[4];
+        f32 fogLayer[4];
+        f32 volumeSampling[4];
     };
 
     // Resource creation
@@ -280,6 +306,7 @@ private:
     // Scene content residency (lives as long as the renderer).
     std::unique_ptr<VulkanTextureCache> m_textures;
     std::unique_ptr<VulkanMeshCache> m_meshes;
+    std::unique_ptr<VulkanLumeniteHardware> m_lumeniteHardware;
     std::unique_ptr<VulkanMaterialLayout> m_materialLayout;
     std::unique_ptr<VulkanMaterialPipelines> m_materialPipelines;
     std::unique_ptr<VulkanMaterialSystem> m_materials;  // references the two above
@@ -302,6 +329,7 @@ private:
     VkPhysicalDevice m_physicalDevice = VK_NULL_HANDLE;
     VkDevice m_device = VK_NULL_HANDLE;
     VkQueue m_graphicsQueue = VK_NULL_HANDLE;
+    bool m_hardwareRayTracing = false;
     uint32_t m_graphicsQueueFamilyIndex = 0;
     VulkanUIPass& m_uiPass;
     std::string m_shaderDir;
@@ -329,6 +357,29 @@ private:
 
     // Uniform buffers
     std::array<GpuBuffer, kFrameSlots> m_lightingUBOs{};
+    // Deferred lighting: all scene lights in a storage buffer (clustered culling
+    // consumes this in Task 6). Forward pass still uses LightingUBO.lights[16].
+    std::array<GpuBuffer, kFrameSlots> m_lightBuffers{};
+    static constexpr u32 kMaxLumeniteProbes = 24u * 16u * 24u;
+    std::array<GpuBuffer, kFrameSlots> m_lumeniteProbeBuffers{};
+
+    // LumeX billboard particle rendering
+    bool CreateLumeXResources();
+    void DestroyLumeXResources();
+    void RecordLumeXParticles(const SceneView& source, const Math::Mat4& viewMatrix,
+                              const Math::Mat4& viewProjMatrix);
+    static constexpr u32 kMaxLumeXParticles = 16384u;
+    VkDescriptorSetLayout m_lumexSetLayout = VK_NULL_HANDLE;
+    VkPipelineLayout m_lumexLayout = VK_NULL_HANDLE;
+    VkPipeline m_lumexPipeline = VK_NULL_HANDLE;
+    VkDescriptorPool m_lumexPool = VK_NULL_HANDLE;
+    std::array<VkDescriptorSet, kFrameSlots> m_lumexSets{};
+    std::array<GpuBuffer, kFrameSlots> m_lumexParticleBuffers{};
+    std::array<GpuBuffer, kFrameSlots> m_lumexAliveBuffers{};
+    VkImage m_lumexSpriteImage = VK_NULL_HANDLE;
+    VkDeviceMemory m_lumexSpriteMemory = VK_NULL_HANDLE;
+    VkImageView m_lumexSpriteView = VK_NULL_HANDLE;
+    VkSampler m_lumexSpriteSampler = VK_NULL_HANDLE;
 
     // Command resources
     VkCommandPool m_commandPool = VK_NULL_HANDLE;
@@ -365,6 +416,7 @@ private:
     std::unique_ptr<VulkanGridPass> m_gridPass;
     std::unique_ptr<VulkanOverlayLinePass> m_overlayPass;  // editor gizmo lines
     std::unique_ptr<VulkanOverlayLinePass> m_depthLinePass;  // depth-tested world lines (DebugDraw)
+    std::unique_ptr<VulkanOverlaySurfacePass> m_overlaySurfacePass;
     // Selected-actor outline (its own module, Vulkan/Selection).
     std::unique_ptr<VulkanSelectionOutlinePass> m_selectionPass;
 
@@ -391,6 +443,62 @@ private:
     bool CreateFXAATarget();
     void DestroyFXAAPass();
     void PointFXAAAt(VkImageView sourceView);
+
+    // TAA (temporal AA) — main viewport only, active when m_quality.taa. Resolves
+    // the jitter-rendered HDR scene against reprojected history, then copies the
+    // result back over lightAccum so the downstream post chain is unchanged.
+    std::array<Attachment, 2> m_taaHistory;       // ping-pong resolved HDR
+    std::array<VkFramebuffer, 2> m_taaFBO{VK_NULL_HANDLE, VK_NULL_HANDLE};
+    u32 m_taaIndex = 0;                            // history slot written this frame
+    bool m_taaHasHistory = false;                  // false on first frame / after resize
+    VkRenderPass m_taaRenderPass = VK_NULL_HANDLE;
+    VkPipelineLayout m_taaLayout = VK_NULL_HANDLE;
+    VkPipeline m_taaPipeline = VK_NULL_HANDLE;
+    VkDescriptorSetLayout m_taaSetLayout = VK_NULL_HANDLE;
+    VkDescriptorPool m_taaPool = VK_NULL_HANDLE;
+    std::array<VkDescriptorSet, kFrameSlots> m_taaSets{};
+    std::array<GpuBuffer, kFrameSlots> m_taaUBOs{};
+    Math::Mat4 m_prevViewProj = Math::Mat4::Identity();  // un-jittered, previous frame
+    bool m_hasPrevViewProj = false;
+    bool CreateTaaResources();
+    void DestroyTaaResources();
+    void RecordTaa(const Renderer2::DeferredSceneView& scene);
+
+    // SSAO — screen-space ambient occlusion, modulates the ambient term in the
+    // lighting pass (binding 11). Active when a PostProcessComponent enables it;
+    // the target is cleared to 1.0 (no occlusion) so lighting is unchanged off.
+    Attachment m_ssaoTarget;  // R8 occlusion
+    VkRenderPass m_ssaoRenderPass = VK_NULL_HANDLE;
+    VkFramebuffer m_ssaoFBO = VK_NULL_HANDLE;
+    VkPipelineLayout m_ssaoLayout = VK_NULL_HANDLE;
+    VkPipeline m_ssaoPipeline = VK_NULL_HANDLE;
+    VkDescriptorSetLayout m_ssaoSetLayout = VK_NULL_HANDLE;
+    VkDescriptorPool m_ssaoPool = VK_NULL_HANDLE;
+    std::array<VkDescriptorSet, kFrameSlots> m_ssaoSets{};
+    std::array<GpuBuffer, kFrameSlots> m_ssaoUBOs{};
+    bool CreateSsaoResources();
+    void DestroySsaoResources();
+    void RecordSsao(const Renderer2::DeferredSceneView& scene);
+
+    // Clustered lighting (deferred): froxel grid built + culled in compute, then
+    // deferred_lighting.frag iterates only each pixel's cluster. Buffers sized to
+    // the largest tier so a runtime quality change needs no reallocation.
+    static constexpr u32 kMaxClusters = 24u * 12u * 32u;      // Epic grid
+    static constexpr u32 kMaxLightsPerClusterCap = 512u;      // Epic per-cluster
+    std::array<GpuBuffer, kFrameSlots> m_clusterAabb{};       // view-space AABBs
+    std::array<GpuBuffer, kFrameSlots> m_clusterCounts{};     // lights per cluster
+    std::array<GpuBuffer, kFrameSlots> m_clusterIndex{};      // light index lists
+    std::array<GpuBuffer, kFrameSlots> m_clusterCullUBO{};    // compute CullParams
+    std::array<GpuBuffer, kFrameSlots> m_clusterInfoUBO{};    // frag ClusterInfo
+    VkDescriptorSetLayout m_clusterSetLayout = VK_NULL_HANDLE;
+    VkPipelineLayout m_clusterPipelineLayout = VK_NULL_HANDLE;
+    VkPipeline m_clusterBuildPipeline = VK_NULL_HANDLE;
+    VkPipeline m_lightCullPipeline = VK_NULL_HANDLE;
+    VkDescriptorPool m_clusterPool = VK_NULL_HANDLE;
+    std::array<VkDescriptorSet, kFrameSlots> m_clusterSets{};
+    bool CreateClusterResources(const std::string& shaderDir);
+    void DestroyClusterResources();
+    void RecordClusterCull(const Renderer2::DeferredSceneView& scene);
 
     // Multi-pass bloom resources
     static constexpr u32 kBloomMips = 5;

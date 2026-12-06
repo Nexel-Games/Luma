@@ -41,6 +41,7 @@ struct MenuIcon {
     // Asked every frame the entry is drawn (asset thumbnails that may still
     // be generating); 0 shows `glyph`. Drawn untinted (full colour).
     std::function<TextureHandle()> thumbnail;
+    std::function<void(Context&, const Rect&)> preview;
 
     MenuIcon() = default;
     MenuIcon(Icon g) : glyph(g) {}  // NOLINT(google-explicit-constructor)
@@ -56,7 +57,7 @@ struct MenuIcon {
         m.thumbnail = std::move(provider);
         return m;
     }
-    bool Empty() const { return glyph == Icon::None && texture == 0 && !thumbnail; }
+    bool Empty() const { return glyph == Icon::None && texture == 0 && !thumbnail && !preview; }
 };
 
 // Optional per-entry presentation/state.
@@ -110,6 +111,11 @@ struct MenuOptions {
     // lives — Unreal's searchable "Add" / "Place Actors" pickers.
     bool searchable = false;
     std::string searchHint = "Search";
+    // Optional action button attached to the right edge of the search field
+    // (used by asset pickers for Browse to Asset).
+    Icon searchActionIcon = Icon::None;
+    std::function<void()> searchAction;
+    std::string searchActionTooltip;
     f32 minWidth = 0.0f;  // 0 = Theme::menu.minWidth
     // Icon box size; 0 = Theme::menu.iconSize. Asset pickers use ~32 for
     // thumbnails (entry rows grow to fit).

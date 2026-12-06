@@ -9,6 +9,7 @@ NodeId Remap(NodeId id, NodeId base) {
 
 void RemapNode(ImportNode& node, NodeId base) {
     node.parent = Remap(node.parent, base);
+    node.skeleton = Remap(node.skeleton, base);
     for (NodeId& material : node.meshMaterials) {
         material = Remap(material, base);
     }

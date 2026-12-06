@@ -53,8 +53,15 @@ public:
     // Empty while the worker is still running, and empty after the summary has been taken.
     std::optional<ImportSummary> TakeResult();
 
-    // Translates the source recorded in the asset's .meta and restores pipeline settings.
-    static std::unique_ptr<ImportSession> ForReimport(const std::filesystem::path& assetFile, std::string* err);
+    // Translates the source recorded in the asset's .meta and restores pipeline
+    // settings. When `overrideSource` is given (source relocation: the original
+    // source was moved/renamed), that file is translated instead — it must exist
+    // and keep the original source's extension/format. The import that follows
+    // writes the new source path into the asset's .meta and preserves its GUID,
+    // so a relocated reimport keeps the asset's identity and references.
+    static std::unique_ptr<ImportSession> ForReimport(const std::filesystem::path& assetFile,
+                                                      std::string* err,
+                                                      const std::filesystem::path& overrideSource = {});
 
 private:
     struct Finished {

@@ -1,4 +1,5 @@
 #include "Luma/Scene/EntityTemplates.h"
+#include "Luma/Scene/VolumetricFog.h"
 
 #include <algorithm>
 
@@ -167,6 +168,16 @@ RegistrationSet RegisterBuiltinEntityTemplates(EntityTemplateRegistry& registry)
     set.Add(registry.Register(PrimitiveTemplate("Cylinder", MeshPrimitive::Cylinder,
                                                 "ActorCylinder", "A capped cylinder mesh.")));
 
+    EntityTemplate canvas = EngineTemplate(
+        "Canvas", "Canvas", "User Interface", "Image", "Image",
+        "A gameplay interface host. Double-click it to open the Canvas Editor.");
+    canvas.create = [](Scene& scene, const EntityTemplateContext&) {
+        Entity e = scene.CreateEntity(UniqueEntityName(scene, "Canvas"));
+        scene.Registry().emplace<CanvasComponent>(e);
+        return e;
+    };
+    set.Add(registry.Register(std::move(canvas)));
+
     set.Add(registry.Register(LightTemplate("DirectionalLight", "Directional Light",
                                             LightType::Directional, "ActorDirLight",
                                             "The sun: drives the sky and casts cascaded "
@@ -178,6 +189,16 @@ RegistrationSet RegisterBuiltinEntityTemplates(EntityTemplateRegistry& registry)
                                             "ActorSpotLight", "A cone of light.")));
     set.Add(registry.Register(LightTemplate("TubeLight", "Tube Light", LightType::Tube,
                                             "ActorPointLight", "A linear light emitter.")));
+
+    EntityTemplate fog = EngineTemplate("VolumetricFog", "Volumetric Fog", "Environment",
+        "CategoryEnvironment", "CategoryEnvironment", "Sunlit fog with density anchored at the actor height.");
+    fog.singletonComponent = "VolumetricFog";
+    fog.create = [](Scene& scene, const EntityTemplateContext&) {
+        Entity e = scene.CreateEntity(UniqueEntityName(scene, "Volumetric Fog"));
+        scene.Registry().emplace<VolumetricFogComponent>(e);
+        return e;
+    };
+    set.Add(registry.Register(std::move(fog)));
 
     EntityTemplate env = EngineTemplate(
         "Environment", "Sky & Environment", "Environment", "CategoryEnvironment",

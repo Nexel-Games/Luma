@@ -92,6 +92,38 @@ TEST_CASE("LookupByPath returns the same id as MakeAssetIdFromKey",
     REQUIRE(a->id == expected);
 }
 
+TEST_CASE("LookupByMetadataGuid resolves imported assets and refreshes changed sidecars",
+          "[asset][registry]") {
+    TempDir dir;
+    const fs::path skeleton = dir.Path() / "SKEL_Hero.lskeleton";
+    std::ofstream(skeleton, std::ios::binary) << "skeleton";
+
+    AssetMetadata metadata;
+    metadata.guid = MakeAssetIdFromKey(std::filesystem::absolute(skeleton).string());
+    metadata.type = AssetType::Skeleton;
+    REQUIRE(AssetMetadataIO::Write(AssetMetadataIO::MetaPathForSource(skeleton), metadata));
+
+    AssetRegistry registry;
+    registry.AddRoot(dir.Path());
+    registry.Scan();
+    const AssetData* indexed = registry.LookupByMetadataGuid(metadata.guid);
+    REQUIRE(indexed != nullptr);
+    CHECK(indexed->packagePath == std::filesystem::weakly_canonical(skeleton));
+    CHECK(indexed->type == AssetType::Skeleton);
+
+    const AssetId oldGuid = metadata.guid;
+    metadata.guid = MakeAssetIdFromKey("replacement-skeleton");
+    REQUIRE(AssetMetadataIO::Write(AssetMetadataIO::MetaPathForSource(skeleton), metadata));
+    registry.RefreshPath(skeleton);
+    CHECK(registry.LookupByMetadataGuid(oldGuid) == nullptr);
+    CHECK(registry.LookupByMetadataGuid(metadata.guid) != nullptr);
+
+    std::error_code ec;
+    fs::remove(skeleton, ec);
+    registry.RefreshPath(skeleton);
+    CHECK(registry.LookupByMetadataGuid(metadata.guid) == nullptr);
+}
+
 TEST_CASE("FilterByType returns only matching types", "[asset][registry]") {
     TempDir dir;
     dir.Touch("a/hero.png");

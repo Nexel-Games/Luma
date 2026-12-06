@@ -3,8 +3,10 @@
 #include "Luma/Asset/AssetId.h"
 #include "Luma/Asset/AssetTypeRegistry.h"
 #include "Luma/Core/Log.h"
+#include "Luma/AssetImport/Factories/AnimationFactory.h"
 #include "Luma/AssetImport/Factories/MaterialFactory.h"
 #include "Luma/AssetImport/Factories/MeshFactory.h"
+#include "Luma/AssetImport/Factories/SkeletalFactory.h"
 #include "Luma/AssetImport/Factories/SoundFactory.h"
 #include "Luma/AssetImport/Factories/TextureFactory.h"
 #include "Luma/AssetImport/ImportMetadata.h"
@@ -119,6 +121,15 @@ std::filesystem::path PlannedAssetFile(const FactoryContext& context, const Asse
         case NodeKind::Mesh:
             return PlannedFile(dest, subfolders, SubfolderFor(common, AssetType::Mesh),
                                PrefixedName(common.GetString("prefixMesh"), node.name), ".lmesh");
+        case NodeKind::SkeletalMesh:
+            return PlannedFile(dest, subfolders, SubfolderFor(common, AssetType::SkeletalMesh),
+                               PrefixedName("SK_", node.name), ".lskmesh");
+        case NodeKind::Skeleton:
+            return PlannedFile(dest, subfolders, SubfolderFor(common, AssetType::Skeleton),
+                               PrefixedName("SKEL_", node.name), ".lskeleton");
+        case NodeKind::AnimationClip:
+            return PlannedFile(dest, subfolders, SubfolderFor(common, AssetType::AnimationClip),
+                               PrefixedName(common.GetString("prefixAnimation"), node.name), ".lanim");
         case NodeKind::Material:
             return PlannedFile(dest, subfolders, SubfolderFor(common, AssetType::Material),
                                PrefixedName(common.GetString("prefixMaterial"), node.name), ".lmat");
@@ -262,6 +273,9 @@ std::vector<std::string> AssetFactoryRegistry::TypeIds() const {
 RegistrationSet RegisterBuiltinAssetFactories(AssetFactoryRegistry& registry) {
     RegistrationSet tokens;
     tokens.Add(registry.Register("mesh", &CreateMeshAsset, "Engine"));
+    tokens.Add(registry.Register("skeleton", &CreateSkeletonAsset, "Engine"));
+    tokens.Add(registry.Register("skeletal-mesh", &CreateSkeletalMeshAsset, "Engine"));
+    tokens.Add(registry.Register("animation-clip", &CreateAnimationAsset, "Engine"));
     tokens.Add(registry.Register("material", &CreateMaterialAsset, "Engine"));
     tokens.Add(registry.Register("texture", &CreateTextureAsset, "Engine"));
     tokens.Add(registry.Register("sound", &CreateSoundAsset, "Engine"));

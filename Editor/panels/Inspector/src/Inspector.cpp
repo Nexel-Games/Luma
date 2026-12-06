@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdio>
 #include <map>
 #include <string>
@@ -19,6 +20,7 @@
 #include "Luma/Serialization/Json.h"
 #include "Luma/Slate/Icons.h"
 #include "Luma/Scene/Components.h"
+#include "Luma/LumeX/Components/LumeXComponents.h"
 #include "Luma/Slate/Menu.h"
 
 namespace Luma::Editor::Panels {
@@ -72,6 +74,228 @@ void EnumCombo(InspectorRows& rows, std::string_view label, std::string_view key
 
 // --- Built-in component drawers -------------------------------------------------
 
+void DrawCanvas(InspectorRows& rows) {
+    const auto& canvas = rows.scene.Registry().get<CanvasComponent>(rows.entity);
+    auto& ui = rows.ui;
+    const auto& theme = ui.theme();
+    const auto id = rows.Id("canvas.asset.picker");
+    const Rect slot{rows.x, rows.y + 3, rows.w, 45};
+    const bool open = ui.IsMenuOpen(id);
+    if (ui.Button(id, slot, "")) {
+        Slate::MenuBuilder menu;
+        const auto set = [scene = &rows.scene, entity = rows.entity](std::string value) {
+            if (scene->IsValid(entity))
+                if (auto* component = scene->Registry().try_get<CanvasComponent>(entity))
+                    component->asset = std::move(value);
+        };
+        menu.BeginSection("Canvas Assets");
+        Slate::MenuEntryOptions none;
+        none.checked = canvas.asset.empty();
+        menu.AddEntry("None", Slate::Icon::None, [set] { set({}); }, none);
+        if (rows.panel.assetRegistry && rows.panel.virtualPathOf) {
+            for (const auto* asset : rows.panel.assetRegistry->FilterByType(AssetType::Canvas)) {
+                const auto path = rows.panel.virtualPathOf(asset->packagePath);
+                if (path.empty()) continue;
+                const auto reference = path + ".lcanvas";
+                Slate::MenuEntryOptions option;
+                option.checked = canvas.asset == reference || canvas.asset == path;
+                menu.AddEntry(asset->assetName, Slate::Icon::Image, [set, reference] { set(reference); }, option);
+            }
+        }
+        Slate::MenuOptions options;
+        options.searchable = true;
+        options.searchHint = "Search Canvas Assets";
+        options.iconSize = 36;
+        ui.OpenMenuBelow(id, slot, menu.Build(), options);
+    }
+    ui.PanelRoundedBordered(slot, theme.fieldBg, open ? theme.accent : theme.outline, theme.radius.sm);
+    Slate::DrawIcon(ui, {slot.x + 8, slot.y + 10, 25, 25}, Slate::Icon::Image, theme.textDim);
+    const Rect label{slot.x + 42, slot.y, std::max(0.0f, slot.w - 69), slot.h};
+    ui.PushClip(label);
+    ui.LabelIn(label, canvas.asset.empty() ? "Select Canvas Asset" :
+               std::filesystem::path(canvas.asset).stem().string(), theme.text);
+    ui.PopClip();
+    Slate::DrawIcon(ui, {slot.Right() - 22, slot.y + 16, 14, 14},
+                    open ? Slate::Icon::ChevronUp : Slate::Icon::ChevronDown, theme.textDim);
+    rows.Space(54);
+    const auto cameraId = rows.Id("canvas.camera.picker");
+    const Rect cameraSlot{rows.x, rows.y + 2, rows.w, 42};
+    const bool cameraOpen = ui.IsMenuOpen(cameraId);
+    if (ui.Button(cameraId, cameraSlot, "")) {
+        auto set = [scene = &rows.scene, entity = rows.entity](std::string name) {
+            if (scene->IsValid(entity))
+                if (auto* component = scene->Registry().try_get<CanvasComponent>(entity))
+                    component->targetCamera = std::move(name);
+        };
+        Slate::MenuBuilder menu;
+        menu.BeginSection("Target Camera");
+        menu.AddEntry("Automatic", Slate::Icon::Camera, [set] { set({}); }, {.checked = canvas.targetCamera.empty()});
+        std::map<std::string, usize> names;
+        const auto cameras = rows.scene.Registry().view<const CameraComponent, const TransformComponent, const NameComponent>();
+        for (const auto entity : cameras) {
+            const auto& name = cameras.get<const NameComponent>(entity).name;
+            if (!name.empty()) ++names[name];
+        }
+        for (const auto& [name, count] : names) {
+            Slate::MenuEntryOptions option;
+            option.checked = canvas.targetCamera == name;
+            option.enabled = count == 1;
+            if (!option.enabled) option.tooltip = "Give this camera a unique actor name before assigning it.";
+            menu.AddEntry(name, Slate::Icon::Camera, [set, name] { set(name); }, option);
+        }
+        Slate::MenuOptions options;
+        options.searchable = true;
+        options.searchHint = "Search scene cameras";
+        options.iconSize = 28;
+        options.minWidth = cameraSlot.w;
+        ui.OpenMenuBelow(cameraId, cameraSlot, menu.Build(), options);
+    }
+    ui.PanelRoundedBordered(cameraSlot, theme.fieldBg, cameraOpen ? theme.accent : theme.outline, theme.radius.sm);
+    Slate::DrawIcon(ui, {cameraSlot.x + 8, cameraSlot.y + 9, 24, 24}, Slate::Icon::Camera, theme.textDim);
+    const Rect cameraLabel{cameraSlot.x + 42, cameraSlot.y, std::max(0.0f, cameraSlot.w - 69), cameraSlot.h};
+    ui.PushClip(cameraLabel);
+    ui.LabelIn({cameraLabel.x, cameraLabel.y + 2, cameraLabel.w, 17}, "Target Camera", theme.textDim);
+    ui.LabelIn({cameraLabel.x, cameraLabel.y + 17, cameraLabel.w, 22},
+               canvas.targetCamera.empty() ? "Automatic" : canvas.targetCamera, theme.text);
+    ui.PopClip();
+    Slate::DrawIcon(ui, {cameraSlot.Right() - 22, cameraSlot.y + 14, 14, 14},
+                    cameraOpen ? Slate::Icon::ChevronUp : Slate::Icon::ChevronDown, theme.textDim);
+    rows.Space(52);
+    if (const auto* descriptor = Components().Find("Canvas"))
+        DrawReflectedComponent(rows, *descriptor, "asset", "targetCamera");
+}
+
+void DrawLumeX(InspectorRows& rows) {
+    auto& comp = rows.scene.Registry().get<LumeX::LumeXComponent>(rows.entity);
+    Slate::Context& ui = rows.ui;
+    PanelContext& ctx = rows.panel;
+    Slate::Theme& t = ui.theme();
+    const f32 x = rows.x;
+    const f32 w = rows.w;
+    f32& y = rows.y;
+    const Entity e = rows.entity;
+    const std::string key = "insp.lumex." + std::to_string(entt::to_integral(e));
+
+    const f32 kLabelW = rows.NameColumn();
+    constexpr f32 kThumb = 48.0f;
+    constexpr f32 kButton = 22.0f;
+    const Rect row{x, y, w, kThumb + 6.0f};
+    const bool hasAsset = !comp.systemAsset.empty();
+    const std::string displayName = hasAsset
+                                        ? std::filesystem::path(comp.systemAsset).stem().string()
+                                        : std::string("None (Use Preset)");
+
+    ui.LabelIn({x, row.y + (kThumb - 18.0f) * 0.5f + 3.0f, kLabelW - 4.0f, 18.0f}, "System Asset",
+               t.textDim);
+
+    const Rect thumb{x + kLabelW, row.y + 3.0f, kThumb, kThumb};
+    const bool thumbHover = thumb.Contains(ui.mouse());
+    ui.PanelRoundedBordered(thumb, t.surface2, thumbHover ? t.focusRing : t.outline, t.radius.sm,
+                            thumbHover ? t.border.thick : t.border.hairline);
+    const TextureHandle thumbTex =
+        hasAsset && ctx.assetThumbnail ? ctx.assetThumbnail(comp.systemAsset) : 0;
+    if (thumbTex) {
+        ui.Image(thumbTex, thumb.Inset(2.0f, 2.0f));
+    } else {
+        Slate::DrawIcon(ui, thumb.Inset(12.0f, 12.0f), Slate::Icon::Shader,
+                        hasAsset ? t.textDim : t.textDisabled);
+    }
+    if (thumbHover && hasAsset && ui.mouseDoubleClicked(0) && ctx.onBrowseToAsset) {
+        ctx.onBrowseToAsset(comp.systemAsset);
+    }
+    ui.Tooltip(Slate::Context::ID(key + ".thumb"), thumb,
+               hasAsset ? comp.systemAsset : std::string("No .lumex asset selected; using Template Preset."));
+
+    const f32 cx = thumb.Right() + 6.0f;
+    const Rect pick{cx, row.y + 3.0f, std::max(row.Right() - cx - 2.0f, 60.0f), kButton};
+    const u64 pickId = Slate::Context::ID(key + ".pick");
+    const bool pickHover = pick.Contains(ui.mouse());
+    const bool pickOpen = ui.IsMenuOpen(pickId);
+    ui.PanelRoundedBordered(pick, pickHover || pickOpen ? t.surface4 : t.surface3,
+                            pickOpen ? t.focusRing : t.outline, t.radius.sm, t.border.hairline);
+    if (hasAsset) {
+        Slate::DrawIcon(ui, {pick.x + 6.0f, pick.y + 3.0f, 16.0f, 16.0f}, Slate::Icon::Shader, t.textDim);
+    }
+    ui.LabelIn({pick.x + (hasAsset ? 28.0f : 8.0f), pick.y,
+                pick.w - (hasAsset ? 48.0f : 28.0f), pick.h},
+               displayName, hasAsset ? t.text : t.textDim);
+    Slate::DrawIcon(ui, {pick.Right() - 20.0f, pick.y + 4.0f, 14.0f, 14.0f}, Slate::Icon::ChevronDown,
+                    t.textDim);
+
+    Scene* scene = ctx.scene;
+    auto assign = [scene, e](const std::string& path) {
+        if (!scene || !scene->IsValid(e)) return;
+        if (auto* c = scene->Registry().try_get<LumeX::LumeXComponent>(e)) {
+            c->systemAsset = path;
+            c->runtimeHandle = {};
+        }
+    };
+    if (pickHover && ui.mousePressed(0) && !pickOpen) {
+        Slate::MenuBuilder b;
+        b.BeginSection("LumeX Effects (.lumex)");
+        b.AddEntry("None (Use Preset)", Slate::Icon::Close, [assign] { assign({}); });
+        if (ctx.assetRegistry && ctx.virtualPathOf) {
+            for (const auto* asset : ctx.assetRegistry->FilterByType(AssetType::LumeX)) {
+                const auto vpath = ctx.virtualPathOf(asset->packagePath);
+                const std::string ref = vpath.empty() ? asset->packagePath.string() : (vpath + ".lumex");
+                Slate::MenuEntryOptions opt;
+                opt.checked = comp.systemAsset == ref || comp.systemAsset == vpath ||
+                              comp.systemAsset == asset->packagePath.string();
+                b.AddEntry(asset->assetName, Slate::Icon::Shader, [assign, ref] { assign(ref); }, opt);
+            }
+        }
+        Slate::MenuOptions opt;
+        opt.searchable = true;
+        opt.searchHint = "Search LumeX Effects";
+        ui.OpenMenuBelow(pickId, pick, b.Build(), opt);
+    }
+
+    const f32 btnY = pick.Bottom() + 4.0f;
+    const Rect browseBtn{cx, btnY, 56.0f, 18.0f};
+    const Rect clearBtn{browseBtn.Right() + 4.0f, btnY, 48.0f, 18.0f};
+    if (ui.Button(Slate::Context::ID(key + ".browse"), browseBtn, "Browse") && hasAsset && ctx.onBrowseToAsset) {
+        ctx.onBrowseToAsset(comp.systemAsset);
+    }
+    if (ui.Button(Slate::Context::ID(key + ".clear"), clearBtn, "Reset")) {
+        comp.systemAsset.clear();
+        comp.runtimeHandle = {};
+    }
+    rows.Space(kThumb + 10.0f);
+
+    static const std::vector<std::string> kPresets{
+        "FX_Fire", "FX_Explosion", "FX_Smoke", "FX_Sparks", "FX_Rain",
+        "FX_Snow", "FX_MagicOrb", "FX_SwordTrail", "FX_Debris", "FX_Lightning", "FX_Fireflies"
+    };
+    int presetIdx = 0;
+    for (int i = 0; i < static_cast<int>(kPresets.size()); ++i) {
+        if (comp.templatePreset == kPresets[i]) { presetIdx = i; break; }
+    }
+    if (rows.Combo("Template Preset", "lumex.preset", kPresets, presetIdx)) {
+        comp.templatePreset = kPresets[presetIdx];
+        comp.runtimeHandle = {};
+    }
+
+    rows.Check("Enabled", "lumex.enabled", comp.enabled);
+    rows.Check("Auto Activate", "lumex.autoActivate", comp.autoActivate);
+    rows.Check("Looping", "lumex.looping", comp.looping);
+    rows.Check("Visible", "lumex.visible", comp.visible);
+    Slate::SpinBoxOptions speedOpt;
+    speedOpt.delta = 0.05;
+    speedOpt.min = 0.0;
+    speedOpt.max = 10.0;
+    rows.Float("Playback Speed", "lumex.speed", comp.playbackSpeed, speedOpt);
+    i32 maxP = static_cast<i32>(comp.maxParticles);
+    Slate::SpinBoxOptions maxOpt;
+    maxOpt.delta = 64.0;
+    maxOpt.min = 1.0;
+    maxOpt.max = 100000.0;
+    if (rows.Int("Max Particles", "lumex.maxParticles", maxP, maxOpt)) {
+        comp.maxParticles = static_cast<u32>(maxP);
+    }
+    rows.ReadOnly("Active Particles", std::to_string(comp.activeParticles));
+    rows.ReadOnly("Active Emitters", std::to_string(comp.activeEmitters));
+}
+
 void DrawTransform(InspectorRows& rows) {
     auto& tf = rows.scene.Registry().get<TransformComponent>(rows.entity);
     rows.Vec3("Position", "insp.pos", tf.position);
@@ -100,6 +324,9 @@ void DrawStaticMeshRow(InspectorRows& rows, MeshRendererComponent& mr) {
     const Rect row{x, y, w, kThumb + 6.0f};
     if (rows.staticMeshRowRect) *rows.staticMeshRowRect = row;
     const bool hasMesh = mr.UsesMeshAsset();
+    const bool skeletalMesh = hasMesh && ctx.isSkeletalMesh && ctx.isSkeletalMesh(mr.mesh);
+    const Slate::Icon meshIcon =
+        skeletalMesh ? Slate::Icon::SkeletalMesh : Slate::Icon::StaticMesh;
     const std::string name = hasMesh ? AssetNameOf(mr.mesh) : std::string("None");
 
     ui.LabelIn({x, row.y + (kThumb - 18.0f) * 0.5f + 3.0f, kLabelW - 4.0f, 18.0f}, "Static Mesh",
@@ -109,11 +336,11 @@ void DrawStaticMeshRow(InspectorRows& rows, MeshRendererComponent& mr) {
     const bool thumbHover = thumb.Contains(ui.mouse());
     ui.PanelRoundedBordered(thumb, t.surface2, thumbHover ? t.focusRing : t.outline, t.radius.sm,
                             thumbHover ? t.border.thick : t.border.hairline);
-    if (hasMesh && ctx.assetThumbnail) {
-        if (TextureHandle tex = ctx.assetThumbnail(mr.mesh)) ui.Image(tex, thumb.Inset(2.0f, 2.0f));
-    } else if (!hasMesh) {
-        Slate::DrawIcon(ui, thumb.Inset(12.0f, 12.0f), Slate::Icon::StaticMesh, t.textDisabled);
-    }
+    const TextureHandle meshThumbnail =
+        hasMesh && ctx.assetThumbnail ? ctx.assetThumbnail(mr.mesh) : 0;
+    if (meshThumbnail) ui.Image(meshThumbnail, thumb.Inset(2.0f, 2.0f));
+    else Slate::DrawIcon(ui, thumb.Inset(12.0f, 12.0f), meshIcon,
+                         hasMesh ? t.textDim : t.textDisabled);
     if (thumbHover && hasMesh && ui.mouseDoubleClicked(0) && ctx.onBrowseToAsset) {
         ctx.onBrowseToAsset(mr.mesh);
     }
@@ -128,14 +355,22 @@ void DrawStaticMeshRow(InspectorRows& rows, MeshRendererComponent& mr) {
     const bool pickOpen = ui.IsMenuOpen(pickId);
     ui.PanelRoundedBordered(pick, pickHover || pickOpen ? t.surface4 : t.surface3,
                             pickOpen ? t.focusRing : t.outline, t.radius.sm, t.border.hairline);
-    ui.LabelIn({pick.x + 8.0f, pick.y, pick.w - 28.0f, pick.h}, name, hasMesh ? t.text : t.textDim);
+    if (hasMesh) {
+        Slate::DrawIcon(ui, {pick.x + 6.0f, pick.y + 3.0f, 16.0f, 16.0f}, meshIcon, t.textDim);
+    }
+    ui.LabelIn({pick.x + (hasMesh ? 28.0f : 8.0f), pick.y,
+                pick.w - (hasMesh ? 48.0f : 28.0f), pick.h},
+               name, hasMesh ? t.text : t.textDim);
     Slate::DrawIcon(ui, {pick.Right() - 20.0f, pick.y + 4.0f, 14.0f, 14.0f}, Slate::Icon::ChevronDown,
                     t.textDim);
     // Menu actions run later: capture the scene + entity, never the component.
     Scene* scene = ctx.scene;
-    auto assign = [scene, e](const std::string& path) {
+    const auto isSkeletalMesh = ctx.isSkeletalMesh;
+    auto assign = [scene, e, isSkeletalMesh](const std::string& path) {
         if (!scene || !scene->IsValid(e)) return;
-        if (auto* m = scene->Registry().try_get<MeshRendererComponent>(e)) AssignStaticMesh(*m, path);
+        if (auto* m = scene->Registry().try_get<MeshRendererComponent>(e)) {
+            AssignStaticMesh(*m, path, isSkeletalMesh && isSkeletalMesh(path));
+        }
     };
     if (pickHover && ui.mousePressed(0) && !pickOpen) {
         Slate::MenuBuilder b;
@@ -153,11 +388,17 @@ void DrawStaticMeshRow(InspectorRows& rows, MeshRendererComponent& mr) {
             });
             auto thumbnail = ctx.assetThumbnail;
             for (const std::string& candidate : meshes) {
-                b.AddEntry(AssetNameOf(candidate),
-                           Slate::MenuIcon::Thumbnail(
-                               [thumbnail, candidate] { return thumbnail ? thumbnail(candidate) : TextureHandle{0}; },
-                               Slate::Icon::StaticMesh),
-                           [assign, candidate] { assign(candidate); }, {.tooltip = candidate});
+                const bool skeletal = isSkeletalMesh && isSkeletalMesh(candidate);
+                const Slate::MenuIcon icon =
+                    skeletal
+                        ? Slate::MenuIcon(Slate::Icon::SkeletalMesh)
+                        : Slate::MenuIcon::Thumbnail(
+                              [thumbnail, candidate] {
+                                  return thumbnail ? thumbnail(candidate) : TextureHandle{0};
+                              },
+                              Slate::Icon::StaticMesh);
+                b.AddEntry(AssetNameOf(candidate), icon, [assign, candidate] { assign(candidate); },
+                           {.tooltip = candidate});
             }
         }
         b.EndSection();
@@ -186,6 +427,7 @@ void DrawStaticMeshRow(InspectorRows& rows, MeshRendererComponent& mr) {
             return std::find(meshes.begin(), meshes.end(), path) != meshes.end();
         };
         if (UseSelectedAssetForMesh(mr, selected, isMesh)) {
+            mr.skeletal = ctx.isSkeletalMesh && ctx.isSkeletalMesh(selected);
             LUMA_USER_INFO("Meshes", "Assigned '{}'", selected);
         } else {
             LUMA_USER_WARN("Meshes", "Select a Static Mesh in the Content Browser first");
@@ -212,7 +454,8 @@ void DrawStaticMeshRow(InspectorRows& rows, MeshRendererComponent& mr) {
 
     // Drop target: a static mesh dragged from the Content Browser.
     if (const Slate::DragPayload* drop = ui.AcceptDrop(row, "asset/mesh")) {
-        AssignStaticMesh(mr, drop->data);
+        AssignStaticMesh(mr, drop->data,
+                         ctx.isSkeletalMesh && ctx.isSkeletalMesh(drop->data));
         LUMA_USER_INFO("Meshes", "Assigned '{}'", drop->data);
     }
     rows.Grid(row.y - 3.0f, row.h + 6.0f, x + kLabelW - 6.0f);
@@ -422,6 +665,165 @@ void DrawMaterialSlots(InspectorRows& rows, MeshRendererComponent& mr) {
     }
 }
 
+}  // namespace
+
+void DrawMaterialAssetSlot(InspectorRows& rows, std::string_view label, std::string_view keyPrefix,
+                           const std::string& currentPath,
+                           std::function<void(const std::string&)> onAssign, u32 slotIndex) {
+    Slate::Context& ui = rows.ui;
+    PanelContext& ctx = rows.panel;
+    const f32 x = rows.x;
+    const f32 w = rows.w;
+    f32& y = rows.y;
+    Slate::Theme& t = ui.theme();
+    constexpr f32 kThumb = 48.0f;
+    constexpr f32 kButton = 22.0f;
+    constexpr f32 kGap = 2.0f;
+    const f32 kLabelW = rows.NameColumn();
+
+    const bool isDefault = currentPath.empty();
+    const std::string shown = isDefault ? std::string(Material::kDefaultMaterialPath) : currentPath;
+    const usize slash = shown.find_last_of('/');
+    const std::string name = slash == std::string::npos ? shown : shown.substr(slash + 1);
+    const Rect row{x, y, w, kThumb + 6.0f};
+    if (rows.materialSlotRects) rows.materialSlotRects->push_back(row);
+    const std::string key = std::string(keyPrefix) + "." + std::to_string(entt::to_integral(rows.entity));
+
+    // Label column
+    const Rect labelRect{x, row.y + (kThumb - 18.0f) * 0.5f + 3.0f, kLabelW - 4.0f, 18.0f};
+    ui.LabelIn(labelRect, label, t.textDim);
+
+    // Thumbnail: hover border; double-click opens Material Editor.
+    const Rect thumb{x + kLabelW, row.y + 3.0f, kThumb, kThumb};
+    const bool thumbHover = thumb.Contains(ui.mouse());
+    ui.PanelRoundedBordered(thumb, t.surface2, thumbHover ? t.focusRing : t.outline,
+                            t.radius.sm, thumbHover ? t.border.thick : t.border.hairline);
+    if (ctx.assetThumbnail) {
+        if (TextureHandle tex = ctx.assetThumbnail(shown)) {
+            ui.Image(tex, thumb.Inset(2.0f, 2.0f),
+                     isDefault ? Slate::Color::RGBA(255, 255, 255, 150)
+                               : Slate::Color::RGB(255, 255, 255));
+        }
+    }
+    if (thumbHover && ui.mouseDoubleClicked(0) && ctx.onOpenAsset) ctx.onOpenAsset(shown);
+    ui.Tooltip(Slate::Context::ID(key + ".thumb"), thumb,
+               name + "\nDouble-click to open it in the Material Editor.");
+
+    // Asset combo: name + chevron; opens searchable material list.
+    const f32 cx = thumb.Right() + 6.0f;
+    const Rect pick{cx, row.y + 3.0f, std::max(row.Right() - cx - 2.0f, 60.0f), kButton};
+    const u64 pickId = Slate::Context::ID(key + ".pick");
+    const bool pickHover = pick.Contains(ui.mouse());
+    const bool pickOpen = ui.IsMenuOpen(pickId);
+    ui.PanelRoundedBordered(pick, pickHover || pickOpen ? t.surface4 : t.surface3,
+                            pickOpen ? t.focusRing : t.outline, t.radius.sm,
+                            t.border.hairline);
+    ui.LabelIn({pick.x + 8.0f, pick.y, pick.w - 28.0f, pick.h},
+               isDefault ? std::string("DefaultMaterial") : name,
+               isDefault ? t.textDim : t.text);
+    Slate::DrawIcon(ui, {pick.Right() - 20.0f, pick.y + 4.0f, 14.0f, 14.0f},
+                    Slate::Icon::ChevronDown, t.textDim);
+    if (pickHover && ui.mousePressed(0) && !pickOpen) {
+        Slate::MenuBuilder b;
+        b.BeginSection("Actions");
+        b.AddEntry("Create Material Instance", Slate::Icon::Plus,
+                   [shown, onAssign, lib = ctx.materials] {
+                       if (!lib || !onAssign) return;
+                       MeshRendererComponent tmp;
+                       tmp.materials.push_back(shown);
+                       std::string error;
+                       std::string created = CreateInstanceForSlot(tmp, 0, *lib, &error);
+                       if (created.empty()) {
+                           LUMA_USER_ERROR("Materials", "Could not create a Material Instance: {}", error);
+                       } else {
+                           onAssign(created);
+                       }
+                   },
+                   {.tooltip = "Create a Material Instance of this material next to it and assign it here."});
+        b.EndSection();
+        b.BeginSection("Materials");
+        b.AddEntry("DefaultMaterial", {},
+                   [onAssign] { if (onAssign) onAssign({}); },
+                   {.tooltip = std::string(Material::kDefaultMaterialPath)});
+        if (ctx.listMaterials) {
+            auto thumbnail = ctx.assetThumbnail;
+            for (const std::string& candidate : ctx.listMaterials()) {
+                if (candidate == Material::kDefaultMaterialPath) continue;
+                const usize s2 = candidate.find_last_of('/');
+                b.AddEntry(s2 == std::string::npos ? candidate : candidate.substr(s2 + 1),
+                           Slate::MenuIcon::Thumbnail(
+                               [thumbnail, candidate] {
+                                   return thumbnail ? thumbnail(candidate) : TextureHandle{0};
+                               },
+                               Slate::Icon::Sphere),
+                           [onAssign, candidate] { if (onAssign) onAssign(candidate); },
+                           {.tooltip = candidate});
+            }
+        }
+        b.EndSection();
+        Slate::MenuOptions options;
+        options.searchable = true;
+        options.searchHint = "Search materials";
+        options.iconSize = 32.0f;
+        options.maxHeight = ui.displayHeight() * 0.45f;
+        ui.OpenMenuBelow(pickId, pick, b.Build(), options);
+    }
+    ui.Tooltip(pickId ^ 0x7177ull, pick,
+               shown + "\n" + (isDefault ? "Default Material"
+                                         : (ctx.materials && ctx.materials->IsInstance(shown)
+                                                ? "Material Instance"
+                                                : "Material")));
+
+    // Second line: Use Selected | Browse to Asset | Reset to Default, then kind label.
+    Rect btn{cx, pick.Bottom() + 4.0f, kButton, kButton};
+    const bool instance = !isDefault && ctx.materials && ctx.materials->IsInstance(shown);
+    const char* kind = isDefault ? "Default Material" : (instance ? "Material Instance" : "Material");
+    const f32 kindX = cx + 3.0f * (kButton + kGap) + 6.0f;
+    if (ui.font().Measure(kind).x <= pick.Right() - kindX) {
+        ui.LabelIn({kindX, btn.y, pick.Right() - kindX, kButton}, kind, t.textDisabled);
+    }
+    if (ui.IconTextButton(Slate::Context::ID(key + ".use"), btn, Slate::Icon::UseSelected, {},
+                          Slate::Color::RGB(255, 255, 255)) &&
+        ctx.selectedAsset && ctx.materials && onAssign) {
+        const std::string selected = ctx.selectedAsset();
+        MeshRendererComponent tmp;
+        if (UseSelectedAssetForSlot(tmp, 0, selected, *ctx.materials)) {
+            onAssign(tmp.materials[0]);
+            LUMA_USER_INFO("Materials", "Assigned '{}' to {}", selected, label);
+        } else {
+            LUMA_USER_WARN("Materials", "Select a Material or Material Instance in the Content Browser first");
+        }
+    }
+    ui.Tooltip(Slate::Context::ID(key + ".use.tip"), btn,
+               "Use Selected Asset\nAssign the material selected in the Content Browser.");
+    btn.x += kButton + kGap;
+    if (ui.IconTextButton(Slate::Context::ID(key + ".browse"), btn, Slate::Icon::Browse, {},
+                          Slate::Color::RGB(255, 255, 255)) &&
+        ctx.onBrowseToAsset) {
+        ctx.onBrowseToAsset(shown);
+    }
+    ui.Tooltip(Slate::Context::ID(key + ".browse.tip"), btn,
+               "Browse to Asset\nShow the material in the Content Browser.");
+    btn.x += kButton + kGap;
+    if (ui.IconTextButton(Slate::Context::ID(key + ".reset"), btn, Slate::Icon::Reset, {},
+                          isDefault ? t.textDisabled : Slate::Color::RGB(255, 255, 255)) &&
+        !isDefault && onAssign) {
+        onAssign({});
+    }
+    ui.Tooltip(Slate::Context::ID(key + ".reset.tip"), btn,
+               "Reset to Default\nUse the Default Material for this slot.");
+
+    if (const Slate::DragPayload* drop = ui.AcceptDrop(row, "asset/material")) {
+        if (onAssign) onAssign(drop->data);
+        LUMA_USER_INFO("Materials", "Assigned '{}' to {}", drop->data, label);
+    }
+    rows.Grid(row.y - 3.0f, row.h + 6.0f, x + kLabelW - 6.0f);
+    y += row.h + 6.0f;
+    DrawSlotParameters(rows, shown, slotIndex);
+}
+
+namespace {
+
 void DrawMeshRenderer(InspectorRows& rows) {
     auto& mr = rows.scene.Registry().get<MeshRendererComponent>(rows.entity);
     DrawStaticMeshRow(rows, mr);
@@ -430,7 +832,122 @@ void DrawMeshRenderer(InspectorRows& rows) {
         EnumCombo(rows, "Shape", "insp.shape", {"Cube", "Plane", "Sphere", "Cylinder"},
                   mr.primitive);
     }
+    if (!mr.additionalSkeletalMeshes.empty()) {
+        rows.SubHeading("Skeletal Assembly");
+        rows.ReadOnly("Total Parts", std::to_string(mr.additionalSkeletalMeshes.size() + 1));
+        for (usize i = 0; i < mr.additionalSkeletalMeshes.size(); ++i) {
+            rows.ReadOnly("Part " + std::to_string(i + 2),
+                          AssetNameOf(mr.additionalSkeletalMeshes[i]));
+        }
+    }
     DrawMaterialSlots(rows, mr);
+}
+
+void DrawAnimationPlayer(InspectorRows& rows) {
+    auto& player = rows.scene.Registry().get<AnimationPlayerComponent>(rows.entity);
+    std::vector<std::string> clips = rows.panel.listAnimations ? rows.panel.listAnimations()
+                                                               : std::vector<std::string>{};
+    clips.insert(clips.begin(), "None");
+    auto selected = std::find(clips.begin() + 1, clips.end(), player.clip);
+    if (!player.clip.empty() && selected == clips.end()) {
+        clips.push_back(player.clip);
+        selected = clips.end() - 1;
+    }
+    int current = player.clip.empty() ? 0 : static_cast<int>(selected - clips.begin());
+    if (rows.Combo("Animation Clip", "insp.anim.clip", clips, current)) {
+        player.clip = current == 0 ? std::string{} : clips[static_cast<usize>(current)];
+        player.timeSeconds = 0.0;
+    }
+    rows.Check("Playing", "insp.anim.playing", player.playing);
+    rows.Check("Looping", "insp.anim.looping", player.looping);
+    rows.Float("Speed", "insp.anim.speed", player.speed, Opts(0.01, -4.0, 4.0, "x", 2));
+    int rootMotion = static_cast<int>(player.rootMotion);
+    if (rows.Combo("Root Motion", "insp.anim.rootmotion",
+                   {"None", "In Place", "Drive Actor"}, rootMotion)) {
+        player.rootMotion = static_cast<RootMotionMode>(rootMotion);
+    }
+}
+
+void DrawAnimationBlueprint(InspectorRows& rows) {
+    auto& blueprint = rows.scene.Registry().get<AnimationBlueprintComponent>(rows.entity);
+    std::vector<std::string> assets = rows.panel.listAnimationBlueprints
+                                          ? rows.panel.listAnimationBlueprints()
+                                          : std::vector<std::string>{};
+    assets.insert(assets.begin(), "None");
+    auto selected = std::find(assets.begin() + 1, assets.end(), blueprint.blueprint);
+    if (!blueprint.blueprint.empty() && selected == assets.end()) {
+        assets.push_back(blueprint.blueprint);
+        selected = assets.end() - 1;
+    }
+    int current = blueprint.blueprint.empty() ? 0 : static_cast<int>(selected - assets.begin());
+    if (rows.Combo("Animation Blueprint", "insp.anim_bp.asset", assets, current))
+        blueprint.blueprint = current == 0 ? std::string{} : assets[static_cast<usize>(current)];
+
+    // A dedicated drop target keeps drag-and-drop discoverable without
+    // requiring a modal picker.
+    const Rect dropTarget{rows.x + rows.NameColumn(), rows.y, rows.w - rows.NameColumn(), 24.0f};
+    rows.ui.PanelRoundedBordered(dropTarget, rows.ui.theme().surface3, rows.ui.theme().outline,
+                                 rows.ui.theme().radius.sm, rows.ui.theme().border.hairline);
+    rows.ui.LabelIn(dropTarget, "Drag Animation Blueprint Here", rows.ui.theme().textDim,
+                    Slate::Align::Center);
+    if (const Slate::DragPayload* drop = rows.ui.AcceptDrop(dropTarget, "asset/animation-blueprint"))
+        blueprint.blueprint = drop->data;
+    rows.y += 28.0f;
+
+    const bool skeletal = rows.scene.Registry().all_of<MeshRendererComponent>(rows.entity) &&
+                          rows.scene.Registry().get<MeshRendererComponent>(rows.entity).skeletal;
+    if (!skeletal) rows.ReadOnly("Preview", "Requires a skeletal mesh");
+    rows.Check("Playing", "insp.anim_bp.playing", blueprint.playing);
+    rows.Float("Speed", "insp.anim_bp.speed", blueprint.speed, Opts(0.01, -4.0, 4.0, "x", 2));
+}
+
+void DrawXGraph(InspectorRows& rows) {
+    auto& xgraph = rows.scene.Registry().get<XGraphComponent>(rows.entity);
+    std::vector<std::string> assets = rows.panel.listXGraphs ? rows.panel.listXGraphs()
+                                                             : std::vector<std::string>{};
+    assets.insert(assets.begin(), "None");
+    auto selected = std::find(assets.begin() + 1, assets.end(), xgraph.graph);
+    if (!xgraph.graph.empty() && selected == assets.end()) {
+        assets.push_back(xgraph.graph);
+        selected = assets.end() - 1;
+    }
+    int current = xgraph.graph.empty() ? 0 : static_cast<int>(selected - assets.begin());
+    if (rows.Combo("XGraph Blueprint", "insp.xgraph.asset", assets, current))
+        xgraph.graph = current == 0 ? std::string{} : assets[static_cast<usize>(current)];
+
+    // A dedicated drop target keeps drag-and-drop discoverable without
+    // requiring a modal picker.
+    const Rect dropTarget{rows.x + rows.NameColumn(), rows.y, rows.w - rows.NameColumn(), 24.0f};
+    rows.ui.PanelRoundedBordered(dropTarget, rows.ui.theme().surface3, rows.ui.theme().outline,
+                                 rows.ui.theme().radius.sm, rows.ui.theme().border.hairline);
+    rows.ui.LabelIn(dropTarget, "Drag XGraph Blueprint Here", rows.ui.theme().textDim,
+                    Slate::Align::Center);
+    if (const Slate::DragPayload* drop = rows.ui.AcceptDrop(dropTarget, "asset/xgraph"))
+        xgraph.graph = drop->data;
+    rows.y += 28.0f;
+
+    if (rows.panel.onOpenXGraph && rows.panel.resolveAssetFile && !xgraph.graph.empty()) {
+        if (rows.ui.Button(rows.Id("insp.xgraph.open"),
+                           {rows.x, rows.y + 2.0f, rows.w, 24.0f}, "Open in XGraph Editor")) {
+            if (auto file = rows.panel.resolveAssetFile(xgraph.graph))
+                rows.panel.onOpenXGraph(*file);
+        }
+        rows.y += 28.0f;
+    }
+
+    rows.Check("Enabled", "insp.xgraph.enabled", xgraph.enabled);
+    rows.Check("Run On Begin Play", "insp.xgraph.beginplay", xgraph.runOnBeginPlay);
+    rows.Check("Run On Tick", "insp.xgraph.tick", xgraph.runOnTick);
+}
+
+void DrawCharacterController(InspectorRows& rows) {
+    auto& controller = rows.scene.Registry().get<CharacterControllerComponent>(rows.entity);
+    rows.Check("Player Controlled", "insp.character.player", controller.playerControlled);
+    rows.Float("Move Speed", "insp.character.speed", controller.moveSpeed,
+               Opts(0.1, 0.0, 30.0, " m/s", 1));
+    rows.Text("Speed Parameter", "insp.character.speed_param", controller.speedParameter);
+    rows.Text("Moving Parameter", "insp.character.moving_param", controller.movingParameter);
+    rows.ReadOnly("Controls", "WASD / Arrow Keys while playing");
 }
 
 void DrawCamera(InspectorRows& rows) {
@@ -491,12 +1008,45 @@ void DrawEnvironment(InspectorRows& rows) {
     rows.Float("IBL Intensity", "insp.ibl", env.iblIntensity, Opts(0.01, 0.0, std::nullopt));
 }
 
+// A light's emission axis is the entity's local +Z — the direction the cone,
+// arrow and rect-normal gizmos point and the tube's length runs along. We let
+// the user set it as a vector by converting to/from the Transform's Euler
+// rotation (degrees), preserving roll (Z) so the gizmo/undo/serialization all
+// stay consistent. Matches TransformComponent::Matrix() (Y * X * Z order).
+Math::Vec3 LightAimFromEuler(const Math::Vec3& eulerDeg) {
+    using namespace Math;
+    const f32 x = Radians(eulerDeg.x);
+    const f32 y = Radians(eulerDeg.y);
+    const f32 cx = std::cos(x);
+    return Normalize(Vec3{std::sin(y) * cx, -std::sin(x), std::cos(y) * cx});
+}
+
+void SetEulerFromAim(Math::Vec3& eulerDeg, const Math::Vec3& dir) {
+    using namespace Math;
+    constexpr f32 kToDeg = 180.0f / kPi;
+    const Vec3 a = Normalize(dir);
+    const f32 pitch = std::asin(std::clamp(-a.y, -1.0f, 1.0f));
+    // Near-vertical aim is a yaw singularity; keep the existing yaw there.
+    if (std::cos(pitch) > 1e-4f) eulerDeg.y = std::atan2(a.x, a.z) * kToDeg;
+    eulerDeg.x = pitch * kToDeg;
+    // eulerDeg.z (roll) is left untouched.
+}
+
 void DrawLight(InspectorRows& rows) {
     auto& lc = rows.scene.Registry().get<LightComponent>(rows.entity);
-    EnumCombo(rows, "Type", "insp.ltype", {"Directional", "Point", "Spot", "Tube"}, lc.type);
+    EnumCombo(rows, "Type", "insp.ltype", {"Directional", "Point", "Spot", "Tube", "Rect"}, lc.type);
     rows.Color("Color", "insp.lcolor", lc.color,
                SetVec3(rows.scene, rows.entity, &LightComponent::color));
     rows.Float("Intensity", "insp.lint", lc.intensity, Opts(0.05, 0.0, std::nullopt));
+    // Emission direction (local +Z). Omnidirectional point lights have no aim,
+    // so the field only shows when the light is directional (spot/tube/rect) or
+    // a point light set to one-sided. Editing it rotates the entity to aim.
+    if (lc.type != LightType::Point || lc.oneSided) {
+        auto& tf = rows.scene.Registry().get<TransformComponent>(rows.entity);
+        Math::Vec3 aim = LightAimFromEuler(tf.rotationEuler);
+        if (rows.Vec3("Direction", "insp.ldir", aim) && Math::Dot(aim, aim) > 1e-8f)
+            SetEulerFromAim(tf.rotationEuler, aim);
+    }
     if (lc.type == LightType::Directional) {
         rows.SubHeading("Sun Disk");
         rows.Float("Disk Size", "insp.ldisks", lc.sunDiskSizeDeg,
@@ -504,13 +1054,38 @@ void DrawLight(InspectorRows& rows) {
         rows.Float("Disk Intensity", "insp.ldiski", lc.sunDiskIntensity,
                    Opts(0.01, 0.0, std::nullopt));
     } else {
-        rows.SubHeading("Attenuation");
-        rows.Float("Radius", "insp.lrad", lc.attenuationRadius,
-                   Opts(0.05, 0.0, std::nullopt, " m"));
-        rows.Float("Falloff Power", "insp.lpow", lc.attenuationPower, Opts(0.01, 0.0, 16.0));
-        if (lc.type == LightType::Tube) {
-            rows.Float("Length", "insp.llen", lc.length, Opts(0.02, 0.0, std::nullopt, " m"));
+        // The tube is a box light: its X/Y/Z size defines the lit region, so it
+        // has no spherical radius/falloff (those let light bleed through walls).
+        if (lc.type != LightType::Tube) {
+            rows.SubHeading("Attenuation");
+            rows.Float("Radius", "insp.lrad", lc.attenuationRadius,
+                       Opts(0.05, 0.0, std::nullopt, " m"));
+            rows.Float("Falloff Power", "insp.lpow", lc.attenuationPower, Opts(0.01, 0.0, 16.0));
         }
+
+        // Area / shape: physical emitter size (soft speculars, tube streak,
+        // rect softbox). Source Radius is the emitter thickness, not the reach.
+        rows.SubHeading("Shape");
+        if (lc.type == LightType::Point || lc.type == LightType::Spot) {
+            rows.Float("Source Radius", "insp.lsrc", lc.sourceRadius,
+                       Opts(0.005, 0.0, std::nullopt, " m", 3));
+        }
+        if (lc.type == LightType::Tube) {
+            // Box emitter: independent dimensions on the light's local X/Y/Z.
+            rows.Float("Length (X)", "insp.llen", lc.length, Opts(0.02, 0.0, std::nullopt, " m"));
+            rows.Float("Width (Y)", "insp.ltw", lc.rectWidth, Opts(0.02, 0.0, std::nullopt, " m"));
+            rows.Float("Height (Z)", "insp.lth", lc.rectHeight, Opts(0.02, 0.0, std::nullopt, " m"));
+        }
+        if (lc.type == LightType::Rect) {
+            rows.Float("Width", "insp.lrw", lc.rectWidth, Opts(0.02, 0.0, std::nullopt, " m"));
+            rows.Float("Height", "insp.lrh", lc.rectHeight, Opts(0.02, 0.0, std::nullopt, " m"));
+        }
+        // One-sided focuses a radial light into the hemisphere it faces (the
+        // Direction above), so a tube/point light can throw light one way.
+        if (lc.type == LightType::Point || lc.type == LightType::Tube) {
+            rows.Check("One-Sided", "insp.l1sided", lc.oneSided);
+        }
+
         if (lc.type == LightType::Spot) {
             rows.Float("Inner Angle", "insp.lin", lc.innerAngleDeg,
                        Opts(0.2, 0.0, 89.0, "°", 1));
@@ -607,7 +1182,85 @@ void EnsureBuiltinInspectorDrawers() {
     static RegistrationSet builtins = RegisterBuiltinInspectorDrawers(InspectorDrawers());
 }
 
+// --- Multi-object editing helpers -----------------------------------------------
+// Two component payloads are "equal" if their deterministic JSON matches. Cheap
+// and exact for the fixed-shape structs the registry serializes.
+bool PayloadEqual(const SerialValue& a, const SerialValue& b) {
+    return WriteJson(a, false) == WriteJson(b, false);
+}
+
+const SerialValue* FindMember(const SerialValue& object, const std::string& key) {
+    if (!object.IsObject()) return nullptr;
+    for (const auto& [name, value] : object.Members())
+        if (name == key) return &value;
+    return nullptr;
+}
+
+// Copies into `target` only the members of `after` that changed from `before`,
+// leaving every other field of `target` untouched. This is what keeps a
+// multi-edit to one property from overwriting unrelated data on the other
+// selected entities.
+void ApplyChangedMembers(const SerialValue& before, const SerialValue& after, SerialValue& target) {
+    if (!after.IsObject() || !target.IsObject()) return;
+    for (const auto& [name, value] : after.Members()) {
+        const SerialValue* old = FindMember(before, name);
+        if (old && PayloadEqual(*old, value)) continue;  // unchanged this edit
+        target[name] = value;
+    }
+}
+
 }  // namespace
+
+void InspectorPanel::PropagateMultiEdit(Scene& scene, Entity primary,
+                                        const std::vector<Entity>& targets,
+                                        bool suppressPropagation) {
+    // Rebuild the baseline (and skip propagation) whenever the primary or the
+    // set of co-selected entities changes, so a selection change never mirrors
+    // stale edits. While a viewport gizmo drag is manipulating the selection,
+    // propagation is also suppressed: the viewport already moves every selected
+    // actor (and its subtree), so copying the primary's changed members here too
+    // would fight it and flicker the actors and these rows. The baseline still
+    // tracks the moving primary, so no delta is pending when the drag ends.
+    const bool resync = primary != m_multiSnapshotEntity || targets != m_multiSnapshotTargets;
+    m_mixedSections.clear();
+
+    std::unordered_map<std::string, SerialValue> current;
+    for (const ComponentDesc* desc : Components().All()) {
+        if (!desc->has || !desc->write || !desc->has(scene, primary)) continue;
+        SerialValue cur;
+        desc->write(scene, primary, cur);
+
+        if (!resync && !suppressPropagation) {
+            auto prev = m_multiSnapshot.find(desc->id);
+            if (prev != m_multiSnapshot.end() && !PayloadEqual(prev->second, cur)) {
+                for (Entity target : targets) {
+                    if (!scene.IsValid(target) || !desc->has(scene, target) || !desc->read) continue;
+                    SerialValue tp;
+                    desc->write(scene, target, tp);
+                    ApplyChangedMembers(prev->second, cur, tp);
+                    desc->read(scene, target, tp);
+                }
+            }
+        }
+
+        // Mixed-value note: does any co-selected entity hold a different value?
+        for (Entity target : targets) {
+            if (!scene.IsValid(target) || !desc->has(scene, target)) continue;
+            SerialValue tp;
+            desc->write(scene, target, tp);
+            if (!PayloadEqual(cur, tp)) {
+                m_mixedSections[desc->id] = true;
+                break;
+            }
+        }
+
+        current[desc->id] = std::move(cur);
+    }
+
+    m_multiSnapshot = std::move(current);
+    m_multiSnapshotEntity = primary;
+    m_multiSnapshotTargets = targets;
+}
 
 RegistrationSet RegisterBuiltinInspectorDrawers(InspectorDrawerRegistry& registry) {
     RegistrationSet set;
@@ -623,7 +1276,13 @@ RegistrationSet RegisterBuiltinInspectorDrawers(InspectorDrawerRegistry& registr
     set.Add(registry.Register(std::move(prefabLink)));
     set.Add(registry.Register(EngineDrawer("Transform", DrawTransform)));
     set.Add(registry.Register(EngineDrawer("MeshRenderer", DrawMeshRenderer)));
+    set.Add(registry.Register(EngineDrawer("AnimationPlayer", DrawAnimationPlayer)));
+    set.Add(registry.Register(EngineDrawer("AnimationBlueprint", DrawAnimationBlueprint)));
+    set.Add(registry.Register(EngineDrawer("XGraph", DrawXGraph)));
+    set.Add(registry.Register(EngineDrawer("CharacterController", DrawCharacterController)));
     set.Add(registry.Register(EngineDrawer("Camera", DrawCamera)));
+    set.Add(registry.Register(EngineDrawer("Canvas", DrawCanvas)));
+    set.Add(registry.Register(EngineDrawer("LumeX", DrawLumeX)));
     set.Add(registry.Register(EngineDrawer("Light", DrawLight)));
     set.Add(registry.Register(EngineDrawer("Environment", DrawEnvironment)));
     set.Add(registry.Register(EngineDrawer("PostProcess", DrawPostProcess)));
@@ -632,7 +1291,8 @@ RegistrationSet RegisterBuiltinInspectorDrawers(InspectorDrawerRegistry& registr
 
 InspectorPanel::InspectorPanel() { EnsureBuiltinInspectorDrawers(); }
 
-std::vector<Slate::MenuEntry> InspectorPanel::BuildAddComponentMenu(Scene* scene, Entity e) {
+std::vector<Slate::MenuEntry> InspectorPanel::BuildAddComponentMenu(
+    Scene* scene, Entity e, std::function<void(Entity, const std::string&, int)> onAdd) {
     const UnresolvedComponents* kept =
         scene->IsValid(e) ? scene->Registry().try_get<UnresolvedComponents>(e) : nullptr;
 
@@ -673,10 +1333,12 @@ std::vector<Slate::MenuEntry> InspectorPanel::BuildAddComponentMenu(Scene* scene
                 o.enabled = blocked.empty();
                 o.tooltip = blocked.empty() ? tooltip : blocked;
                 b.AddEntry(label, IconByName(icon),
-                           [scene, e, id, variant] {
+                           [scene, e, id, variant, onAdd] {
                                const ComponentDesc* desc = Components().Find(id);
                                if (!desc || !scene->IsValid(e) || desc->has(*scene, e)) return;
-                               if (variant == SIZE_MAX) {
+                               if (onAdd) {
+                                   onAdd(e, id, variant == SIZE_MAX ? -1 : static_cast<int>(variant));
+                               } else if (variant == SIZE_MAX) {
                                    desc->add(*scene, e);
                                } else if (variant < desc->variants.size()) {
                                    desc->variants[variant].apply(*scene, e);
@@ -699,17 +1361,19 @@ std::vector<Slate::MenuEntry> InspectorPanel::BuildAddComponentMenu(Scene* scene
     return b.Build();
 }
 
-std::vector<Slate::MenuEntry> InspectorPanel::BuildComponentMenu(Scene* scene, Entity e,
-                                                                 const ComponentDesc& desc) {
+std::vector<Slate::MenuEntry> InspectorPanel::BuildComponentMenu(
+    Scene* scene, Entity e, const ComponentDesc& desc,
+    std::function<void(Entity, const std::string&)> onRemove,
+    std::function<void(Entity, const std::string&)> onReset) {
     using Slate::Icon;
     const std::string id = desc.id;
-    auto apply = [scene, e, id](bool remove) {
+    auto apply = [scene, e, id, onRemove, onReset](bool remove) {
         const ComponentDesc* d = Components().Find(id);
         if (!d || !scene->IsValid(e) || !d->has(*scene, e)) return;
         if (remove) {
-            d->remove(*scene, e);
+            if (onRemove) onRemove(e, id); else d->remove(*scene, e);
         } else {
-            d->reset(*scene, e);
+            if (onReset) onReset(e, id); else d->reset(*scene, e);
         }
     };
 
@@ -801,6 +1465,18 @@ void InspectorPanel::Draw(Slate::Context& ui, const Slate::Rect& body, PanelCont
     }
     Scene& scene = *ctx.scene;
     auto& reg = scene.Registry();
+
+    // Multi-object editing: the entities selected alongside the primary one.
+    // Edits to a shared component on the primary mirror to these (per changed
+    // property). Empty for a single selection, so the single-select path below
+    // is unchanged.
+    std::vector<Entity> multiTargets;
+    if (ctx.selection) {
+        for (Entity e : *ctx.selection)
+            if (e != selected && scene.IsValid(e)) multiTargets.push_back(e);
+    }
+    PropagateMultiEdit(scene, selected, multiTargets, ctx.gizmoDragging);
+
     const f32 x = body.x + 12.0f;
     f32 y = body.y + 12.0f;
     const f32 w = body.w - 24.0f;
@@ -809,15 +1485,18 @@ void InspectorPanel::Draw(Slate::Context& ui, const Slate::Rect& body, PanelCont
     const u64 addId = RowId("insp.addcomp", selected);
     const Rect addBtn{body.Right() - 84.0f, y, 72.0f, 24.0f};
     const NameComponent* name = reg.try_get<NameComponent>(selected);
-    ui.Heading({x, y, addBtn.x - x - 8.0f, 24}, name ? name->name : std::string("(unnamed)"),
-               t.text);
+    std::string headTitle = name ? name->name : std::string("(unnamed)");
+    if (!multiTargets.empty())
+        headTitle += "   (+" + std::to_string(multiTargets.size()) + " more)";
+    ui.Heading({x, y, addBtn.x - x - 8.0f, 24}, headTitle, t.text);
     if (ui.IconTextButton(addId, addBtn, Slate::Icon::Plus, "Add", t.success,
                           ui.IsMenuOpen(addId), 19.0f)) {
         Slate::MenuOptions opts;
         opts.searchable = true;
         opts.searchHint = "Search components";
         opts.minWidth = 240.0f;
-        ui.OpenMenuBelow(addId, addBtn, BuildAddComponentMenu(ctx.scene, selected), opts);
+        ui.OpenMenuBelow(addId, addBtn,
+                         BuildAddComponentMenu(ctx.scene, selected, ctx.onAddComponent), opts);
     }
     ui.Tooltip(addId ^ 0x71Full, addBtn,
                "Add Component\nAttach a new component to the selected actor. "
@@ -894,13 +1573,17 @@ void InspectorPanel::Draw(Slate::Context& ui, const Slate::Rect& body, PanelCont
         DrawSectionHeader(ui, ctx, body, y, x, w,
                           overridden ? desc->displayName + "   (overrides prefab)" : desc->displayName,
                           Slate::Context::ID("insp.section." + desc->id) ^ 0x5EC7ull,
-                          BuildComponentMenu(ctx.scene, selected, *desc),
+                          BuildComponentMenu(ctx.scene, selected, *desc, ctx.onRemoveComponent,
+                                             ctx.onResetComponent),
                           overridden ? Slate::Color::RGB(98, 168, 255) : t.accent);
         InspectorRows rows(ui, ctx, scene, selected, x, y, w, m_pickers);
         rows.panelLeft = body.x;
         rows.panelRight = body.Right();
         rows.materialSlotRects = &m_slotRects;
         rows.staticMeshRowRect = &m_meshRowRect;
+        // Multi-select: flag components whose values differ across the selection.
+        if (!multiTargets.empty() && m_mixedSections.count(desc->id))
+            rows.Note("Multiple values — editing updates all selected", t.textDim);
         if (drawer) {
             drawer->draw(rows);
         } else {

@@ -1,6 +1,23 @@
 #include "Luma/Scene/ComponentReflection.h"
+#include "Luma/Scene/VolumetricFog.h"
 
 namespace Luma {
+
+template <>
+const TypeInfo<VolumetricFogComponent>& GetTypeInfo<VolumetricFogComponent>() {
+    static const auto info = [] {
+        TypeBuilder<VolumetricFogComponent> b("VolumetricFog");
+        b.Property("enabled", &VolumetricFogComponent::enabled).Category("Fog");
+        b.Property("density", &VolumetricFogComponent::density).Category("Fog").Range(0, 1);
+        b.Property("heightFalloff", &VolumetricFogComponent::heightFalloff).Category("Fog").Range(0, 2);
+        b.Property("scatteringColor", &VolumetricFogComponent::scatteringColor).Category("Scattering").Color();
+        b.Property("anisotropy", &VolumetricFogComponent::anisotropy).Category("Scattering").Range(-0.9, 0.9);
+        b.Property("maxDistance", &VolumetricFogComponent::maxDistance).Category("Rendering").Range(1, 2000);
+        b.Property("steps", &VolumetricFogComponent::steps).Category("Rendering").Range(4, 64);
+        return b.Build();
+    }();
+    return info;
+}
 
 template <>
 const TypeInfo<NameComponent>& GetTypeInfo<NameComponent>() {
@@ -36,11 +53,278 @@ const TypeInfo<MeshRendererComponent>& GetTypeInfo<MeshRendererComponent>() {
             .Enum({"Cube", "Plane", "Sphere", "Cylinder"});
         b.Property("mesh", &MeshRendererComponent::mesh)
             .Category("Mesh")
-            .Tooltip("Static mesh asset (virtual path). Empty draws the primitive shape.");
+            .Tooltip("Mesh asset virtual path. Empty draws the primitive shape.");
+        b.Property("skeletal", &MeshRendererComponent::skeletal)
+            .Category("Mesh")
+            .DisplayName("Skeletal Mesh")
+            .Tooltip("Enable for a skeletal mesh asset so animation playback and skinning are applied.");
+        b.Property("additionalSkeletalMeshes", &MeshRendererComponent::additionalSkeletalMeshes)
+            .Category("Mesh")
+            .DisplayName("Additional Skeletal Meshes")
+            .Tooltip("Other skeletal mesh assets rendered on this actor with the same transform and animation.");
         b.Property("materials", &MeshRendererComponent::materials)
             .Category("Materials")
             .Tooltip("Material overrides, one per mesh section (virtual asset paths; empty = "
                      "the mesh's own material)");
+        b.Property("affectGI", &MeshRendererComponent::affectGI)
+            .Category("Lumenite GI")
+            .DisplayName("Affect GI");
+        b.Property("emissiveGIBoost", &MeshRendererComponent::emissiveGIBoost)
+            .Category("Lumenite GI")
+            .DisplayName("Emissive GI Boost")
+            .Range(0.0, 10.0);
+        return b.Build();
+    }();
+    return info;
+}
+
+template <>
+const TypeInfo<LandscapeAssetBlendComponent>& GetTypeInfo<LandscapeAssetBlendComponent>() {
+    static const TypeInfo<LandscapeAssetBlendComponent> info = [] {
+        TypeBuilder<LandscapeAssetBlendComponent> b("LandscapeAssetBlend");
+        b.Property("distance", &LandscapeAssetBlendComponent::distance)
+            .Category("Blend").DisplayName("Blend Distance")
+            .Tooltip("Vertical gap (metres) over which the blend fades out above the terrain.");
+        b.Property("strength", &LandscapeAssetBlendComponent::strength)
+            .Category("Blend").DisplayName("Blend Strength");
+        b.Property("falloff", &LandscapeAssetBlendComponent::falloff)
+            .Category("Blend").DisplayName("Blend Falloff");
+        b.Property("baseColor", &LandscapeAssetBlendComponent::baseColor)
+            .Category("Channels").DisplayName("Blend Base Color");
+        b.Property("roughness", &LandscapeAssetBlendComponent::roughness)
+            .Category("Channels").DisplayName("Blend Roughness");
+        b.Property("terrainColor", &LandscapeAssetBlendComponent::terrainColor)
+            .Category("Blend").DisplayName("Terrain Color").Color();
+        return b.Build();
+    }();
+    return info;
+}
+
+template <>
+const TypeInfo<LandscapeComponent>& GetTypeInfo<LandscapeComponent>() {
+    static const TypeInfo<LandscapeComponent> info = [] {
+        TypeBuilder<LandscapeComponent> b("Landscape");
+        b.Property("sectionSize", &LandscapeComponent::sectionSize).Category("Landscape").DisplayName("Section Size").Range(7, 255);
+        b.Property("componentsX", &LandscapeComponent::componentsX).Category("Landscape").DisplayName("Components X").Range(1, 64);
+        b.Property("componentsY", &LandscapeComponent::componentsY).Category("Landscape").DisplayName("Components Y").Range(1, 64);
+        b.Property("quadSize", &LandscapeComponent::quadSize).Category("Landscape").DisplayName("Quad Size").Range(0.05, 64.0);
+        b.Property("heightScale", &LandscapeComponent::heightScale).Category("Landscape").DisplayName("Height Scale").Range(1.0, 8192.0);
+        b.Property("gridSize", &LandscapeComponent::gridSize).Category("World Partition").DisplayName("Grid Size").Range(1, 64);
+        b.Property("regionSize", &LandscapeComponent::regionSize).Category("World Partition").DisplayName("Region Size").Range(1, 256);
+        b.Property("streamingDistance", &LandscapeComponent::streamingDistance).Category("World Partition").DisplayName("Streaming Distance").Range(16.0, 100000.0);
+        b.Property("material", &LandscapeComponent::material).Category("Landscape").DisplayName("Landscape Material");
+        b.Property("heightData", &LandscapeComponent::heightData).Category("Height Data");
+        b.Property("layers", &LandscapeComponent::layers).Category("Paint Layers");
+        return b.Build();
+    }();
+    return info;
+}
+
+template <>
+const TypeInfo<AnimationPlayerComponent>& GetTypeInfo<AnimationPlayerComponent>() {
+    static const TypeInfo<AnimationPlayerComponent> info = [] {
+        TypeBuilder<AnimationPlayerComponent> b("AnimationPlayer");
+        b.Property("clip", &AnimationPlayerComponent::clip)
+            .Category("Animation")
+            .Tooltip("Animation clip asset virtual path.");
+        b.Property("playing", &AnimationPlayerComponent::playing).Category("Playback");
+        b.Property("looping", &AnimationPlayerComponent::looping).Category("Playback");
+        b.Property("speed", &AnimationPlayerComponent::speed).Category("Playback").Range(-4.0, 4.0);
+        b.Property("timeSeconds", &AnimationPlayerComponent::timeSeconds)
+            .Category("Playback")
+            .DisplayName("Time (seconds)");
+        b.Property("rootMotion", &AnimationPlayerComponent::rootMotion)
+            .Category("Root Motion")
+            .DisplayName("Root Motion")
+            .Enum({"None", "In Place", "Drive Actor"})
+            .Tooltip("How the clip's hips locomotion is handled. None plays it as "
+                     "authored (a walk clip slides forward in place). In Place strips the "
+                     "travel so it animates on the spot. Drive Actor moves the character by it.");
+        return b.Build();
+    }();
+    return info;
+}
+
+template <>
+const TypeInfo<AnimationBlueprintComponent>& GetTypeInfo<AnimationBlueprintComponent>() {
+    static const TypeInfo<AnimationBlueprintComponent> info = [] {
+        TypeBuilder<AnimationBlueprintComponent> b("AnimationBlueprint");
+        b.Property("blueprint", &AnimationBlueprintComponent::blueprint)
+            .Category("Animation")
+            .DisplayName("Animation Blueprint")
+            .Tooltip("Animation Blueprint asset virtual path.");
+        b.Property("playing", &AnimationBlueprintComponent::playing).Category("Playback");
+        b.Property("speed", &AnimationBlueprintComponent::speed).Category("Playback").Range(-4.0, 4.0);
+        return b.Build();
+    }();
+    return info;
+}
+
+template <>
+const TypeInfo<CharacterControllerComponent>& GetTypeInfo<CharacterControllerComponent>() {
+    static const TypeInfo<CharacterControllerComponent> info = [] {
+        TypeBuilder<CharacterControllerComponent> b("CharacterController");
+        b.Property("playerControlled", &CharacterControllerComponent::playerControlled)
+            .Category("Input").DisplayName("Player Controlled");
+        b.Property("moveSpeed", &CharacterControllerComponent::moveSpeed)
+            .Category("Movement").DisplayName("Move Speed").Range(0.0, 30.0);
+        b.Property("speedParameter", &CharacterControllerComponent::speedParameter)
+            .Category("Animation").DisplayName("Speed Parameter");
+        b.Property("movingParameter", &CharacterControllerComponent::movingParameter)
+            .Category("Animation").DisplayName("Moving Parameter");
+        return b.Build();
+    }();
+    return info;
+}
+
+template <>
+const TypeInfo<NavMeshBoundsVolumeComponent>& GetTypeInfo<NavMeshBoundsVolumeComponent>() {
+    static const TypeInfo<NavMeshBoundsVolumeComponent> info = [] {
+        TypeBuilder<NavMeshBoundsVolumeComponent> b("NavMeshBoundsVolume");
+        b.Property("boundsExtent", &NavMeshBoundsVolumeComponent::boundsExtent).Category("Navigation").DisplayName("Bounds Extent");
+        b.Property("enabled", &NavMeshBoundsVolumeComponent::enabled).Category("Navigation");
+        b.Property("buildOnLoad", &NavMeshBoundsVolumeComponent::buildOnLoad).Category("Generation").DisplayName("Build On Load");
+        b.Property("autoRebuild", &NavMeshBoundsVolumeComponent::autoRebuild).Category("Generation").DisplayName("Auto Rebuild");
+        b.Property("cellSize", &NavMeshBoundsVolumeComponent::cellSize).Category("Generation").Range(0.05, 10.0);
+        b.Property("agentRadius", &NavMeshBoundsVolumeComponent::agentRadius).Category("Agent").Range(0.01, 10.0);
+        b.Property("agentHeight", &NavMeshBoundsVolumeComponent::agentHeight).Category("Agent").Range(0.01, 20.0);
+        b.Property("maxStepHeight", &NavMeshBoundsVolumeComponent::maxStepHeight).Category("Agent").DisplayName("Max Step Height").Range(0.0, 5.0);
+        b.Property("maxWalkableSlopeDegrees", &NavMeshBoundsVolumeComponent::maxWalkableSlopeDegrees).Category("Agent").Range(0.0, 89.0);
+        b.Property("showBounds", &NavMeshBoundsVolumeComponent::showBounds).Category("Debug");
+        b.Property("showNavigationMesh", &NavMeshBoundsVolumeComponent::showNavigationMesh).Category("Debug");
+        return b.Build();
+    }(); return info;
+}
+
+template <>
+const TypeInfo<NavigationModifierComponent>& GetTypeInfo<NavigationModifierComponent>() {
+    static const TypeInfo<NavigationModifierComponent> info = [] { TypeBuilder<NavigationModifierComponent> b("NavigationModifier");
+        b.Property("boundsExtent", &NavigationModifierComponent::boundsExtent).Category("Navigation").DisplayName("Bounds Extent");
+        b.Property("enabled", &NavigationModifierComponent::enabled).Category("Navigation");
+        b.Property("excludeFromNavigation", &NavigationModifierComponent::excludeFromNavigation).Category("Navigation").DisplayName("Exclude From Navigation");
+        b.Property("traversalCostMultiplier", &NavigationModifierComponent::traversalCostMultiplier).Category("Cost").Range(0.01, 100.0);
+        b.Property("enteringCost", &NavigationModifierComponent::enteringCost).Category("Cost").Range(0.0, 10000.0); return b.Build(); }(); return info;
+}
+
+template <>
+const TypeInfo<NavigationObstacleComponent>& GetTypeInfo<NavigationObstacleComponent>() {
+    static const TypeInfo<NavigationObstacleComponent> info = [] { TypeBuilder<NavigationObstacleComponent> b("NavigationObstacle");
+        b.Property("boundsExtent", &NavigationObstacleComponent::boundsExtent).Category("Obstacle").DisplayName("Bounds Extent");
+        b.Property("enabled", &NavigationObstacleComponent::enabled).Category("Obstacle");
+        b.Property("dynamicObstacle", &NavigationObstacleComponent::dynamicObstacle).Category("Runtime").DisplayName("Dynamic Obstacle");
+        b.Property("carveNavigation", &NavigationObstacleComponent::carveNavigation).Category("Runtime").DisplayName("Carve Navigation");
+        b.Property("updateInterval", &NavigationObstacleComponent::updateInterval).Category("Runtime").Range(0.01, 60.0); return b.Build(); }(); return info;
+}
+
+template <>
+const TypeInfo<NavigationLinkComponent>& GetTypeInfo<NavigationLinkComponent>() {
+    static const TypeInfo<NavigationLinkComponent> info = [] { TypeBuilder<NavigationLinkComponent> b("NavigationLink");
+        b.Property("startOffset", &NavigationLinkComponent::startOffset).Category("Link").DisplayName("Start Offset");
+        b.Property("endOffset", &NavigationLinkComponent::endOffset).Category("Link").DisplayName("End Offset");
+        b.Property("enabled", &NavigationLinkComponent::enabled).Category("Link");
+        b.Property("bidirectional", &NavigationLinkComponent::bidirectional).Category("Link").DisplayName("Bidirectional");
+        b.Property("traversalCost", &NavigationLinkComponent::traversalCost).Category("Link").Range(0.001, 100000.0); return b.Build(); }(); return info;
+}
+
+template <>
+const TypeInfo<NavigationAgentComponent>& GetTypeInfo<NavigationAgentComponent>() {
+    static const TypeInfo<NavigationAgentComponent> info = [] { TypeBuilder<NavigationAgentComponent> b("NavigationAgent");
+        b.Property("agentRadius", &NavigationAgentComponent::agentRadius).Category("Agent").Range(0.01, 10.0);
+        b.Property("agentHeight", &NavigationAgentComponent::agentHeight).Category("Agent").Range(0.01, 20.0);
+        b.Property("maxStepHeight", &NavigationAgentComponent::maxStepHeight).Category("Agent").Range(0.0, 5.0);
+        b.Property("maxWalkableSlopeDegrees", &NavigationAgentComponent::maxWalkableSlopeDegrees).Category("Agent").Range(0.0, 89.0);
+        b.Property("maxMovementSpeed", &NavigationAgentComponent::maxMovementSpeed).Category("Movement").Range(0.0, 100.0);
+        b.Property("acceleration", &NavigationAgentComponent::acceleration).Category("Movement").Range(0.0, 1000.0);
+        b.Property("deceleration", &NavigationAgentComponent::deceleration).Category("Movement").Range(0.0, 1000.0);
+        b.Property("turnSpeed", &NavigationAgentComponent::turnSpeed).Category("Movement").Range(0.0, 3600.0);
+        b.Property("acceptanceRadius", &NavigationAgentComponent::acceptanceRadius).Category("Movement").Range(0.0, 10.0);
+        b.Property("allowPartialPath", &NavigationAgentComponent::allowPartialPath).Category("Movement").DisplayName("Allow Partial Path");
+        b.Property("autoRepath", &NavigationAgentComponent::autoRepath).Category("Movement").DisplayName("Auto Repath");
+        b.Property("repathInterval", &NavigationAgentComponent::repathInterval).Category("Movement").Range(0.01, 60.0);
+        b.Property("enableAvoidance", &NavigationAgentComponent::enableAvoidance).Category("Avoidance");
+        b.Property("avoidanceRadius", &NavigationAgentComponent::avoidanceRadius).Category("Avoidance").Range(0.0, 20.0);
+        b.Property("avoidancePriority", &NavigationAgentComponent::avoidancePriority).Category("Avoidance").Range(0.0, 1.0); return b.Build(); }(); return info;
+}
+
+template <>
+const TypeInfo<PathFollowingComponent>& GetTypeInfo<PathFollowingComponent>() {
+    static const TypeInfo<PathFollowingComponent> info = [] { TypeBuilder<PathFollowingComponent> b("PathFollowing");
+        b.Property("paused", &PathFollowingComponent::paused).Category("Path Following");
+        b.Property("stuckTimeout", &PathFollowingComponent::stuckTimeout).Category("Path Following").Range(0.1, 120.0); return b.Build(); }(); return info;
+}
+
+template <>
+const TypeInfo<SkeletonJointComponent>& GetTypeInfo<SkeletonJointComponent>() {
+    static const TypeInfo<SkeletonJointComponent> info = [] {
+        TypeBuilder<SkeletonJointComponent> b("SkeletonJoint");
+        b.Property("skeletonAsset", &SkeletonJointComponent::skeletonAsset)
+            .Category("Skeleton")
+            .DisplayName("Skeleton Asset");
+        b.Property("jointIndex", &SkeletonJointComponent::jointIndex)
+            .Category("Skeleton")
+            .DisplayName("Joint Index");
+        b.Property("overrideAnimation", &SkeletonJointComponent::overrideAnimation)
+            .Category("Skeleton")
+            .DisplayName("Override Animation")
+            .Tooltip("Use this joint's Transform instead of its sampled animation pose.");
+        return b.Build();
+    }();
+    return info;
+}
+
+template <>
+const TypeInfo<CanvasComponent>& GetTypeInfo<CanvasComponent>() {
+    static const TypeInfo<CanvasComponent> info = [] {
+        TypeBuilder<CanvasComponent> b("Canvas");
+        b.Property("asset", &CanvasComponent::asset)
+            .Category("Canvas")
+            .DisplayName("Canvas Asset")
+            .Tooltip("Virtual path to the .lcanvas asset. Empty keeps an unsaved authoring document.");
+        b.Property("renderMode", &CanvasComponent::renderMode)
+            .Category("Rendering")
+            .DisplayName("Render Mode")
+            .Enum({"Screen Space Overlay", "Screen Space Camera", "World Space"});
+        b.Property("targetCamera", &CanvasComponent::targetCamera)
+            .Category("Rendering")
+            .DisplayName("Target Camera");
+        b.Property("scaleMode", &CanvasComponent::scaleMode)
+            .Category("Rendering")
+            .DisplayName("Scale Mode")
+            .Enum({"Constant Pixel Size", "Scale With Screen Size", "Constant Physical Size"});
+        b.Property("sortOrder", &CanvasComponent::sortOrder).Category("Rendering");
+        b.Property("pixelsPerUnit", &CanvasComponent::pixelsPerUnit)
+            .Category("Rendering").DisplayName("Pixels Per Unit").Range(0.01, 10000.0);
+        b.Property("lifetime", &CanvasComponent::lifetime)
+            .Category("Lifecycle")
+            .Enum({"Scene", "Owner", "Persistent"});
+        b.Property("instantiateOnStart", &CanvasComponent::instantiateOnStart).Category("Lifecycle");
+        b.Property("visibleOnStart", &CanvasComponent::visibleOnStart).Category("Lifecycle");
+        b.Property("updateWhilePaused", &CanvasComponent::updateWhilePaused).Category("Lifecycle");
+        b.Property("inputPolicy", &CanvasComponent::inputPolicy)
+            .Category("Input")
+            .Enum({"Pass Through", "Receive", "Block Gameplay"});
+        return b.Build();
+    }();
+    return info;
+}
+
+template <>
+const TypeInfo<XGraphComponent>& GetTypeInfo<XGraphComponent>() {
+    static const TypeInfo<XGraphComponent> info = [] {
+        TypeBuilder<XGraphComponent> b("XGraph");
+        b.Property("graph", &XGraphComponent::graph)
+            .Category("Script")
+            .DisplayName("XGraph Blueprint")
+            .Tooltip("XGraph Blueprint asset virtual path. Empty runs nothing.");
+        b.Property("enabled", &XGraphComponent::enabled).Category("Execution");
+        b.Property("runOnBeginPlay", &XGraphComponent::runOnBeginPlay)
+            .Category("Execution")
+            .DisplayName("Run On Begin Play")
+            .Tooltip("Fire the graph's BeginPlay entry points when play starts.");
+        b.Property("runOnTick", &XGraphComponent::runOnTick)
+            .Category("Execution")
+            .DisplayName("Run On Tick")
+            .Tooltip("Fire the graph's Tick entry points every simulated frame.");
         return b.Build();
     }();
     return info;
@@ -71,7 +355,7 @@ const TypeInfo<LightComponent>& GetTypeInfo<LightComponent>() {
         TypeBuilder<LightComponent> b("Light");
         b.Property("type", &LightComponent::type)
             .Category("Light")
-            .Enum({"Directional", "Point", "Spot", "Tube"});
+            .Enum({"Directional", "Point", "Spot", "Tube", "Rect"});
         b.Property("color", &LightComponent::color).Category("Light").Color();
         b.Property("intensity", &LightComponent::intensity)
             .Category("Light")
@@ -99,6 +383,17 @@ const TypeInfo<LightComponent>& GetTypeInfo<LightComponent>() {
         b.Property("length", &LightComponent::length)
             .Category("Attenuation")
             .Range(0.1, 20.0);
+        // Area / Shape (LTC area lights)
+        b.Property("sourceRadius", &LightComponent::sourceRadius)
+            .Category("Area / Shape")
+            .Range(0.0, 10.0);
+        b.Property("rectWidth", &LightComponent::rectWidth)
+            .Category("Area / Shape")
+            .Range(0.0, 50.0);
+        b.Property("rectHeight", &LightComponent::rectHeight)
+            .Category("Area / Shape")
+            .Range(0.0, 50.0);
+        b.Property("oneSided", &LightComponent::oneSided).Category("Area / Shape");
         // Shadows
         b.Property("castShadows", &LightComponent::castShadows).Category("Shadows");
         b.Property("shadowMapSize", &LightComponent::shadowMapSize)
@@ -122,6 +417,14 @@ const TypeInfo<LightComponent>& GetTypeInfo<LightComponent>() {
         b.Property("cascadeSplitLambda", &LightComponent::cascadeSplitLambda)
             .Category("Shadows")
             .Range(0.0, 1.0);
+        // Lumenite GI
+        b.Property("affectGI", &LightComponent::affectGI)
+            .Category("Lumenite GI")
+            .DisplayName("Affect GI");
+        b.Property("indirectLightingIntensity", &LightComponent::indirectLightingIntensity)
+            .Category("Lumenite GI")
+            .DisplayName("Indirect Intensity")
+            .Range(0.0, 10.0);
         return b.Build();
     }();
     return info;
@@ -239,77 +542,14 @@ const TypeInfo<PostProcessComponent>& GetTypeInfo<PostProcessComponent>() {
             .Category("FilmGrain");
         b.Property("filmGrainIntensity", &PostProcessComponent::filmGrainIntensity)
             .Category("FilmGrain").Range(0.0, 2.0);
-        return b.Build();
-    }();
-    return info;
-}
-
-template <>
-const TypeInfo<RigidBodyComponent>& GetTypeInfo<RigidBodyComponent>() {
-    static const TypeInfo<RigidBodyComponent> info = [] {
-        TypeBuilder<RigidBodyComponent> b("RigidBody");
-        b.Property("bodyType", &RigidBodyComponent::bodyType)
-            .Category("Body")
-            .DisplayName("Body Type")
-            .Enum({"Static", "Dynamic", "Kinematic"});
-        b.Property("mass", &RigidBodyComponent::mass).Category("Body").Range(0.0, 10000.0);
-        b.Property("useGravity", &RigidBodyComponent::useGravity).Category("Body");
-        b.Property("gravityScale", &RigidBodyComponent::gravityScale)
-            .Category("Body")
+        // Lumenite GI
+        b.Property("lumeniteGIEnabled", &PostProcessComponent::lumeniteGIEnabled)
+            .Category("Lumenite GI")
+            .DisplayName("Lumenite GI Enabled");
+        b.Property("lumeniteIndirectIntensity", &PostProcessComponent::lumeniteIndirectIntensity)
+            .Category("Lumenite GI")
+            .DisplayName("Indirect Intensity")
             .Range(0.0, 10.0);
-        b.Property("linearDamping", &RigidBodyComponent::linearDamping)
-            .Category("Damping")
-            .Range(0.0, 10.0);
-        b.Property("angularDamping", &RigidBodyComponent::angularDamping)
-            .Category("Damping")
-            .Range(0.0, 10.0);
-        b.Property("initialLinearVelocity", &RigidBodyComponent::initialLinearVelocity)
-            .Category("Initial Velocity");
-        b.Property("initialAngularVelocity", &RigidBodyComponent::initialAngularVelocity)
-            .Category("Initial Velocity");
-        b.Property("freezePositionX", &RigidBodyComponent::freezePositionX).Category("Constraints");
-        b.Property("freezePositionY", &RigidBodyComponent::freezePositionY).Category("Constraints");
-        b.Property("freezePositionZ", &RigidBodyComponent::freezePositionZ).Category("Constraints");
-        b.Property("freezeRotationX", &RigidBodyComponent::freezeRotationX).Category("Constraints");
-        b.Property("freezeRotationY", &RigidBodyComponent::freezeRotationY).Category("Constraints");
-        b.Property("freezeRotationZ", &RigidBodyComponent::freezeRotationZ).Category("Constraints");
-        return b.Build();
-    }();
-    return info;
-}
-
-template <>
-const TypeInfo<ColliderComponent>& GetTypeInfo<ColliderComponent>() {
-    static const TypeInfo<ColliderComponent> info = [] {
-        TypeBuilder<ColliderComponent> b("Collider");
-        b.Property("shape", &ColliderComponent::shape)
-            .Category("Shape")
-            .Enum({"Box", "Sphere", "Capsule", "Convex"});
-        b.Property("halfExtents", &ColliderComponent::halfExtents)
-            .Category("Shape")
-            .Tooltip("Box half extents on each local axis.");
-        b.Property("radius", &ColliderComponent::radius)
-            .Category("Shape")
-            .Range(0.0, 1000.0)
-            .Tooltip("Sphere/Capsule radius.");
-        b.Property("halfHeight", &ColliderComponent::halfHeight)
-            .Category("Shape")
-            .Range(0.0, 1000.0)
-            .Tooltip("Capsule segment half length along local Y.");
-        b.Property("offset", &ColliderComponent::offset)
-            .Category("Shape")
-            .Tooltip("Shape offset from the entity origin.");
-        b.Property("convexPoints", &ColliderComponent::convexPoints)
-            .Category("Shape")
-            .Tooltip("Convex hull vertices (local space). Empty uses the box corners.");
-        b.Property("friction", &ColliderComponent::friction)
-            .Category("Material")
-            .Range(0.0, 2.0);
-        b.Property("restitution", &ColliderComponent::restitution)
-            .Category("Material")
-            .Range(0.0, 1.0)
-            .Tooltip("Bounciness: 0 = inelastic, 1 = fully elastic.");
-        b.Property("isTrigger", &ColliderComponent::isTrigger).Category("Material");
         return b.Build();
     }();
     return info;

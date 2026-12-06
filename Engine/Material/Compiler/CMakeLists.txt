@@ -15,7 +15,8 @@ add_library(LumaMaterialCompiler ${LUMA_LIBRARY_TYPE}
     src/Expressions/ConstantsParameters.cpp
     src/Expressions/Math.cpp
     src/Expressions/TextureCoordinates.cpp
-    src/Expressions/Utility.cpp)
+    src/Expressions/Utility.cpp
+    src/Expressions/Landscape.cpp)
 
 add_library(Luma::MaterialCompiler ALIAS LumaMaterialCompiler)
 

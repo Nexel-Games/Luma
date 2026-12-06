@@ -106,8 +106,9 @@ private:
 // first access (through RegisterBuiltinComponents, like any other client).
 ComponentRegistry& Components();
 
-// Registers the 7 built-in components (Name, Transform, MeshRenderer, Camera,
-// Light, Environment, PostProcess) into `registry`, in that order. The returned
+// Registers the built-in components (Name, Transform, MeshRenderer,
+// AnimationPlayer, SkeletonJoint, Camera, Light, Environment, PostProcess) into `registry`.
+// The returned
 // set owns the registrations.
 RegistrationSet RegisterBuiltinComponents(ComponentRegistry& registry);
 

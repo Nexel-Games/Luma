@@ -5,6 +5,7 @@
 #include "Luma/Slate/Icons.h"
 
 #include <algorithm>
+#include <cctype>
 #include <fstream>
 #include <sstream>
 
@@ -29,9 +30,20 @@ std::string LowerExt(const std::filesystem::path& path) {
     return ext;
 }
 
+std::string NormalizeAssetReference(std::string value) {
+    std::replace(value.begin(), value.end(), '\\', '/');
+    std::transform(value.begin(), value.end(), value.begin(), [](unsigned char c) {
+        return static_cast<char>(std::tolower(c));
+    });
+    return value;
+}
+
 const char* KindTitle(Import::NodeKind kind) {
     switch (kind) {
         case Import::NodeKind::Mesh: return "Meshes";
+        case Import::NodeKind::SkeletalMesh: return "Skeletal Meshes";
+        case Import::NodeKind::Skeleton: return "Skeletons";
+        case Import::NodeKind::AnimationClip: return "Animation Clips";
         case Import::NodeKind::Material: return "Materials";
         case Import::NodeKind::Texture: return "Textures";
         case Import::NodeKind::Sound: return "Sounds";
@@ -50,6 +62,9 @@ bool FullyInside(const Slate::Rect& row, const Slate::Rect& panel) {
 Slate::Icon KindIcon(Import::NodeKind kind) {
     switch (kind) {
         case Import::NodeKind::Mesh: return Slate::Icon::StaticMesh;
+        case Import::NodeKind::SkeletalMesh: return Slate::Icon::StaticMesh;
+        case Import::NodeKind::Skeleton: return Slate::Icon::File;
+        case Import::NodeKind::AnimationClip: return Slate::Icon::File;
         case Import::NodeKind::Material: return Slate::Icon::Sphere;
         case Import::NodeKind::Texture: return Slate::Icon::Image;
         case Import::NodeKind::Sound: return Slate::Icon::Sound;
@@ -129,6 +144,9 @@ void ImportDialog::Apply(Import::ImportScene& scene, const std::vector<Import::N
 std::string ImportDialog::CategoryFor(Import::NodeKind kind) {
     switch (kind) {
         case Import::NodeKind::Mesh: return "Meshes";
+        case Import::NodeKind::SkeletalMesh: return "Meshes";
+        case Import::NodeKind::Skeleton: return "Meshes";
+        case Import::NodeKind::AnimationClip: return "Animations";
         case Import::NodeKind::Material: return "Materials";
         case Import::NodeKind::Texture: return "Textures";
         case Import::NodeKind::Sound: return "Audio";
@@ -137,10 +155,12 @@ std::string ImportDialog::CategoryFor(Import::NodeKind kind) {
     return "Common";
 }
 
-bool ImportDialog::ShowCategory(const std::string& category, int meshes, int textures, int sounds) {
+bool ImportDialog::ShowCategory(const std::string& category, int meshes, int textures, int sounds,
+                                int animations) {
     if (category == "Meshes" || category == "Materials") return meshes > 0;
     if (category == "Textures") return textures > 0;
     if (category == "Audio") return sounds > 0;
+    if (category == "Animations") return animations > 0;
     return true;
 }
 
@@ -148,7 +168,9 @@ std::vector<ImportDialog::Row> ImportDialog::BuildRows() const {
     std::vector<Row> rows;
     if (m_session == nullptr) return rows;
     const Import::ImportScene& scene = m_session->Scene();
-    const Import::NodeKind kinds[] = {Import::NodeKind::Mesh, Import::NodeKind::Material,
+    const Import::NodeKind kinds[] = {Import::NodeKind::Mesh, Import::NodeKind::SkeletalMesh,
+                                      Import::NodeKind::AnimationClip,
+                                      Import::NodeKind::Material,
                                       Import::NodeKind::Texture, Import::NodeKind::Sound};
     for (Import::NodeId id = 0; id < scene.nodes.size(); ++id) {
         const Import::ImportNode& node = scene.nodes[id];
@@ -345,10 +367,12 @@ ImportDialog::Action ImportDialog::Draw(Slate::Context& ui, f32 screenW, f32 scr
     int meshes = 0;
     int textures = 0;
     int sounds = 0;
+    int animations = 0;
     for (const Import::ImportNode& node : m_session->Scene().nodes) {
-        if (node.kind == Import::NodeKind::Mesh) ++meshes;
+        if (node.kind == Import::NodeKind::Mesh || node.kind == Import::NodeKind::SkeletalMesh) ++meshes;
         else if (node.kind == Import::NodeKind::Texture) ++textures;
         else if (node.kind == Import::NodeKind::Sound) ++sounds;
+        else if (node.kind == Import::NodeKind::AnimationClip) ++animations;
     }
 
     f32 bodyY = content.y + kHeaderH;
@@ -446,7 +470,7 @@ ImportDialog::Action ImportDialog::Draw(Slate::Context& ui, f32 screenW, f32 scr
     for (Import::SettingsBlock* block : blocks) {
         if (block->Fields().empty()) continue;
         const std::string category = block->Fields().front().category;
-        if (!ShowCategory(category, meshes, textures, sounds)) continue;
+        if (!ShowCategory(category, meshes, textures, sounds, animations)) continue;
         auto fields = visibleFields(*block);
         contentY += kCatH + static_cast<f32>(fields.size()) * kFieldH;
         shown.push_back({block, std::move(fields)});
@@ -529,6 +553,46 @@ ImportDialog::Action ImportDialog::Draw(Slate::Context& ui, f32 screenW, f32 scr
                     break;
                 }
                 case Import::FieldType::String: {
+                    if (category == "Animations" && field.key == "skeletonAsset") {
+                        std::vector<std::string> labels{"Use Source Skeleton"};
+                        std::vector<std::string> paths{std::string{}};
+                        labels.reserve(m_skeletonAssets.size() + 2);
+                        paths.reserve(m_skeletonAssets.size() + 2);
+                        for (const SkeletonAssetOption& asset : m_skeletonAssets) {
+                            labels.push_back(asset.label + "  (" + asset.path + ")");
+                            paths.push_back(asset.path);
+                        }
+                        const std::string current = block.GetString(field.key);
+                        int selected = 0;
+                        auto currentPath = std::find(paths.begin(), paths.end(), current);
+                        if (currentPath != paths.end()) {
+                            selected = static_cast<int>(currentPath - paths.begin());
+                        } else if (!current.empty()) {
+                            const std::string normalizedCurrent = NormalizeAssetReference(current);
+                            for (size_t i = 0; i < m_skeletonAssets.size() && selected == 0; ++i) {
+                                const SkeletonAssetOption& asset = m_skeletonAssets[i];
+                                if (std::any_of(asset.aliases.begin(), asset.aliases.end(),
+                                                [&](const std::string& alias) {
+                                                    return NormalizeAssetReference(alias) == normalizedCurrent;
+                                                })) {
+                                    selected = static_cast<int>(i + 1);
+                                }
+                            }
+                        }
+                        // Persist the resolved skeleton path. This also clears stale mesh or
+                        // unavailable paths so the importer falls back to the source rig.
+                        if (selected >= 0 && selected < static_cast<int>(paths.size()) &&
+                            current != paths[static_cast<size_t>(selected)]) {
+                            block.Set(field.key, paths[static_cast<size_t>(selected)]);
+                        }
+                        const int picked = ui.Combo(id, fieldRect, labels, selected);
+                        if (picked >= 0 && picked < static_cast<int>(paths.size()))
+                            block.Set(field.key, paths[static_cast<size_t>(picked)]);
+                        ui.Tooltip(id ^ 0x5A11u, fieldRect,
+                                   current.empty() ? "Use the skeleton included with this import."
+                                                  : current);
+                        break;
+                    }
                     std::string value = block.GetString(field.key);
                     if (ui.EditableText(id, fieldRect, value).changed) block.Set(field.key, value);
                     break;
