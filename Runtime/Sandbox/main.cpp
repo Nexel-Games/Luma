@@ -31,6 +31,17 @@
 #include "Luma/Project/Project.h"
 #include "Luma/VFS/Path.h"
 #include "Luma/VFS/VFS.h"
+#include "Luma/Asset/LumaTextureFormat.h"
+#include "Luma/Scene/Scene.h"
+#include "Luma/UI/CanvasAsset.h"
+#include "Luma/UI/CanvasRenderer.h"
+#include "Luma/UI/RuntimeFontProvider.h"
+#include "Luma/UI/Scene/CanvasSceneRegistration.h"
+#include "Luma/UI/Scene/CanvasSceneSystem.h"
+
+#include <fstream>
+#include <string_view>
+#include <unordered_map>
 
 #include "SandboxLayer.h"
 
@@ -214,15 +225,82 @@ int main(int argc, char** argv) {
         CreateVulkanRenderer(*window, rendererConfig);
     renderer->SetClearColor(ClearColor{0.10f, 0.12f, 0.16f, 1.0f});
 
+    // Current drawable size, kept in step with the window so screen-space UI
+    // canvases are laid out against the real viewport each frame.
+    u32 viewportW = spec.width;
+    u32 viewportH = spec.height;
+
     // Route events to the app, and feed resizes to the renderer.
-    window->SetEventCallback([&app, &renderer](Event& e) {
+    window->SetEventCallback([&app, &renderer, &viewportW, &viewportH](Event& e) {
         app.OnEvent(e);
         EventDispatcher dispatcher(e);
-        dispatcher.Dispatch<WindowResizeEvent>([&renderer](WindowResizeEvent& r) {
+        dispatcher.Dispatch<WindowResizeEvent>([&](WindowResizeEvent& r) {
             renderer->OnResize(r.Width(), r.Height());
+            viewportW = r.Width();
+            viewportH = r.Height();
             return false;
         });
     });
+
+    // --- Runtime UI: screen-space Canvas rendering -------------------------
+    // The CanvasSceneSystem instantiates screen-space CanvasComponents when play
+    // begins; this app resolves their assets, textures and fonts and submits the
+    // built geometry through Renderer::DrawUI each frame.
+    UI::RuntimeFontProvider canvasFonts(*renderer,
+        [&assetPaths, &vfs](std::string_view asset) -> std::filesystem::path {
+            if (asset.empty()) {
+                return vfs.TryResolve(VFS::Path(VFS::Root::Content,
+                           "Editor/Fonts/RedHatDisplay/RedHatDisplay-VariableFont_wght.ttf"))
+                    .value_or(std::filesystem::path{});
+            }
+            return assetPaths.ToFile(asset, {"ttf", "otf"}).value_or(std::filesystem::path{});
+        });
+
+    // Loads cooked .ltex textures referenced by canvas images (RGBA8/sRGBA8).
+    // Other source formats are an editor-only convenience and resolve to blank.
+    UI::CanvasRenderer::TextureResolver canvasTexture =
+        [&assetPaths, &renderer, cache = std::unordered_map<std::string, TextureHandle>{}](
+            std::string_view path) mutable -> TextureHandle {
+        if (path.empty()) return 0;
+        const auto file = assetPaths.ToFile(path, {"ltex"});
+        if (!file) return 0;
+        const std::string key = file->generic_string();
+        if (auto it = cache.find(key); it != cache.end()) return it->second;
+        TextureHandle handle = 0;
+        std::ifstream stream(*file, std::ios::binary);
+        LumaTextureHeader header{};
+        if (stream.read(reinterpret_cast<char*>(&header), sizeof(header)) &&
+            std::string_view(header.magic, sizeof(header.magic)) == "LTEX" &&
+            header.version == 1 && header.arraySize == 1 && header.depth == 1 &&
+            header.width > 0 && header.height > 0 && header.width <= 8192 &&
+            header.height <= 8192) {
+            const auto format = static_cast<TextureFormat>(header.format);
+            const auto bytes = static_cast<usize>(header.width) * header.height * 4;
+            if ((format == TextureFormat::RGBA8 || format == TextureFormat::SRGBA8) &&
+                bytes <= header.totalSize) {
+                std::vector<u8> pixels(bytes);
+                if (stream.read(reinterpret_cast<char*>(pixels.data()),
+                                static_cast<std::streamsize>(bytes)))
+                    handle = renderer->CreateTexture(header.width, header.height, pixels.data());
+            }
+        }
+        cache.emplace(key, handle);
+        return handle;
+    };
+
+    CanvasSceneSystem::AssetLoader canvasLoader =
+        [&assetPaths](std::string_view virtualPath) -> std::shared_ptr<const UI::CanvasAsset> {
+        std::string path(virtualPath);
+        if (path.ends_with(".lcanvas")) path.resize(path.size() - 8);
+        const auto file = assetPaths.ToFile(path, {"lcanvas"});
+        if (!file) return nullptr;
+        auto asset = std::make_shared<UI::CanvasAsset>();
+        std::string error;
+        if (!UI::CanvasSerializer::LoadFromFile(*asset, *file, &error)) return nullptr;
+        return asset;
+    };
+    // Join the next play session (must register before SceneRunner::Begin).
+    RegistrationToken canvasSystem = RegisterCanvasSystem(std::move(canvasLoader));
 
     SceneRunner sceneRunner;
     if (project) {
@@ -247,8 +325,17 @@ int main(int argc, char** argv) {
         sceneRunner.Tick(dt.Seconds());
 
         if (renderer->BeginFrame()) {
-            // The runtime renders no UI itself yet; the editor/browser drive
-            // Luma Slate through renderer->DrawUI(). World rendering lands in M3+.
+            // Screen-space HUD/overlay canvases for the active play session.
+            // World rendering lands in M3+; UI composites over the clear color
+            // until then.
+            if (Scene* play = sceneRunner.PlayScene()) {
+                if (CanvasSceneSystem* ui = ActiveCanvasSystem(*play)) {
+                    ui->RenderScreenSpace(*play, *renderer,
+                                          {static_cast<f32>(viewportW),
+                                           static_cast<f32>(viewportH)},
+                                          canvasTexture, &canvasFonts);
+                }
+            }
             renderer->EndFrame();
         }
 

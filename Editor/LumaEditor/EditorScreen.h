@@ -415,6 +415,7 @@ private:
     CanvasEditor::CanvasEditor* VisibleCanvasEditor();
     TextureHandle CanvasPreviewTexture(std::string_view path);
     void DrawWorldSpaceCanvases(Slate::Context& ui, const Slate::Rect& viewport);
+    void DrawScreenSpaceCanvases(Slate::Context& ui, const Slate::Rect& viewport);
     bool BuildSceneCameraPreviewView(Entity camera, Renderer2::DeferredSceneView& out,
                                      u32 width, u32 height, std::string* name);
     bool CreateCanvasAsset(const std::filesystem::path& folder, Entity assignTo = kNullEntity,

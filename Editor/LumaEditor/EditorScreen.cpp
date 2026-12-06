@@ -3851,6 +3851,7 @@ Editor::Panels::PanelContext EditorScreen::BuildPanelContext() {
     ctx.gizmoDragging = m_gizmo.Dragging();
     ctx.drawViewportCanvas = [this](Slate::Context& ui, const Rect& viewport) {
         DrawWorldSpaceCanvases(ui, viewport);
+        DrawScreenSpaceCanvases(ui, viewport);  // HUD/overlays on top of world-space UI
     };
     ctx.onCreateEntity = [this](const std::string& templateId) { CreateActor(templateId); };
     ctx.onSaveScene = [this] { SaveScene(); };

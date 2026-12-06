@@ -4,6 +4,7 @@ add_library(LumaUIRuntime ${LUMA_LIBRARY_TYPE}
     src/CanvasService.cpp
     src/CanvasSerializer.cpp
     src/CanvasRenderer.cpp
+    src/CanvasScreenSpace.cpp
     src/LayoutEngine.cpp
     src/Typography.cpp
     src/RuntimeFontProvider.cpp

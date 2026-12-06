@@ -93,6 +93,8 @@ add_executable(LumaTests
     UI/UIRegistryTests.cpp
     UI/CanvasAssetTests.cpp
     UI/CanvasRuntimeTests.cpp
+    UI/CanvasScreenSpaceTests.cpp
+    UI/CanvasSceneSystemTests.cpp
     UI/LayoutTests.cpp
     UI/RenderingTests.cpp
     UI/TypographyTests.cpp
@@ -346,7 +348,7 @@ target_compile_definitions(LumaTests PRIVATE
 
 # Backend tests drive the Vulkan module's internal classes on a real device.
 target_include_directories(LumaTests PRIVATE ${CMAKE_SOURCE_DIR}/Engine/Rendering/Vulkan/src ${CMAKE_SOURCE_DIR}/ThirdParty/stb ${CMAKE_SOURCE_DIR}/Editor/LumaEditor)
-target_link_libraries(LumaTests PRIVATE Vulkan::Vulkan Luma::Renderer Luma::XGraph Luma::CRXSHEngine Luma::InputEngine Luma::Waterscape Luma::Fluid Luma::Lumenite Luma::ParticleCore Luma::LumeX Luma::LumeXEditor)
+target_link_libraries(LumaTests PRIVATE Vulkan::Vulkan Luma::Renderer Luma::XGraph Luma::CRXSHEngine Luma::InputEngine Luma::Waterscape Luma::Fluid Luma::Lumenite Luma::ParticleCore Luma::LumeX Luma::LumeXEditor Luma::UIScene)
 
 # Luminite RT SDK presence/link test (NRD denoiser + RTXDI ReSTIR).
 if(TARGET NRD)
