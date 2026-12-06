@@ -287,6 +287,19 @@ RegistrationSet RegisterBuiltinComponents(ComponentRegistry& registry) {
         EngineComponent("PostProcess", "Post Process Volume", "Volumes", "Eye",
                         "Bloom, exposure, tone mapping and other camera effects.")));
 
+    ComponentDesc rigidBody = EngineComponent(
+        "RigidBody", "Rigid Body", "Physics", "",
+        "Simulates the entity with the CRXSH physics engine: gravity, collisions "
+        "and forces. Needs a Collider to collide.");
+    rigidBody.outlinerPriority = 15;
+    set.Add(registry.Register<RigidBodyComponent>(std::move(rigidBody)));
+
+    ComponentDesc collider = EngineComponent(
+        "Collider", "Collider", "Physics", "",
+        "A collision shape (box, sphere, capsule or convex). Without a Rigid Body "
+        "it acts as static world geometry.");
+    set.Add(registry.Register<ColliderComponent>(std::move(collider)));
+
     // Prefab instance link (serialized with the scene; not user-addable).
     set.Add(RegisterPrefabLinkComponent(registry));
 

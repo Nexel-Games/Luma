@@ -66,9 +66,10 @@ TEST_CASE("Built-in components are registered in order with their scene keys",
           "[scene][components]") {
     ComponentRegistry reg;
     Luma::RegistrationSet builtins = Luma::RegisterBuiltinComponents(reg);
-    REQUIRE(builtins.Size() == 8);
+    REQUIRE(builtins.Size() == 10);
     REQUIRE(Ids(reg) == std::vector<std::string>{"Name", "Transform", "MeshRenderer", "Camera",
-                                                 "Light", "Environment", "PostProcess", "PrefabLink"});
+                                                 "Light", "Environment", "PostProcess", "RigidBody",
+                                                 "Collider", "PrefabLink"});
     for (const ComponentDesc* d : reg.All()) {
         INFO(d->id);
         REQUIRE(d->owner == "Engine");
