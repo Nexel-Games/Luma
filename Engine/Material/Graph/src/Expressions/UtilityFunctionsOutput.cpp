@@ -181,14 +181,16 @@ void RegisterOutput(ExpressionRegistry& r) {
         .In("CustomData1", VT::Float1, F(0.0), "Clear Coat roughness.")
         .In("AmbientOcclusion", VT::Float1, F(1.0))
         .In("Refraction", VT::Float1, F(1.0), "Index of refraction / pixel offset (translucency).")
-        .In("PixelDepthOffset", VT::Float1, F(0.0))
-        .In("Density", VT::Float1, F(1.0), "Volume domain density multiplier.")
-        .In("Absorption", VT::Float1, F(1.0), "Volume domain absorption coefficient.")
-        .In("Scattering", VT::Float1, F(1.0), "Volume domain scattering coefficient.");
+        .In("PixelDepthOffset", VT::Float1, F(0.0));
     for (const char* uv : {"CustomUV0", "CustomUV1", "CustomUV2", "CustomUV3", "CustomUV4",
                            "CustomUV5", "CustomUV6", "CustomUV7"}) {
         e.In(uv, VT::Float2, F(0.0), "Computed in the vertex shader; read via Texture Coordinate.");
     }
+    // Saved graphs link to output pins by index: new pins go after every
+    // existing one so older materials keep their connections.
+    e.In("Density", VT::Float1, F(1.0), "Volume domain density multiplier.")
+        .In("Absorption", VT::Float1, F(1.0), "Volume domain absorption coefficient.")
+        .In("Scattering", VT::Float1, F(1.0), "Volume domain scattering coefficient.");
     r.Add(e.Hidden().Build());
 }
 
