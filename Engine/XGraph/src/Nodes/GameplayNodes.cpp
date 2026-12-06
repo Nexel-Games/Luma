@@ -4,6 +4,7 @@
 #include "Luma/API/Entity.h"
 #include "Luma/API/Transform.h"
 #include "Luma/CRXSH/Engine/PhysicsApi.h"
+#include "Luma/CRXSH/Engine/PhysicsComponents.h"
 #include "Luma/Math/MathUtils.h"
 #include "Luma/Scene/Components.h"
 #include "Luma/Scene/Scene.h"
@@ -240,6 +241,13 @@ void RegisterGameplayBindings(NodeRegistry& reg) {
         bool accepted = false;
         if (auto* scene = ctx.GetScene()) {
             Entity ent = static_cast<Entity>(target.entity);
+            if (scene->Registry().valid(ent) && scene->Registry().all_of<PhysicsCharacterControllerComponent>(ent)) {
+                auto& physical = scene->Registry().get<PhysicsCharacterControllerComponent>(ent);
+                physical.moveInput = Math::Vec3{dir.x * scale, 0.0f, dir.z * scale};
+                const f32 length = Math::Length(physical.moveInput);
+                if (length > 1.0f) physical.moveInput = physical.moveInput * (1.0f / length);
+                accepted = true;
+            }
             if (scene->Registry().valid(ent) && scene->Registry().all_of<CharacterControllerComponent>(ent)) {
                 auto& cc = scene->Registry().get<CharacterControllerComponent>(ent);
                 cc.inputRight = dir.x * scale;

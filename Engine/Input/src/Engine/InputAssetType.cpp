@@ -8,7 +8,7 @@ RegistrationToken RegisterInputAssetType(
     AssetTypeDesc desc;
     desc.id = kInputAssetTypeId;              // "input-actions"
     desc.displayName = "Input Actions";
-    desc.icon = "Asset";                       // generic native-asset icon for now
+    desc.icon = "Input";                       // game-controller glyph for input actions
     desc.owner = "Engine";
     desc.extensions = {"linput"};
     desc.builtin = AssetType::Unknown;         // registered type, not in the core enum

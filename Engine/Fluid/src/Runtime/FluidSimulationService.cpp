@@ -29,7 +29,7 @@ bool SameSettings(const FluidDomainComponent& a, const FluidDomainComponent& b) 
 void FluidSimulationService::CreateDomain(Scene& scene, Entity entity, const Math::Vec3& position) {
     auto* component = scene.Registry().try_get<FluidDomainComponent>(entity);
     if (!component || !component->enabled) return;
-    component->maxParticles = std::clamp(component->maxParticles, 1024u, 16384u);
+    component->maxParticles = std::clamp(component->maxParticles, 1024u, 65536u);
     RuntimeDomain runtime;
     runtime.origin = position;
     runtime.identity = nextDomainIdentity.fetch_add(1, std::memory_order_relaxed);

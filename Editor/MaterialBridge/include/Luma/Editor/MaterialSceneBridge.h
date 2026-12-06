@@ -141,6 +141,13 @@ public:
     // mesh assets not loaded yet).
     u32 SectionCount(const MeshRendererComponent& mesh) const;
 
+    // A texture asset (virtual path) resident for direct sampling outside the
+    // material system (e.g. particle sprite sheets). Uploads once and follows
+    // OnTextureFileChanged. kInvalidHandle when it cannot be loaded; `srgb`
+    // receives the texture's colour space.
+    GpuTextureHandle EnsureTexture(const std::string& path, SceneRenderer& renderer,
+                                   const AssetPathResolver& paths, bool* srgb = nullptr);
+
     // Renderer handle for a material slot path ("" = Default Material).
     MaterialHandle HandleFor(std::string_view materialPath) const;
 

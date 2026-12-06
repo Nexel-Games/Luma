@@ -49,6 +49,23 @@ float VolFbm3D(vec3 p) {
     return v;
 }
 
+// Domain-warped, eroding turbulence that carves a smooth density blob into
+// turbulent fire/smoke tongues -- a cheap stand-in for a grid fluid sim, as used
+// for real-time clouds/fire (domain warp = "noise warped by noise", then erode
+// so low values reach zero instead of merely dimming). `p` should already carry
+// the frequency scale and upward time scroll. `strength` in [0,1] controls how
+// aggressively the blob is carved. Returns a 0..~1.45 density multiplier.
+float VolErosion(vec3 p, float strength) {
+    vec2 w = vec2(VolFbm3D(p + vec3(19.3, 7.1, 42.9)),
+                  VolFbm3D(p + vec3(47.7, 23.5, 8.2)));
+    vec3 pw = p + vec3(w - 0.5, w.x - 0.5) * 2.2;          // domain warp
+    float n = VolFbm3D(pw);
+    float ridged = 1.0 - abs(2.0 * VolFbm3D(pw * 2.03) - 1.0); // flame tongues
+    n = mix(n, ridged, 0.4);
+    float lo = mix(0.12, 0.52, clamp(strength, 0.0, 1.0));
+    return smoothstep(lo, lo + 0.5, n) * 1.45;
+}
+
 // Temperature-driven blackbody emission ramp (0 = cool smoke, 1+ = hot plasma/fire)
 vec3 VolBlackbody(float temp) {
     float t = clamp(temp, 0.0, 2.0);

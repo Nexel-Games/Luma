@@ -280,6 +280,24 @@ struct XGraphComponent {
     bool runOnTick = true;         // fire Tick entries every frame
 };
 
+// Drives an entity from player input during Play (the built-in ControllerSystem
+// reads it). Position/rotation live on the Transform; this component only tunes
+// how input moves them. Attach it to a Camera for a first-person/fly game view,
+// or to any entity to push it around. If a scene has a primary Camera but no
+// Controller, Play attaches one with these defaults so the scene is playable out
+// of the box (the authored scene is untouched — Play runs on a copy).
+struct ControllerComponent {
+    bool enabled = true;
+    f32 moveSpeed = 6.0f;          // metres per second
+    f32 sprintMultiplier = 3.0f;   // speed scale while the Sprint action is held
+    f32 lookSensitivity = 0.15f;   // degrees of rotation per pixel of mouse motion
+    // When true, mouse-look only applies while the right mouse button is held
+    // (so the cursor is free otherwise). When false, the mouse always looks.
+    bool holdRightMouseToLook = true;
+    bool invertY = false;          // invert vertical mouse-look
+    bool moveOnGroundPlane = false; // keep motion horizontal (ignore pitch for forward)
+};
+
 // A camera. Its position/orientation come from the entity's Transform; this
 // component supplies the projection. `primary` marks the camera the game view
 // renders through (the editor keeps its own separate fly camera).

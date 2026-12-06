@@ -35,6 +35,11 @@ struct GpuMesh;
 namespace Rendering {
 class VulkanLumeniteHardware;
 class LuminiteDenoiseInputs;
+class LuminiteRayPasses;
+class NrdIntegration;
+class FluidDepthSmoother;
+class VulkanOcean;
+class VulkanShallowWater;
 
 /**
  * Vulkan deferred renderer for the editor viewport (and asset thumbnails).
@@ -80,8 +85,11 @@ public:
         Attachment emissive;   // R16G16B16A16_SFLOAT (emissive radiance)
         Attachment custom;     // R8G8B8A8_UNORM (shading-model data, RT4)
         Attachment sceneColor; // copy of the lit HDR scene read by refracting translucency
+        Attachment fluidDensity; // screen-space particle coverage for water surface reconstruction
+        Attachment fluidDepth;   // R32F particle-sphere front eye depth (MIN), 1e6 = no fluid
         Attachment ppInput;    // Post Process Input 0: copy of the post chain's current image
         Attachment depth;      // D32_SFLOAT
+        Attachment depthCopy;  // D32_SFLOAT copy of the opaque depth (see-through ocean reads it)
         Attachment lightAccum; // final lit result shown in the viewport
         VkSampler sampler = VK_NULL_HANDLE;
         VkRenderPass renderPass = VK_NULL_HANDLE;
@@ -97,7 +105,7 @@ public:
                            std::string environmentPath = {}, u32 anisotropy = 16, f32 mipBias = 0,
                            bool hardwareRayTracing = false);  // "" = the default HDRI
     ~VulkanDeferredRenderer();
-    [[nodiscard]] bool FluidComputeAvailable() const { return m_fluidPipelines[0] != VK_NULL_HANDLE && m_fluidSurfacePipeline != VK_NULL_HANDLE; }
+    [[nodiscard]] bool FluidComputeAvailable() const { return m_fluidPipelines[0] != VK_NULL_HANDLE && m_fluidDensityPipeline != VK_NULL_HANDLE && m_fluidDepthPipeline != VK_NULL_HANDLE && m_fluidSurfacePipeline != VK_NULL_HANDLE; }
 
     VulkanDeferredRenderer(const VulkanDeferredRenderer&) = delete;
     VulkanDeferredRenderer& operator=(const VulkanDeferredRenderer&) = delete;
@@ -154,6 +162,7 @@ public:
     // included) into tightly packed RGBA8, top row first. Waits for the frame
     // to finish. False before the first RenderScene.
     bool ReadFinalImage(std::vector<u8>& outRgba, u32& outWidth, u32& outHeight);
+    bool ReadShallowWater(u64 identity, std::vector<Math::Vec4>& state, u64& resetKey) override;
     // Current render size (0 before Initialize).
     i32 ViewportWidth() const { return m_gBuffer.width; }
     i32 ViewportHeight() const { return m_gBuffer.height; }
@@ -312,6 +321,17 @@ private:
     // NRD guide buffers (viewZ, normal-roughness, motion) for the per-pixel
     // Luminite RT passes; only with hardware ray tracing.
     std::unique_ptr<LuminiteDenoiseInputs> m_denoiseInputs;
+    // Luminite per-pixel RT layer: final-gather GI traced against the hardware
+    // TLAS + DDGI cache, denoised by NRD ReLAX, composited by the lighting pass.
+    std::unique_ptr<LuminiteRayPasses> m_luminiteRays;
+    std::unique_ptr<NrdIntegration> m_nrd;
+    u32 m_luminiteFrame = 0;
+    std::unique_ptr<FluidDepthSmoother> m_fluidDepthSmoother;  // screen-space water surface
+    std::unique_ptr<VulkanOcean> m_ocean;  // GPU spectral ocean (created on first use)
+    bool m_oceanFailed = false;
+    std::unique_ptr<VulkanShallowWater> m_shallowWater;  // Waterscape shallow-water regions (first use)
+    bool m_shallowWaterFailed = false;
+    void RecordOcean(const SceneView& source, const Renderer2::DeferredSceneView& scene);
     std::unique_ptr<VulkanMaterialLayout> m_materialLayout;
     std::unique_ptr<VulkanMaterialPipelines> m_materialPipelines;
     std::unique_ptr<VulkanMaterialSystem> m_materials;  // references the two above
@@ -371,14 +391,25 @@ private:
     // LumeX billboard, mesh, ribbon, and volumetric particle rendering
     bool CreateLumeXResources();
     void DestroyLumeXResources();
+    void RecordLumeXHeatHaze();
     void RecordLumeXParticles(const SceneView& source, const Math::Mat4& viewMatrix,
                               const Math::Mat4& viewProjMatrix);
     bool CreateFluidResources();
     void DestroyFluidResources();
     void RecordFluidSimulation(const SceneView& source, f32 deltaTime);
+    void RecordFluidSurface(const SceneView& source, const Math::Mat4& viewMatrix,
+                            const Math::Mat4& projectionMatrix,
+                            const Math::Mat4& viewProjMatrix);
     struct FluidGpuDomain {
-        std::array<GpuBuffer, 6> buffers{};
+        // particles, cell heads, cell next, cell keys, corrections, alive list,
+        // colliders (two frame slots of kMaxFluidColliders FluidCollider),
+        // anisotropy (4 vec4 per particle: smoothed centre + ellipsoid axes).
+        std::array<GpuBuffer, 8> buffers{};
         GpuBuffer opticsBuffer{};
+        // Host staging for particle uploads (seed + inlet emission): particle i
+        // at i * sizeof(Particle), then the alive list. Slots are written once
+        // (indices only grow), so no frame-in-flight hazard.
+        GpuBuffer staging{};
         FluidWaterOptics optics{};
         VkDescriptorSet computeSet = VK_NULL_HANDLE;
         VkDescriptorSet spriteSet = VK_NULL_HANDLE;
@@ -386,6 +417,9 @@ private:
         u32 capacity = 0;
         u32 tableSize = 0;
         u64 lastSeenFrame = 0;
+        bool warnedColliderLimit = false;
+        f32 emitCarry = 0.0f;  // fractional particles owed by inlets
+        u32 emitRng = 0x9E3779B9u;
     };
     VkDescriptorSetLayout m_fluidComputeSetLayout = VK_NULL_HANDLE;
     VkDescriptorSetLayout m_fluidSurfaceSetLayout = VK_NULL_HANDLE;
@@ -393,7 +427,10 @@ private:
     VkPipelineLayout m_fluidSurfaceLayout = VK_NULL_HANDLE;
     VkDescriptorPool m_fluidPool = VK_NULL_HANDLE;
     VkPipeline m_fluidSurfacePipeline = VK_NULL_HANDLE;
-    std::array<VkPipeline, 7> m_fluidPipelines{};
+    VkPipeline m_fluidDensityPipeline = VK_NULL_HANDLE;
+    VkPipeline m_fluidDepthPipeline = VK_NULL_HANDLE;  // ellipsoid front depth, MIN blend
+    VkPipeline m_fluidFoamPipeline = VK_NULL_HANDLE;   // foam/spray splats into fluidDensity.B
+    std::array<VkPipeline, 8> m_fluidPipelines{};  // 7 PBF stages + render anisotropy
     std::unordered_map<u64, FluidGpuDomain> m_fluidDomains;
     bool CreateLumeXVolumetricResources(u32 gridRes, u32 halfW, u32 halfH);
     void DestroyLumeXVolumetricResources();
@@ -401,9 +438,20 @@ private:
                                const Math::Mat4& viewProjMatrix);
     static constexpr u32 kMaxLumeXParticles = 16384u;
     static constexpr u32 kMaxLumeXVolParticles = 4096u;
+    // Separate effects get separate volume grids (see VolumeClusters.h); this
+    // is how many a frame may use before nearby clusters are merged.
+    static constexpr u32 kMaxLumeXVolumes = 4u;
     VkDescriptorSetLayout m_lumexSetLayout = VK_NULL_HANDLE;
     VkPipelineLayout m_lumexLayout = VK_NULL_HANDLE;
     VkPipeline m_lumexPipeline = VK_NULL_HANDLE;
+    VkPipeline m_lumexHazePipeline = VK_NULL_HANDLE;  // heat-haze sprites (ParticleHeatHaze.frag)
+    // Heat-haze sprites of this frame: the tail of the particle upload, drawn
+    // by RecordLumeXHeatHaze after the volumetric pass.
+    u32 m_lumexHazeFirst = 0;
+    u32 m_lumexHazeCount = 0;
+    Math::Mat4 m_lumexHazeViewProj = Math::Mat4::Identity();
+    Math::Vec4 m_lumexHazeCamRight{1.0f, 0.0f, 0.0f, 0.0f};
+    Math::Vec4 m_lumexHazeCamUp{0.0f, 1.0f, 0.0f, 0.0f};
     VkPipeline m_lumexMeshPipeline = VK_NULL_HANDLE;
     VkDescriptorSetLayout m_lumexRibbonSetLayout = VK_NULL_HANDLE;
     VkPipelineLayout m_lumexRibbonLayout = VK_NULL_HANDLE;
@@ -416,6 +464,12 @@ private:
     std::array<GpuBuffer, kFrameSlots> m_lumexMeshBuffers{};
     std::array<GpuBuffer, kFrameSlots> m_lumexMeshIndirectBuffers{};
     std::array<GpuBuffer, kFrameSlots> m_lumexAliveBuffers{};
+    // Sprite shading table (ParticleSpriteMaterial.glsl): frame header + one
+    // entry per emitter sprite material, per frame slot.
+    static constexpr u32 kMaxLumeXSpriteMaterials = 256u;
+    std::array<GpuBuffer, kFrameSlots> m_lumexSpriteMaterialBuffers{};
+    std::vector<u32> m_lumexSortScratch;
+    std::vector<f32> m_lumexSortKeys;
     std::array<GpuBuffer, kFrameSlots> m_lumexRibbonVertexBuffers{};
     VkImage m_lumexSpriteImage = VK_NULL_HANDLE;
     VkDeviceMemory m_lumexSpriteMemory = VK_NULL_HANDLE;
@@ -442,10 +496,10 @@ private:
     std::array<VkDescriptorSet, kFrameSlots> m_lumexVolBinSets{};
     std::array<VkDescriptorSet, kFrameSlots> m_lumexVolAccumSets{};
     std::array<VkDescriptorSet, kFrameSlots> m_lumexVolLightSets{};
-    std::array<VkDescriptorSet, kFrameSlots> m_lumexVolRaySets{};
+    std::array<std::array<VkDescriptorSet, kMaxLumeXVolumes>, kFrameSlots> m_lumexVolRaySets{};
     std::array<VkDescriptorSet, kFrameSlots> m_lumexVolCompSets{};
     std::array<GpuBuffer, kFrameSlots> m_lumexVolParticleBuffers{};
-    std::array<GpuBuffer, kFrameSlots> m_lumexVolRayUBOs{};
+    std::array<std::array<GpuBuffer, kMaxLumeXVolumes>, kFrameSlots> m_lumexVolRayUBOs{};
     VkImage m_lumexVolDensityImage = VK_NULL_HANDLE;
     VkDeviceMemory m_lumexVolDensityMemory = VK_NULL_HANDLE;
     VkImageView m_lumexVolDensityView = VK_NULL_HANDLE;
@@ -458,14 +512,19 @@ private:
     VkImage m_lumexVolHalfImage = VK_NULL_HANDLE;
     VkDeviceMemory m_lumexVolHalfMemory = VK_NULL_HANDLE;
     VkImageView m_lumexVolHalfView = VK_NULL_HANDLE;
-    VkImage m_lumexVolHistoryImage = VK_NULL_HANDLE;
-    VkDeviceMemory m_lumexVolHistoryMemory = VK_NULL_HANDLE;
-    VkImageView m_lumexVolHistoryView = VK_NULL_HANDLE;
+    // Temporal history per volume slot; a slot follows the same cluster
+    // across frames (matched by position) so reprojection stays coherent.
+    std::array<VkImage, kMaxLumeXVolumes> m_lumexVolHistoryImage{};
+    std::array<VkDeviceMemory, kMaxLumeXVolumes> m_lumexVolHistoryMemory{};
+    std::array<VkImageView, kMaxLumeXVolumes> m_lumexVolHistoryView{};
+    std::array<bool, kMaxLumeXVolumes> m_lumexVolSlotHistoryValid{};
+    std::array<bool, kMaxLumeXVolumes> m_lumexVolSlotUsed{};
+    std::array<Math::Vec3, kMaxLumeXVolumes> m_lumexVolSlotCenter{};
+    std::array<f32, kMaxLumeXVolumes> m_lumexVolSlotSpan{};
     VkSampler m_lumexVolSampler = VK_NULL_HANDLE;
     u32 m_lumexVolGridRes = 0;
     u32 m_lumexVolHalfW = 0;
     u32 m_lumexVolHalfH = 0;
-    bool m_lumexVolHistoryValid = false;
     Math::Mat4 m_lumexVolPrevViewProj = Math::Mat4::Identity();
     u32 m_lumexVolFrameIndex = 0;
 

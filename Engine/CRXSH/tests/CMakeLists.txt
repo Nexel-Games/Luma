@@ -14,7 +14,8 @@ if(TARGET Catch2::Catch2WithMain)
     add_test(NAME LumaCRXSHTests COMMAND LumaCRXSHTests)
 
     # Integration tests (ECS <-> kernel bridge, Play lifecycle, registration).
-    add_executable(LumaCRXSHIntegrationTests CrxshIntegrationTests.cpp PhysicsDebugDrawTests.cpp)
+    add_executable(LumaCRXSHIntegrationTests CrxshIntegrationTests.cpp PhysicsDebugDrawTests.cpp
+        PhysicsFluidCollidersTests.cpp)
     target_link_libraries(LumaCRXSHIntegrationTests
         PRIVATE Luma::CRXSHEngine Luma::Scene Catch2::Catch2WithMain)
     set_target_properties(LumaCRXSHIntegrationTests PROPERTIES FOLDER "Tests")

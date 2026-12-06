@@ -50,6 +50,7 @@ add_executable(LumaTests
     Serialization/JsonTests.cpp
     Serialization/ReflectionTests.cpp
     Scene/SceneSerializerTests.cpp
+    Scene/ControllerSystemTests.cpp
     Scene/PrefabTests.cpp
     Scene/MeshRendererSerializationTests.cpp
     Scene/LightComponentSerializationTests.cpp
@@ -172,6 +173,7 @@ XGraph/XGraphPinNameContractTests.cpp
     Rendering/TemporalJitterTests.cpp
     Rendering/VelocityTests.cpp
     Rendering/LuminiteDenoiseInputsTests.cpp
+    Rendering/LuminiteFinalGatherTests.cpp
     Rendering/TaaResolveTests.cpp
     Rendering/ColorGradeTests.cpp
     Rendering/SsaoTests.cpp
@@ -221,7 +223,8 @@ add_executable(LumaInputTests
     Input/EvaluationTests.cpp
     Input/RuntimeTests.cpp
     Input/ContextRebindTests.cpp
-    Input/PlayerTests.cpp)
+    Input/PlayerTests.cpp
+    Input/PlayInputStateTests.cpp)
 target_link_libraries(LumaInputTests PRIVATE Luma::Input Catch2::Catch2WithMain)
 set_target_properties(LumaInputTests PROPERTIES FOLDER "Tests")
 add_test(NAME LumaInputTests COMMAND LumaInputTests)

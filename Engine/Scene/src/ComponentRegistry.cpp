@@ -269,38 +269,38 @@ RegistrationSet RegisterBuiltinComponents(ComponentRegistry& registry) {
     animationBlueprint.displayName = "Animation Blueprint";
     animationBlueprint.category = "Animation";
     animationBlueprint.tooltip = "Evaluates an Animation Blueprint on this entity's skeletal mesh.";
-    animationBlueprint.icon = "Animation";
+    animationBlueprint.icon = "AnimationGraph";
     animationBlueprint.owner = "Engine";
     set.Add(registry.Register<AnimationBlueprintComponent>(std::move(animationBlueprint)));
 
     ComponentDesc characterController = EngineComponent(
-        "CharacterController", "Character Controller", "Animation", "Actor",
+        "CharacterController", "Character Controller", "Animation", "CharacterController",
         "Moves a player-controlled actor and supplies Speed / IsMoving values to its Animation Blueprint.");
     set.Add(registry.Register<CharacterControllerComponent>(std::move(characterController)));
 
     ComponentDesc navBounds = EngineComponent(
-        "NavMeshBoundsVolume", "Nav Mesh Bounds Volume", "Navigation", "Actor",
+        "NavMeshBoundsVolume", "Nav Mesh Bounds Volume", "Navigation", "Navigation",
         "Defines the world region used to generate navigation data.");
     navBounds.onePerScene = false;
     set.Add(registry.Register<NavMeshBoundsVolumeComponent>(std::move(navBounds)));
     set.Add(registry.Register<NavigationModifierComponent>(EngineComponent(
-        "NavigationModifier", "Navigation Modifier", "Navigation", "Actor",
+        "NavigationModifier", "Navigation Modifier", "Navigation", "Navigation",
         "Changes walkability and traversal cost inside this actor's bounds.")));
     set.Add(registry.Register<NavigationObstacleComponent>(EngineComponent(
-        "NavigationObstacle", "Navigation Obstacle", "Navigation", "Actor",
+        "NavigationObstacle", "Navigation Obstacle", "Navigation", "Navigation",
         "Carves an obstacle from generated navigation data.")));
     set.Add(registry.Register<NavigationLinkComponent>(EngineComponent(
-        "NavigationLink", "Navigation Link", "Navigation", "Actor",
+        "NavigationLink", "Navigation Link", "Navigation", "Navigation",
         "Connects separated navigation regions for special traversal.")));
     set.Add(registry.Register<NavigationAgentComponent>(EngineComponent(
-        "NavigationAgent", "Navigation Agent", "Navigation", "Actor",
+        "NavigationAgent", "Navigation Agent", "Navigation", "NavAgent",
         "Configures autonomous path queries and movement for this actor.")));
     set.Add(registry.Register<PathFollowingComponent>(EngineComponent(
-        "PathFollowing", "Path Following", "Navigation", "Actor",
+        "PathFollowing", "Path Following", "Navigation", "Pathfinding",
         "Executes a navigation path through the actor movement system.")));
 
     ComponentDesc skeletonJoint = EngineComponent(
-        "SkeletonJoint", "Skeleton Joint", "Animation", "Bone",
+        "SkeletonJoint", "Skeleton Joint", "Animation", "BoneRig",
         "An imported bind-pose joint. Its Outliner parent relationship mirrors the source rig; playback is driven by the actor's Animation Player.");
     skeletonJoint.userAddable = false;
     skeletonJoint.outlinerPriority = 40;
@@ -325,6 +325,11 @@ RegistrationSet RegisterBuiltinComponents(ComponentRegistry& registry) {
     set.Add(registry.Register<CameraComponent>(
         EngineComponent("Camera", "Camera", "Rendering", "Camera",
                         "A view into the scene. The primary camera drives the game view.")));
+
+    set.Add(registry.Register<ControllerComponent>(EngineComponent(
+        "Controller", "Player Controller", "Gameplay", "Camera",
+        "Moves this entity from player input during Play (WASD/QE to move, hold "
+        "right mouse to look). Attach to a Camera for a first-person view.")));
 
     ComponentDesc light = EngineComponent("Light", "Light", "Lighting", "Light",
                                           "A light source: directional, point, spot or tube.");

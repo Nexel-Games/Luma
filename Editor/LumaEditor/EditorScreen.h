@@ -64,6 +64,7 @@
 #include "Luma/Plugins/PluginManager.h"
 #include "Luma/CRXSH/Engine/DeformableRenderBridge.h"
 #include "Luma/Waterscape/Render/WaterRenderBridge.h"
+#include "Luma/Waterscape/System/WaterscapeSystem.h"
 #include "Luma/Lumenite/System/LumeniteSystem.h"
 #include "Luma/Project/Project.h"
 #include "Luma/RHI/DebugDraw.h"
@@ -99,8 +100,13 @@ public:
 
     // Builds the scene view (camera + grid + entity instances + gizmo overlay).
     SceneView BuildSceneView();
-    void TickSimulation(f64 seconds) { m_runner.Tick(seconds); }
     void SetPlayMovementInput(f32 forward, f32 right);
+    // Advances play mode: rolls this frame's runtime input, then ticks the
+    // running scene. A no-op while not playing.
+    void TickSimulation(f64 seconds);
+    bool IsPlaying() const { return m_runner.PlayScene() != nullptr; }
+    // Starts Play in Editor (same as the toolbar Play button); used by automation.
+    void StartPlay() { BeginPlay(); }
 
     void Draw(Slate::Context& ui, f32 width, f32 height);
     enum class SettingsKind { Project, Preferences };
@@ -218,6 +224,14 @@ public:
     // adaptation) use it. 0 makes them snap instead of animating.
     Renderer2::DeferredSceneView BuildDeferredSceneView(u32 width, u32 height,
                                                         f32 deltaSeconds = 0.0f);
+
+    // Overrides `view`'s camera with the running game's primary camera (and hides
+    // editor-only decoration). Called from BuildDeferredSceneView during Play.
+    // Returns false (leaving the editor camera) when there is no play scene or no
+    // camera in it.
+    bool ApplyGameCameraView(Renderer2::DeferredSceneView& view, u32 width, u32 height);
+    // Play in a scene without a camera: adds a transient camera at the editor view.
+    void SpawnDefaultPlayCamera();
 
 
     // Forwards the Create-menu header button icon to the outliner panel.
@@ -372,6 +386,7 @@ private:
     void CreateMaterialInstanceAsset(const std::string& parent, const std::filesystem::path& folder);
     void CreateMaterialFromTextures(const std::filesystem::path& texture);
     void DropMaterial(const Math::Vec3& origin, const Math::Vec3& dir, const std::string& path);
+    void DropLumeX(const Math::Vec3& origin, const Math::Vec3& dir, const std::string& effect);
     // Static mesh drag and drop into the level: where it would land (bridge
     // preview), and the real placement on release.
     // A placeable asset's placement transform (its .meta; identity when none).
@@ -489,6 +504,11 @@ private:
 
     Scene m_authoringScene;
     SceneRunner m_runner;
+    // During Play, render the viewport through the scene's primary game camera
+    // (restored to the editor fly camera on Stop). Falls back to the editor
+    // camera when the scene has no camera.
+    bool m_viewGameCamera = true;
+    bool m_warnedNoGameCamera = false;
     SimulationSettings m_simulation;
     Scene& ActiveScene() { return m_runner.PlayScene() ? *m_runner.PlayScene() : m_authoringScene; }
     const Scene& ActiveScene() const { return m_runner.PlayScene() ? *m_runner.PlayScene() : m_authoringScene; }
@@ -547,14 +567,24 @@ private:
     RegistrationSet m_waterscapeRegistrations;
     RegistrationSet m_waterscapeActorRegistrations;
     Waterscape::WaterRenderBridge m_waterRender;
+    // Drives the live shallow-water ripple simulation on the authoring scene so
+    // water is dynamic and reacts to moving objects in the editor viewport, not
+    // only during Play (mirrors m_fluidPreviewSystem / m_lumeXPreviewSystem).
+    Waterscape::WaterscapeSystem m_waterscapePreviewSystem;
     f64 m_waterTime = 0.0;
     bool m_cameraUnderwater = false;
-    RegistrationSet m_fluidRegistrations;
-    RegistrationSet m_fluidActorRegistrations;
     Fluid::FluidSceneSystem m_fluidPreviewSystem;
     std::vector<Fluid::FluidRenderParticle> m_fluidScratchParticles;
     std::vector<Fluid::FluidDomainSnapshot> m_fluidDomainSnapshots;
+    // Per-domain CRXSH collision shapes for the GPU fluid (index-aligned with
+    // m_fluidDomainSnapshots; FluidDomainView points into these).
+    std::vector<std::vector<FluidCollider>> m_fluidColliderScratch;
     std::vector<FluidDomainView> m_fluidDomainViews;
+    OceanView m_oceanView;  // GPU spectral ocean (Fluid Ocean component)
+    // Waterscape shallow-water regions (GPU solver) and the read-back scratch.
+    std::vector<ShallowWaterView> m_shallowWaterViews;
+    std::vector<Math::Vec4> m_shallowWaterReadback;
+    std::vector<u32> m_shallowSourceCells;
     RegistrationSet m_lumeniteRegistrations;
     RegistrationSet m_lumeniteActorRegistrations;
     Lumenite::LumeniteSystem m_lumeniteSystem;
@@ -564,6 +594,7 @@ private:
     LumeX::LumeXSceneSystem m_lumeXPreviewSystem;
     std::vector<LumeX::RenderParticleSprite> m_lumexScratchSprites;
     std::vector<LumeXSpriteParticle> m_lumexRenderSprites;
+    Editor::LumeXSpriteMaterialTable m_lumexSpriteMaterials;
     std::vector<LumeXMeshParticle> m_lumexMeshParticles;
     std::vector<LumeXSegmentParticle> m_lumexSegmentParticles;
     std::vector<LumeXVolumetricParticle> m_lumexVolumetricParticles;

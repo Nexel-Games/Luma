@@ -14,6 +14,11 @@ add_library(LumaRenderVulkan ${LUMA_LIBRARY_TYPE}
     src/Vulkan/RayTracing/VulkanAccelerationStructures.cpp
     src/Vulkan/RayTracing/VulkanLumeniteHardware.cpp
     src/Vulkan/Denoise/LuminiteDenoiseInputs.cpp
+    src/Vulkan/RayTracing/LuminiteRayPasses.cpp
+    src/Vulkan/Denoise/NrdIntegration.cpp
+    src/Vulkan/Fluid/FluidDepthSmoother.cpp
+    src/Vulkan/Ocean/VulkanOcean.cpp
+    src/Vulkan/Waterscape/VulkanShallowWater.cpp
     src/Vulkan/Materials/VulkanMaterialLayout.cpp
     src/Vulkan/Materials/VulkanMaterialPipelines.cpp
     src/Vulkan/Materials/VulkanMaterialSystem.cpp
@@ -65,6 +70,7 @@ foreach(shader ui.vert ui.frag
                lumenite_gi.rgen lumenite_gi.rmiss lumenite_gi.rchit
                lumenite_ddgi_extract.comp
                luminite_denoise_inputs.comp
+               luminite_finalgather.rgen
                grid.vert grid.frag
                deferred_lighting.vert deferred_lighting.frag deferred_lighting_rt.frag
                fxaa.frag
@@ -76,7 +82,12 @@ foreach(shader ui.vert ui.frag
                cluster_build.comp light_cull.comp
                fluid/FluidPredict.comp fluid/FluidHashClear.comp fluid/FluidSpatialHash.comp
                fluid/FluidLambda.comp fluid/FluidCorrection.comp fluid/FluidApply.comp fluid/FluidVelocity.comp
-               fluid/FluidWater.frag fluid/FluidDensity.frag
+               fluid/FluidWater.frag fluid/FluidDensity.frag fluid/FluidDepthSmooth.comp
+               fluid/FluidAnisotropy.comp fluid/FluidEllipsoid.vert fluid/FluidEllipsoidDepth.frag
+               fluid/FluidFoam.vert fluid/FluidFoam.frag
+               ocean/OceanSpectrum.comp ocean/OceanFFT.comp ocean/OceanAssemble.comp
+               ocean/Ocean.vert ocean/Ocean.frag
+               waterscape/ShallowWaterStep.comp waterscape/ShallowWater.vert waterscape/ShallowWater.frag
                eye_histogram.comp eye_adapt.comp
                overlay_line.vert overlay_line.frag
                overlay_surface.vert overlay_surface.frag
@@ -96,7 +107,7 @@ foreach(shader ui.vert ui.frag
                lumex/ParticleVolumeComposite.vert lumex/ParticleVolumeComposite.frag)
     get_filename_component(_shader_out_dir "${_luma_shader_out}/${shader}.spv" DIRECTORY)
     set(_gi_deps)
-    if(shader MATCHES "^deferred_lighting.*frag$" OR shader MATCHES "^lumenite_gi")
+    if(shader MATCHES "^deferred_lighting.*frag$" OR shader MATCHES "^lumenite_gi" OR shader MATCHES "^luminite_finalgather")
         list(APPEND _gi_deps ${_luma_shader_src}/deferred_lighting_body.glsl ${_luma_shader_src}/lumenite_hit.glsl ${_luma_shader_src}/lumenite_gather.glsl)
     endif()
     add_custom_command(
@@ -118,6 +129,10 @@ foreach(shader ui.vert ui.frag
                 ${_luma_shader_src}/lumex/ParticleSpriteMaterial.glsl
                 ${_luma_shader_src}/fluid/FluidCommon.glsl
                 ${_luma_shader_src}/waterscape/WaterscapeOptics.glsl
+                ${_luma_shader_src}/ocean/OceanCommon.glsl
+                ${_luma_shader_src}/waterscape/ShallowWaterCommon.glsl
+                ${_luma_shader_src}/waterscape/ShallowWaterDraw.glsl
+                ${_luma_shader_src}/waterscape/WaterSurfaceCommon.glsl
         COMMENT "glslc ${shader}"
         VERBATIM)
     list(APPEND _luma_spv_outputs ${_luma_shader_out}/${shader}.spv)
@@ -223,7 +238,7 @@ target_link_libraries(LumaRenderVulkan
 # Luminite RT SDKs (NRD denoiser + RTXDI ReSTIR): headers for the per-pixel RT
 # passes. Linked via the generator expressions above; targets are defined after
 # this module in the root CMake, so include dirs are resolved by path, not target.
-if(EXISTS ${PROJECT_SOURCE_DIR}/ThirdParty/NRD/Include/NRD.h)
+if(LUMA_ENABLE_RT_SDKS AND EXISTS ${PROJECT_SOURCE_DIR}/ThirdParty/NRD/Include/NRD.h)
     target_include_directories(LumaRenderVulkan PRIVATE
         ${PROJECT_SOURCE_DIR}/ThirdParty/NRD/Include
         ${PROJECT_SOURCE_DIR}/ThirdParty/NRD/Integration)

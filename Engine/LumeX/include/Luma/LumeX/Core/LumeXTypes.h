@@ -57,6 +57,21 @@ enum class RendererKind : u8 {
     Volumetric = 8,
 };
 
+// How a sprite particle is shaded. Unlit = colour x texture (fire, sparks,
+// glows). Lit = sun + sky lighting through the sprite's normal map (or a
+// rounded billboard normal) with back-lit translucency (smoke, dust, debris).
+enum class SpriteLighting : u8 {
+    Unlit = 0,
+    Lit = 1,
+};
+
+// How a sprite combines with what is behind it. Alpha = covers (smoke, dust).
+// Additive = adds light, overlaps build a hot core (fire, sparks, glows).
+enum class SpriteBlend : u8 {
+    Alpha = 0,
+    Additive = 1,
+};
+
 enum class LumeXEventType : u8 {
     SystemStarted = 0,
     SystemCompleted = 1,

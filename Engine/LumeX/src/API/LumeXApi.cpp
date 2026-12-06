@@ -6,6 +6,7 @@
 #include "Luma/LumeX/Assets/LumeXAssets.h"
 #include "Luma/LumeX/Components/LumeXComponents.h"
 #include "Luma/LumeX/Runtime/LumeXService.h"
+#include "Luma/LumeX/Assets/LumeXAssetLoader.h"
 #include "Luma/LumeX/System/LumeXSceneSystem.h"
 #include "Luma/Scene/Components.h"
 #include "Luma/Scene/Scene.h"
@@ -45,9 +46,7 @@ LumeX::InstanceHandle EnsureRuntimeHandle(Scene& scene, Entity e, LumeX::LumeXCo
                                           LumeX::LumeXService& svc) {
     if (comp.runtimeHandle.IsValid()) return comp.runtimeHandle;
     LumeX::SpawnDesc desc;
-    desc.systemAsset = LumeX::LumeXSystemAsset::MakeTemplate(
-        comp.templatePreset.empty() ? std::string_view{"FX_Fire"}
-                                    : std::string_view{comp.templatePreset});
+    desc.systemAsset = LumeX::LoadLumeXComponentSystem(comp);
     if (const auto* tr = scene.Registry().try_get<TransformComponent>(e)) {
         desc.worldPosition = tr->position;
         desc.worldRotationEuler = tr->rotationEuler;

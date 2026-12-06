@@ -3,4 +3,4 @@
 name = TestProject
 engine_version = 0.1.0
 template = Empty
-startup_scene = Assets/Scenes/Main.lscene
+startup_scene = Assets/Scenes/FireDemo.lscene

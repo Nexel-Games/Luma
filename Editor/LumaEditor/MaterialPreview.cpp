@@ -349,6 +349,7 @@ TextureHandle MaterialPreview::RenderLumeXScene(std::span<const LumeX::RenderPar
     m_fovY = 0.95f;
 
     m_lumexSprites.clear();
+    m_lumexSpriteMaterials.Clear();
     m_lumexMeshes.clear();
     m_lumexSegments.clear();
     m_lumexVolumetric.clear();
@@ -457,6 +458,8 @@ TextureHandle MaterialPreview::RenderLumeXScene(std::span<const LumeX::RenderPar
         rp.flipbookCols = cfg ? cfg->flipbookCols : 1u;
         rp.flipbookRows = cfg ? cfg->flipbookRows : 1u;
         rp.flipbookFps = cfg ? cfg->flipbookFps : 12.0f;
+        rp.subImageIndex = sp.subImageIndex;
+        if (cfg) rp.spriteMaterial = m_lumexSpriteMaterials.IndexFor(*cfg, math, m_bridge, m_renderer, paths);
         m_lumexSprites.push_back(rp);
     }
 
@@ -474,6 +477,8 @@ TextureHandle MaterialPreview::RenderLumeXScene(std::span<const LumeX::RenderPar
 
     m_view.particles = m_lumexSprites.data();
     m_view.particleCount = static_cast<u32>(m_lumexSprites.size());
+    m_view.spriteMaterials = m_lumexSpriteMaterials.Materials().data();
+    m_view.spriteMaterialCount = static_cast<u32>(m_lumexSpriteMaterials.Materials().size());
     m_view.meshParticles = m_lumexMeshes.data();
     m_view.meshParticleCount = static_cast<u32>(m_lumexMeshes.size());
     m_view.segmentParticles = m_lumexSegments.data();

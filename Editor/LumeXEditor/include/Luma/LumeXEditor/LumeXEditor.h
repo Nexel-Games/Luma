@@ -46,6 +46,8 @@ struct LumeXEditorServices {
     std::filesystem::path contentRoot;
     // Material assets available to the picker and their Content Browser thumbnails.
     std::function<std::vector<std::string>()> listMaterials;
+    // Texture assets for the sprite material slots (sheet / normal map).
+    std::function<std::vector<std::string>()> listTextures;
     std::function<TextureHandle(const std::string& assetPath)> assetThumbnail;
     // GPU-rendered HDR floor used below the editor's live particle overlay.
     std::function<TextureHandle(u32 width, u32 height, const Math::Vec3& eye,
@@ -89,7 +91,9 @@ private:
     class ModuleGraphModel;
     enum class CompileState : u8 { Never, Dirty, Compiling, Compiled, Failed };
     enum class SelectionKind : u8 { None, System, Emitter, Module, Parameter, Node };
-    enum class CurveMode : u8 { Size, Alpha, Color };
+    // Lifetime channels the Curve Editor authors. Density/Emission/Temperature
+    // drive the volumetric renderer (smoke thickness, glow, blackbody colour).
+    enum class CurveMode : u8 { Size, Alpha, Color, Density, Emission, Temperature };
 
     struct Selection {
         SelectionKind kind = SelectionKind::None;
@@ -162,9 +166,20 @@ private:
     void EnsureModules(int emitterIndex);
     void EnsureGraph(int emitterIndex);
     void EnsureStandardParameters();
+    // Add or remove the link user-parameter -> emitter property (Multiply for
+    // scalars, Add for vector parameters), then recompile the preview.
+    void ToggleParameterBinding(const std::string& parameter, const std::string& emitterId,
+                                const std::string& property);
     void DrawModuleParamRows(Slate::Context& ui, const Slate::Rect& rect, LumeXModuleBinding& binding,
                              const ModuleDef& def, f32& y, f32 rowHeight, f32 labelWidth);
     void ApplyModules(LumeXEmitterAsset& emitter) const;
+    // Details-panel edits change emitter fields directly; modules are the
+    // compile-time source of truth, so write those fields back into the
+    // owning modules (adding a module when the emitter has none for a field
+    // that is now in use). Without this, Compile/Save re-applies stale module
+    // values and silently discards the Details edit.
+    void SyncModulesFromEmitter(int emitterIndex);
+    void DrawDetailsPanel(Slate::Context& ui, const Slate::Rect& rect);
     void ApplyAllModules(LumeXSystemAsset& asset) const;
     void Compile();
     void RebuildPreview(bool seekToCurrentTime = true);
@@ -182,6 +197,7 @@ private:
     // --- Playback / preview ------------------------------------------------
     f32 Duration() const;
     void ResetPreview();
+    int PreviewSeekSteps(f32 time, f32 fixed);
     void SeekTo(f32 time);
     void StepSimulation(f32 dt);
     void DestroyPreview();
@@ -214,6 +230,7 @@ private:
     std::vector<Diagnostic> m_diagnostics;
     bool m_showDiagnostics = true;
     f32 m_lastEditTime = -1000.0f;
+    u64 m_editRevision = 0;  // bumped on every edit (MarkCompileDirty)
     std::string m_statusMessage = "Ready";
     f32 m_statusTime = 0.0f;
 
@@ -270,10 +287,12 @@ private:
     int m_curveSelectedKey = -1;
     int m_curveSelectedStop = -1;
     bool m_curveDragging = false;
+    f32 m_curveDragValueMax = 0.0f;  // value range frozen for the active key drag
     bool m_curveDraggingStop = false;
     bool m_timelineDragging = false;
     bool m_draggingGraphNode = false;
     CurveMode m_curveMode = CurveMode::Size;
+    static LumeX::LumeXCurve* ScalarCurveFor(LumeX::LumeXEmitterAsset& em, CurveMode mode);
     bool m_graphPanning = false;
     bool m_previewOrbiting = false;
     bool m_previewPanning = false;

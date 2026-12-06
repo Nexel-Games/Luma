@@ -418,15 +418,30 @@ void MenuHost::PlaceChild(Context& ctx, const Level& parent, Level& child) const
 Rect MenuHost::RowRect(const Level& level, int row) const {
     if (row < 0 || row >= static_cast<int>(level.rows.size())) return {};
     const Row& r = level.rows[static_cast<usize>(row)];
-    return {level.rect.x + 1.0f, level.rect.y + r.y - level.scroll,
+    // The search box is a pinned header: it keeps its place while the list
+    // scrolls underneath it.
+    const f32 scroll = (r.type == Row::Type::Search) ? 0.0f : level.scroll;
+    return {level.rect.x + 1.0f, level.rect.y + r.y - scroll,
             level.rect.w - 2.0f, r.h};
+}
+
+f32 MenuHost::PinnedHeaderHeight(const Level& level) const {
+    if (!level.rows.empty() && level.rows.front().type == Row::Type::Search) {
+        return level.rows.front().y + level.rows.front().h;
+    }
+    return 0.0f;
 }
 
 int MenuHost::RowAt(const Level& level, Vec2 p) const {
     if (!level.rect.Contains(p)) return -1;
-    const f32 py = p.y - level.rect.y + level.scroll;
+    const f32 headerH = PinnedHeaderHeight(level);
+    const f32 localY = p.y - level.rect.y;
+    // The pinned search header owns the top strip regardless of scroll.
+    if (headerH > 0.0f && localY < headerH) return 0;
+    const f32 py = localY + level.scroll;
     for (usize i = 0; i < level.rows.size(); ++i) {
         const Row& r = level.rows[i];
+        if (r.type == Row::Type::Search) continue;  // pinned; handled above
         if (py >= r.y && py < r.y + r.h) return static_cast<int>(i);
     }
     return -1;
@@ -616,9 +631,10 @@ void MenuHost::Draw(Context& ctx) {
         if (ctx.keyDown()) A.focus = StepFocus(A, A.focus, +1);
         if (ctx.keyUp()) A.focus = StepFocus(A, A.focus < 0 ? 0 : A.focus, -1);
         if ((ctx.keyDown() || ctx.keyUp()) && A.focus >= 0) {
-            // Keep the focused row scrolled into view.
+            // Keep the focused row scrolled into view, below the pinned header.
             const Row& r = A.rows[static_cast<usize>(A.focus)];
-            if (r.y - A.scroll < 0.0f) A.scroll = r.y;
+            const f32 headerH = PinnedHeaderHeight(A);
+            if (r.y - A.scroll < headerH) A.scroll = r.y - headerH;
             if (r.y + r.h - A.scroll > A.rect.h) A.scroll = r.y + r.h - A.rect.h;
         }
         if (ctx.keyRight() && !fieldOwnsCaret && A.focus >= 0) {
@@ -662,53 +678,56 @@ void MenuHost::DrawLevel(Context& ctx, int index) {
     Level& L = m_levels[static_cast<usize>(index)];
     const Rect r = L.rect;
 
-    dl.AddRectFilledRounded(r, t.menu.outline, t.menu.radius);
+    // Resolve this menu's colours: each palette override wins over the theme.
+    const MenuPalette& pal = m_options.palette;
+    const Color cBackground = pal.background.value_or(t.menu.background);
+    const Color cOutline = pal.outline.value_or(t.menu.outline);
+    const Color cSeparator = pal.separator.value_or(t.menu.separator);
+    const Color cHeading = pal.headingText.value_or(t.menu.headingText);
+    const Color cText = pal.text.value_or(t.text);
+    const Color cTextDisabled = pal.textDisabled.value_or(t.textDisabled);
+    const Color cIconTint = pal.iconTint.value_or(t.menu.iconTint);
+    const Color cHoverFill = pal.hoverFill.value_or(t.menu.hoverFill);
+    const Color cHighlightFill = pal.highlightFill.value_or(t.menu.highlightFill);
+    const Color cHighlightText = pal.highlightText.value_or(t.menu.highlightText);
+    const Color cShortcut = pal.shortcutText.value_or(t.menu.shortcutText);
+
+    dl.AddRectFilledRounded(r, cOutline, t.menu.radius);
     const Rect inner = r.Inset(1.0f, 1.0f);
-    dl.AddRectFilledRounded(inner, t.menu.background,
+    dl.AddRectFilledRounded(inner, cBackground,
                             std::max(0.0f, t.menu.radius - 1.0f));
-    dl.PushClip(inner);
+    // The search box is pinned as a header; the list scrolls only in the area
+    // below it, so the header never moves with the wheel.
+    const f32 headerH = PinnedHeaderHeight(L);
+    const Rect content{inner.x, r.y + headerH, inner.w,
+                       std::max(0.0f, inner.Bottom() - (r.y + headerH))};
+    dl.PushClip(content);
 
     const Font& ui = ctx.uiFont();
     const Font& small = ctx.smallFont();
     for (usize k = 0; k < L.rows.size(); ++k) {
         const Row& row = L.rows[k];
+        if (row.type == Row::Type::Search) continue;  // pinned; drawn after the list
         const Rect rr = RowRect(L, static_cast<int>(k));
-        if (rr.Bottom() < inner.y || rr.y > inner.Bottom()) continue;
+        if (rr.Bottom() < content.y || rr.y > content.Bottom()) continue;
         switch (row.type) {
-            case Row::Type::Search: {
-                const bool hasAction = m_options.searchAction &&
-                                       m_options.searchActionIcon != Icon::None;
-                constexpr f32 actionWidth = 30.0f;
-                Rect field{rr.x + 7.0f, rr.y + 6.0f,
-                           rr.w - 14.0f - (hasAction ? actionWidth + 4.0f : 0.0f),
-                           t.menu.searchH};
-                ctx.SearchBox(kSearchFieldId, field, m_search, m_options.searchHint);
-                if (hasAction) {
-                    const Rect action{field.Right() + 4.0f, field.y, actionWidth, field.h};
-                    const u64 actionId = kSearchFieldId ^ 0x42524f575345ull;
-                    if (ctx.Button(actionId, action, "")) m_options.searchAction();
-                    DrawIcon(ctx, action.Inset(5.0f, 4.0f), m_options.searchActionIcon,
-                             t.textDim);
-                    if (!m_options.searchActionTooltip.empty())
-                        ctx.Tooltip(actionId ^ 0x10ull, action, m_options.searchActionTooltip);
-                }
-                break;
-            }
+            case Row::Type::Search:
+                break;  // handled as a pinned header below
             case Row::Type::Heading: {
                 Vec2 p{rr.x + t.menu.padX - 1.0f,
                        rr.y + (rr.h - small.LineHeight()) * 0.5f + 2.0f};
-                DrawTracked(dl, small, p, row.text, t.menu.headingText,
+                DrawTracked(dl, small, p, row.text, cHeading,
                             t.menu.headingTracking);
                 break;
             }
             case Row::Type::Separator:
                 dl.AddRectFilled({rr.x + 8.0f, std::floor(rr.y + rr.h * 0.5f),
                                   rr.w - 16.0f, 1.0f},
-                                 t.menu.separator);
+                                 cSeparator);
                 break;
             case Row::Type::Empty:
                 dl.AddText(ui, {rr.x + t.menu.padX, rr.y + (rr.h - ui.LineHeight()) * 0.5f},
-                           row.text, t.textDim);
+                           row.text, cTextDisabled);
                 break;
             case Row::Type::Entry: {
                 const MenuEntry& e = *row.entry;
@@ -716,31 +735,31 @@ void MenuHost::DrawLevel(Context& ctx, int index) {
                 const bool openParent = (L.openRow == static_cast<int>(k));
                 const bool highlight = focused && !(openParent && m_activeLevel > index);
                 if (highlight) {
-                    dl.AddRectFilled(rr, t.menu.highlightFill);
+                    dl.AddRectFilled(rr, cHighlightFill);
                 } else if (openParent) {
-                    dl.AddRectFilled(rr, t.menu.hoverFill);
+                    dl.AddRectFilled(rr, cHoverFill);
                 }
-                const Color text = !e.enabled ? t.textDisabled
-                                   : highlight ? t.menu.highlightText
-                                               : t.text;
-                const Color icon = !e.enabled ? t.textDisabled
-                                   : highlight ? t.menu.highlightText
-                                               : t.menu.iconTint;
+                const Color text = !e.enabled ? cTextDisabled
+                                   : highlight ? cHighlightText
+                                               : cText;
+                const Color icon = !e.enabled ? cTextDisabled
+                                   : highlight ? cHighlightText
+                                               : cIconTint;
                 const f32 is = IconSize(t);
                 Rect ib{rr.x + t.menu.padX - 2.0f, rr.y + (rr.h - is) * 0.5f, is, is};
                 const TextureHandle thumb = e.icon.thumbnail ? e.icon.thumbnail() : 0;
                 if (thumb || e.icon.preview) {
                     if (thumb)
                         dl.AddImage(thumb, ib, {0.0f, 0.0f, 1.0f, 1.0f},
-                                    e.enabled ? Color::RGB(255, 255, 255) : t.textDisabled);
+                                    e.enabled ? Color::RGB(255, 255, 255) : cTextDisabled);
                     else e.icon.preview(ctx, ib);
                     if (e.checked) {
                         const Rect check{ib.Right() - 10.0f, ib.Bottom() - 10.0f, 10.0f, 10.0f};
                         DrawIcon(ctx, check, Icon::Check,
-                                 highlight ? t.menu.highlightText : t.accent);
+                                 highlight ? cHighlightText : t.accent);
                     }
                 } else if (e.checked) {
-                    DrawIcon(ctx, ib, Icon::Check, highlight ? t.menu.highlightText : t.accent);
+                    DrawIcon(ctx, ib, Icon::Check, highlight ? cHighlightText : t.accent);
                 } else if (e.icon.texture) {
                     dl.AddImage(e.icon.texture, ib, {0.0f, 0.0f, 1.0f, 1.0f}, icon);
                 } else if (e.icon.glyph != Icon::None) {
@@ -760,8 +779,8 @@ void MenuHost::DrawLevel(Context& ctx, int index) {
                 }
                 if (!e.shortcut.empty()) {
                     Vec2 s = small.Measure(e.shortcut);
-                    Color sc = highlight ? t.menu.highlightText.WithAlpha(210)
-                                         : t.menu.shortcutText;
+                    Color sc = highlight ? cHighlightText.WithAlpha(210)
+                                         : cShortcut;
                     dl.AddText(small, {right - s.x, rr.y + (rr.h - small.LineHeight()) * 0.5f},
                                e.shortcut, sc);
                 }
@@ -771,12 +790,39 @@ void MenuHost::DrawLevel(Context& ctx, int index) {
     }
     dl.PopClip();
 
-    // Overflow scrollbar (thin, Starship-style).
+    // Pinned search header: drawn last, over the list, so it stays put while
+    // the entries scroll beneath it.
+    if (headerH > 0.0f) {
+        const Rect rr = RowRect(L, 0);
+        // Fill the header strip so scrolled rows never show through behind it.
+        dl.AddRectFilled({inner.x, inner.y, inner.w, (r.y + headerH) - inner.y}, cBackground);
+        const bool hasAction = m_options.searchAction &&
+                               m_options.searchActionIcon != Icon::None;
+        constexpr f32 actionWidth = 30.0f;
+        Rect field{rr.x + 7.0f, rr.y + 6.0f,
+                   rr.w - 14.0f - (hasAction ? actionWidth + 4.0f : 0.0f),
+                   t.menu.searchH};
+        ctx.SearchBox(kSearchFieldId, field, m_search, m_options.searchHint);
+        if (hasAction) {
+            const Rect action{field.Right() + 4.0f, field.y, actionWidth, field.h};
+            const u64 actionId = kSearchFieldId ^ 0x42524f575345ull;
+            if (ctx.Button(actionId, action, "")) m_options.searchAction();
+            DrawIcon(ctx, action.Inset(5.0f, 4.0f), m_options.searchActionIcon, t.textDim);
+            if (!m_options.searchActionTooltip.empty())
+                ctx.Tooltip(actionId ^ 0x10ull, action, m_options.searchActionTooltip);
+        }
+    }
+
+    // Overflow scrollbar (thin, Starship-style) — spans the scrolling area only,
+    // below the pinned header.
     if (L.contentH > r.h + 0.5f) {
-        const f32 trackH = r.h - 8.0f;
-        const f32 thumbH = std::max(18.0f, trackH * (r.h / L.contentH));
+        const f32 top = r.y + headerH + 4.0f;
+        const f32 trackH = r.Bottom() - top - 4.0f;
+        const f32 visible = r.h - headerH;
+        const f32 scrollable = L.contentH - headerH;
+        const f32 thumbH = std::max(18.0f, trackH * (visible / scrollable));
         const f32 maxScroll = L.contentH - r.h;
-        const f32 ty = r.y + 4.0f + (trackH - thumbH) * (L.scroll / maxScroll);
+        const f32 ty = top + (trackH - thumbH) * (L.scroll / maxScroll);
         dl.AddRectFilledRounded({r.Right() - 6.0f, ty, 3.0f, thumbH},
                                 t.textDim.WithAlpha(150), 1.5f);
     }

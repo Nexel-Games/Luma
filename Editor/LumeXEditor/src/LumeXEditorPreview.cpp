@@ -100,16 +100,26 @@ void LumeXEditor::StepSimulation(f32 dt) {
     if (!m_hasPreviewInstance || m_compileState != CompileState::Compiled) return;
     if (dt <= 0.0f) return;
 
-    const f32 fixed = 1.0f / 60.0f;
-    const int steps = std::clamp(static_cast<int>(std::ceil(dt / fixed)), 1, 12);
+    // The toolbar's Sim Speed is the preview instance's playback rate; the
+    // service multiplies in the asset's own Simulation Speed and substeps at
+    // the asset's fixed timestep, exactly as a placed actor plays it.
+    m_previewService.SetPlaybackRate(m_previewInstance, std::max(0.0f, m_simSpeed));
     const auto start = std::chrono::steady_clock::now();
-    for (int i = 0; i < steps; ++i) m_previewService.Tick(fixed);
+    m_previewService.Tick(dt);
     const auto end = std::chrono::steady_clock::now();
-    const f32 measured =
-        std::chrono::duration<f32, std::milli>(end - start).count() / static_cast<f32>(steps);
+    const f32 measured = std::chrono::duration<f32, std::milli>(end - start).count();
     m_lastTickMs = measured;
     m_smoothedTickMs = m_smoothedTickMs <= 0.0f ? measured : m_smoothedTickMs * 0.9f + measured * 0.1f;
     m_time = m_previewService.GetSystemAge(m_previewInstance);
+}
+
+int LumeXEditor::PreviewSeekSteps(f32 time, f32 fixed) {
+    // Timeline time is system age, which advances fixed x Simulation Speed per
+    // tick at playback rate 1; a frozen (speed 0) system cannot be scrubbed.
+    m_previewService.SetPlaybackRate(m_previewInstance, 1.0f);
+    const f32 perTick = fixed * std::max(0.0f, m_asset.playbackRate);
+    if (perTick <= 0.0f || time <= 0.0f) return 0;
+    return std::clamp(static_cast<int>(std::ceil(time / perTick - 1e-4f)), 0, 2400);
 }
 
 void LumeXEditor::SeekTo(f32 time) {
@@ -119,7 +129,7 @@ void LumeXEditor::SeekTo(f32 time) {
         return;
     }
     const f32 fixed = 1.0f / 60.0f;
-    const int steps = std::clamp(static_cast<int>(std::ceil(std::max(0.0f, time) / fixed)), 0, 2400);
+    const int steps = PreviewSeekSteps(std::max(0.0f, time), fixed);
     const auto start = std::chrono::steady_clock::now();
     for (int i = 0; i < steps; ++i) m_previewService.Tick(fixed);
     const auto end = std::chrono::steady_clock::now();
@@ -135,7 +145,7 @@ void LumeXEditor::RebuildPreview(bool seekToCurrentTime) {
     ResetPreview();
     if (seekToCurrentTime && target > 0.0f && m_hasPreviewInstance) {
         const f32 fixed = 1.0f / 60.0f;
-        const int steps = std::clamp(static_cast<int>(std::ceil(target / fixed)), 0, 2400);
+        const int steps = PreviewSeekSteps(target, fixed);
         for (int i = 0; i < steps; ++i) m_previewService.Tick(fixed);
         m_time = m_previewService.GetSystemAge(m_previewInstance);
     }
@@ -160,7 +170,7 @@ void LumeXEditor::UpdateSimulation(Slate::Context& ui) {
     }
 
     if (m_playing && m_compileState == CompileState::Compiled && m_hasPreviewInstance) {
-        StepSimulation(dt * std::max(0.0f, m_simSpeed));
+        StepSimulation(dt);
         const f32 duration = Duration();
         if (m_time >= duration) {
             if (m_loop) {
@@ -581,6 +591,18 @@ void LumeXEditor::DrawTimeline(Slate::Context& ui, const Rect& rect) {
 // Curve editor
 // ---------------------------------------------------------------------------
 
+LumeX::LumeXCurve* LumeXEditor::ScalarCurveFor(LumeX::LumeXEmitterAsset& em, CurveMode mode) {
+    switch (mode) {
+        case CurveMode::Size: return &em.sizeCurve;
+        case CurveMode::Alpha: return &em.alphaCurve;
+        case CurveMode::Density: return &em.densityCurve;
+        case CurveMode::Emission: return &em.emissionCurve;
+        case CurveMode::Temperature: return &em.temperatureCurve;
+        case CurveMode::Color: break;
+    }
+    return nullptr;
+}
+
 void LumeXEditor::DrawCurveEditor(Slate::Context& ui, const Rect& rect) {
     const Slate::Theme& t = ui.theme();
     ui.Panel(rect, t.surface1);
@@ -591,7 +613,9 @@ void LumeXEditor::DrawCurveEditor(Slate::Context& ui, const Rect& rect) {
     ui.Panel({rect.x, header.Bottom() - 1.0f, rect.w, 1.0f}, t.separator);
     ui.Heading({header.x + 10.0f, header.y, 100.0f, header.h}, "Curve Editor", t.text);
 
-    const std::vector<std::string> modes{"Size over Life", "Alpha over Life", "Color over Life"};
+    const std::vector<std::string> modes{"Size over Life",    "Alpha over Life",
+                                         "Color over Life",   "Density over Life",
+                                         "Emission over Life", "Temperature over Life"};
     int mode = static_cast<int>(m_curveMode);
     const int newMode = ui.Combo(Slate::Context::ID("lumex.curve.mode"),
                                  {header.x + 118.0f, header.y + 4.0f, 150.0f, header.h - 8.0f},
@@ -609,9 +633,7 @@ void LumeXEditor::DrawCurveEditor(Slate::Context& ui, const Rect& rect) {
     // Enable/disable the active curve.
     {
         f32 bx = header.Right() - 6.0f;
-        LumeX::LumeXCurve* curve = nullptr;
-        if (m_curveMode == CurveMode::Size) curve = &em->sizeCurve;
-        else if (m_curveMode == CurveMode::Alpha) curve = &em->alphaCurve;
+        LumeX::LumeXCurve* curve = ScalarCurveFor(*em, m_curveMode);
         if (curve) {
             const bool enabled = !curve->IsEmpty();
             const Rect r{bx - 68.0f, header.y + 4.0f, 64.0f, header.h - 8.0f};
@@ -734,8 +756,8 @@ void LumeXEditor::DrawCurveEditor(Slate::Context& ui, const Rect& rect) {
         return;
     }
 
-    LumeX::LumeXCurve* curve = m_curveMode == CurveMode::Size ? &em->sizeCurve : &em->alphaCurve;
-    if (curve->IsEmpty()) {
+    LumeX::LumeXCurve* curve = ScalarCurveFor(*em, m_curveMode);
+    if (!curve || curve->IsEmpty()) {
         ui.LabelIn(content.Inset(16.0f, 16.0f),
                    "Curve disabled. Enable it to author keyframes.", t.textDim);
         return;
@@ -749,6 +771,10 @@ void LumeXEditor::DrawCurveEditor(Slate::Context& ui, const Rect& rect) {
     f32 valueMax = 2.0f;
     for (const auto& k : curve->keys) valueMax = std::max(valueMax, k.value * 1.2f);
     valueMax = std::max(1.0f, valueMax);
+    // The range fits the keys, but must not follow a key while it is being
+    // dragged: the key would raise the range, which raises the key, every
+    // frame (runaway values). Freeze it for the drag; it refits on release.
+    if (m_curveDragging && m_curveDragValueMax > 0.0f) valueMax = m_curveDragValueMax;
     auto toScreen = [&](const LumeX::LumeXCurveKey& k) {
         return Vec2{graph.x + k.time * graph.w,
                     graph.Bottom() - (k.value / valueMax) * graph.h};
@@ -806,6 +832,7 @@ void LumeXEditor::DrawCurveEditor(Slate::Context& ui, const Rect& rect) {
             }
             m_curveSelectedKey = best;
             m_curveDragging = best >= 0;
+            m_curveDragValueMax = valueMax;
             if (best >= 0) PushUndo("move key");
         }
         if (ui.isMouseDown(0) && m_curveDragging && m_curveSelectedKey >= 0 &&
@@ -824,6 +851,8 @@ void LumeXEditor::DrawCurveEditor(Slate::Context& ui, const Rect& rect) {
             MarkDirty();
         }
     }
+    // A drag released outside the graph still ends.
+    if (!ui.isMouseDown(0)) m_curveDragging = false;
 
     ui.LabelIn({content.x + 16.0f, graph.Bottom() + 6.0f, content.w - 32.0f, 20.0f},
                "Double-click to add a key · drag to edit · right-click to remove · "

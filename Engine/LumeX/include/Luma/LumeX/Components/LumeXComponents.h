@@ -1,12 +1,20 @@
 #pragma once
 
 #include <string>
+#include <unordered_map>
 
 #include "Luma/Core/Types.h"
 #include "Luma/LumeX/Core/LumeXTypes.h"
 #include "Luma/Math/Math.h"
 
 namespace Luma::LumeX {
+
+// Per-instance user-parameter overrides (Niagara component "Override
+// Parameters"). Only parameters the artist changed are stored; everything else
+// follows the system asset's defaults, so template updates still flow through.
+struct LumeXParameterOverrides {
+    std::unordered_map<std::string, ParameterValue> values;
+};
 
 struct LumeXComponent {
     std::string systemAsset;
@@ -25,6 +33,7 @@ struct LumeXComponent {
     f32 maxCullDistance = 150.0f;
     bool enablePooling = true;
     bool visible = true;
+    LumeXParameterOverrides userParameters;
 
     // Runtime telemetry
     u32 activeParticles = 0;

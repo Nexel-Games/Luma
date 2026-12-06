@@ -1,209 +1,36 @@
-# STATUS — GPU Particle Fluid Simulation (Engine/Fluid)
+# Fluid simulation handoff — 2026-12-04
 
-**Handoff checkpoint — written at the end of the first session.** Another agent
-picks up from here. UE-style realism is the target; the production solver MUST
-be GPU compute (user requirement). LumeX (formerly Loom) is a separate VFX
-framework — do not merge fluid into it; reuse nothing from it except pattern
-references.
+## User direction
+Pause implementation here. The current viewport is improving, but the user sees large isolated blobs and concentric ring artifacts. The desired result is water with a coherent volume that fills containers, spreads and settles, and collides with scene objects. Support removing/draining water with physically plausible behavior. Production simulation must run on GPU compute. CPU solver is for validation only.
 
-Repo root: `D:\Luma Engine`. Git: `Engine/Fluid/` is untracked (`?? Engine/Fluid/`),
-nothing else was modified. Build: MSVC + Ninja multi-config, presets
-`msvc-debug/dev/release/shipping`; tests = Catch2 in `Tests/` (LumaTests target).
+## Current implementation
+- `Engine/Fluid/` contains the domain component, scene system, CPU reference solver, and simulation service. The editor exposes FluidDomain settings and snapshots.
+- `Engine/Rendering/Vulkan/shaders/fluid/` contains seven GPU PBF compute stages. `VulkanDeferredRenderer.cpp` owns the GPU buffers, pipelines, dispatch and barriers, and draws the fluid.
+- `FluidDensity.frag`, `FluidWater.frag`, and `RecordFluidSurface` implement a screen-space density/depth approximation and a water composite. `ParticleSprite.vert` expands fluid kernels. The latest shader estimates slope from accumulated reciprocal depth. It is not a full depth-filtered surface reconstruction. The material adapter reads selected named water parameters from a material graph/instance; it does not execute the full graph. Landscape's material is `C:/Users/sdami/LumaProjects/Landscape/Assets/Materials/Waterscape/M_Waterscape_Water.lmat`.
+- The user screenshot shows a connected translucent surface plus prominent isolated circular/ring artifacts and soft edges. It does not demonstrate object collision or container filling. The GPU solver currently clamps to domain bounds; do not claim scene geometry collision exists without implementing and testing it.
 
----
+## Verification and builds
+- `C:/Users/sdami/AppData/Local/Temp/LumaFluidSurfaceBuild/bin/Debug/LumaEditor.exe` was rebuilt successfully at 17:00:58, and was opened with `C:/Users/sdami/AppData/Local/Temp/LumaFluidSurfaceDemo/TestProject.luma`. The user edited that demo scene and may have unsaved changes. Preserve it and open editor windows.
+- Focused `LumaFluidTests.exe "[fluid]"` passed 161 assertions in 4 cases. GPU initialization and dispatch were observed in the editor log, but these tests do not verify physical accuracy, collision, or the rendered water quality.
+- Main `D:/Luma Engine/build/bin/Debug/LumaEditor.exe` remains dated 10:46:23. The attempted main Debug rebuild failed before completion; the precise initial diagnostic was not retained in the displayed excerpt. A retry was stopped at the user's request to pause. Check current status and rebuild when work resumes. D: has had critically low free space (approximately 0.5 GB or less); confirm capacity before building. Do not delete user assets or open project data.
+- The working tree includes unrelated LumeX, editor, and project changes. Preserve them. `build-fluid-verify/` and `build-fluid-water/` are generated work directories. Do not assume they are safe to remove while editors or the user may use them.
 
-## 1. What exists right now (all untracked, NOT in the build yet)
+## Next work, in order
+1. [PARTIAL 2026-12-05] Surface reconstruction: `FluidAnisotropy.comp` (compute stage 7, after Velocity; render-only) computes per-particle weighted-PCA ellipsoids + smoothed centres into buffer 7 (binding 6 in compute and sprite sets). `FluidEllipsoid.vert` + `FluidEllipsoidDepth.frag` ray-cast the ellipsoids into `fluidDepth` (R32F eye depth, MIN blend). `Vulkan/Fluid/FluidDepthSmoother` runs a 2-D narrow-range filter (`FluidDepthSmooth.comp`, 40 mirrored Vogel-spiral tap pairs, 4 ping-pong passes, smooth front/back range ramps; the separable version left rectangular blocks, hard per-tap tests left speckle). Composite is clear water: thickness = density*0.25*radius (m), Beer-Lambert x6, in-scatter by shallow/deep opacity, screen-space reflection + sky, alpha = coverage. Solver: unilateral density constraint + min-separation contact (0.5 spacing) fixed persistent clumps at walls/floor (verified by particle readback). `FluidWater.frag` takes coverage from reconstructed depth (3x3 soft edge), normals from the filtered surface, thickness/tint from the additive kernel; refraction is damped for droplets. Ellipsoid depth is not depth tested; the composite rejects fluid behind the opaque scene depth (binding 7, linearised with P[2][2]/P[3][2] pushed in camRight.w/camUp.w), so the filtered surface continues behind occluders (no contact halo). Foam/spray: foam potential in `FluidAnisotropy.comp` (aniso[0].w fract, thresholds trapped air 25..80, speed 2.5..5 m/s), `FluidFoam.vert/.frag` splats into fluidDensity.B/A, spray particles culled from the liquid surface. Lighting: composite binds `m_lightingSets[m_frameSlot]` as set 1 (sun + shadow, sky cube/SH, env map); SSR march in world space using viewProj from push offset 0. Remaining: foam has no texture/breakup (soft blobs), surface ripple bands near walls (boundary particle deficiency), thickness not yet half-res blurred, no temporal stability check; tunables are shader constants (kRenderRadiusSpacing, kMaxStretch, kCentreSmoothing). Original item: Review the screenshot and capture close-up frames over time. Fix isolated oversized kernels, rings and fuzzy boundaries. Implement a proper particle surface depth and thickness reconstruction, edge-aware depth smoothing, normals from reconstructed positions, depth-aware scene compositing and realistic lighting. Avoid normal gradients derived from particle density. Validate multiple camera angles, separated droplets and intersection with scene geometry.
+2. [PARTIAL 2026-12-05] GPU collision with scene colliders: CRXSH Box/Sphere/Capsule colliders and physics character capsules overlapping a domain are exported each frame (`Luma::CollectFluidColliders`, `Engine/CRXSH/integration/src/PhysicsFluidColliders.cpp`) as `FluidCollider` (RHI `Renderer.h`) into a per-domain, per-frame-slot storage buffer (binding 5); `FluidApply.comp` projects predicted positions out of every shape by the particle radius (`resolveColliders` in `FluidCommon.glsl`). Verified: `[crxsh][fluid][collision]` test, editor capture of water around a sphere + rotated ramp with 0 validation errors. Remaining: surface velocity/friction transfer from moving bodies, mesh/terrain colliders, tunneling at high speed (single projection per iteration). Original item: Reuse CRXSH scene data and an appropriate GPU collision representation, handle static and moving containers, prevent tunneling, and resolve velocity consistently. Test particles against floors, walls, closed and open vessels, and moving obstacles. Existing CPU analytic fields are reference-only.
+3. Implement usable fill/emitter and drain/removal controls, bounded capacity, consistent volume/mass, and stable settling/spreading. Verify real scenes over time and maintain correct resets and serialization.
+4. Connect a genuine water material/shader path including graph behavior or explicitly supported material inputs, scene depth/refraction, reflection and lighting. Integrate Waterscape and user workflows as appropriate.
+5. Rebuild the main Debug editor, run focused tests and visually validate with Vulkan validation enabled. Update this checkpoint with actual results.
 
-`Engine/Fluid/` — new module, namespace `Luma::Fluid`. 15 files:
+20. [DONE 2026-12-05] Running water: FluidEmitter (inlet, pumps Flow Velocity) + FluidDrain (recycles to an inlet) as collider kinds 3/4 handled in `FluidVelocity.comp`; editor collection in `AppendFluidFlowRegions`. Test scene: scratchpad RiverTest (channel x -11..-1, drop, basin). Composite foam toned down (user prefers clear light-blue water).
+21. [DONE 2026-12-05] Ocean buoyancy: `FluidOceanService` + CPU `OceanSurface`; `FluidBuoyancyComponent.floatLevel` (default 0.5, mass-independent) so bodies float with no tuning; `useMass` = physical. Test scenes: scratchpad FloatTest (rough), FloatCalm, FloatMass. Next: splashes/wakes (step 2), two-way coupling (step 3).
+22. [DONE 2026-12-06] Ocean water look: water material slot + presets (/Engine/Materials/Water), see-through refraction/absorption (scene colour + depth copy), working whitecaps, contact foam, ripples/wakes from buoyant bodies. Test scenes: scratchpad WaterLook (seabed), LookDeep (tropical), Storm16, MaxFoam.
 
-| File | State |
-|---|---|
-| `include/Luma/Fluid/FluidTypes.h` | DONE. Enums (`FluidSimulationMode`, `FluidSolverType` PBF only, `FluidSurfaceMethod`, `FluidDomainState`), `FluidSimulationHandle` (generation-safe), `FluidStatistics`. |
-| `include/Luma/Fluid/FluidSimulationConfig.h` | DONE. Config + `Sanitize()`/`Validate()`, quality presets (Low/Med/High/Ultra), `ApplyQualityPreset`. |
-| `include/Luma/Fluid/FluidMaterial.h` | DONE. Physical+visual liquid properties (`.lfluid` asset content), SerialValue round-trip declared. |
-| `src/Core/FluidMaterial.cpp` | DONE. ToSerial/FromSerial (backward-compatible: missing fields keep defaults). |
-| `include/Luma/Fluid/FluidParticlePool.h` + `src/Core/FluidParticlePool.cpp` | DONE. SoA pool: position/prevPosition/predictedPosition/velocity/density/lambda/invMass + id/materialId/domainId/flags/age/vorticity; `Add`/`SwapErase`/`Reset`. |
-| `include/Luma/Fluid/FluidDomain.h` | DONE. Emitter/drain/force descs (cap 32 each), `FluidBoundaryMode`, `FluidBounds`, `FluidDomain` class (pool+config+material+emitters+drains+forces+stats+generation). |
-| `include/Luma/Fluid/FluidSpatialGrid.h` + `src/Core/FluidSpatialGrid.cpp` | DONE. Exact collision-free sorted-cell grid (CPU reference). `PackCell` 21-bit/axis key math is the contract the GPU shader must mirror. `ForEachNeighbor` = 27 cells. |
-| `include/Luma/Fluid/FluidKernels.h` | DONE. Poly6, SpikyGrad (returns negative), Viscosity kernel. Mirror formulas in GLSL. |
-| `include/Luma/Fluid/IFluidSolver.h` | DONE. `IFluidSolver` iface + `FluidComputeContext` (opaque device/cmd/profiler ptrs, `allowCompute` flag) + `CreateFluidSolver(type)`. |
-| `include/Luma/Fluid/IFluidCollisionField.h` + `src/Collision/AnalyticFluidField.cpp` | DONE. Collision field contract (SignedDistance/Resolve with normal+surfaceVelocity) + analytic plane/box/sphere impl (CPU reference + tests). |
-| `include/Luma/Fluid/Solvers/CPUReferenceSolver.h` | DONE (header). |
-| `src/Solvers/CPUReferenceSolver.cpp` | DONE. Full mass-normalized PBF density/lambda solve, negative `s_corr`, and two-pass vorticity confinement compile successfully. |
+23. [DONE 2026-12-06] Waterscape plugin split + water interaction. Product decision: `Engine/Fluid` = **Waterscape** (advanced, compiled-in plugin `Plugins/Waterscape/Waterscape.lplugin`, EnabledByDefault false, registered by `Fluid::RegisterWaterscapePlugin` before plugin discovery; components owner "Waterscape"); `Engine/Waterscape` = legacy **Water System** (always on, category "Water System"). Roadmap: `docs/Waterscape/WATERSCAPE_ROADMAP.md`. New `FluidWaterInteractionComponent` ("Waterscape Water Interaction"): ripples, waterline foam, wake, entry impact ring + foam burst (`FluidOceanService::Impacts`, interactor params vec4, `Ocean.frag`). Buoyant bodies interact automatically. Verified: full Development build, ctest 9/9 (new `[fluid][ocean]` interaction test), scratchpad `Interact` (plugin on) frames 45/75/130 and `NoPlugin` (plugin off: ocean absent, 8 components kept, warning points to Edit > Plugins) with 0 Vulkan validation errors. Remaining: interaction is visual (normal perturbation + foam), no surface displacement or spray particles (LumeX); source-folder rename (roadmap W0.3).
 
-**Build plumbing completed:** `Engine/Fluid/CMakeLists.txt` defines `LumaFluid` /
-`Luma::Fluid`; root CMake registers it after Waterscape. `Tests/Fluid/FluidTests.cpp`
-is registered in `LumaTests` and links `Luma::Fluid`.
+24. [DONE 2026-12-06] W2 shallow-water core (GPU). `Engine/Fluid/.../ShallowWater/` (CPU reference solver + `ShallowWaterService`: grid, bed from static colliders, initial fill, sources/drains, read-back, `Sample`), `FluidShallowWaterComponent`, `ShallowWaterView` (RHI), `VulkanShallowWater` + `shaders/waterscape/ShallowWater*.{comp,vert,frag}`, `FluidOceanService::SampleWater` (shallow regions first, then ocean) used by buoyancy/interaction. `SerialTraits<Math::Vec2>` moved to `Scene/ComponentReflection.h` (was local to legacy WaterReflection.cpp). Verified: full Development build, ctest 9/9 (5 new `[fluid][shallow]` tests: lake at rest, dam-break volume + Ritter front, inflow/drain/open edge, sill backwater, service bed/readback), scratchpad `SweRiver` play captures frames 30/240, 0 Vulkan validation errors. **User decision:** rivers/lakes must be spline-driven and drawn as particle fluid, not a mesh — Hybrid (spline shape + SWE bulk flow + GPU particles rendered by the particle-fluid surface). Next: W1 spline river/lake on this core; retire the rectangular heightfield draw.
 
-**2026-12-04 GPU work in progress:** `shaders/fluid/FluidCommon.glsl` and seven
-compute stages (`Predict`, `HashClear`, `SpatialHash`, `Lambda`, `Correction`,
-`Apply`, `Velocity`) compile successfully with `LumaShaders`. The exact packed
-cell key uses two 32-bit words, so no unnegotiated shaderInt64 feature is needed.
-These stages are NOT dispatched by Vulkan yet. The editor currently simulates
-through `FluidSimulationService`'s CPU solver and submits sprites through the
-existing particle rendering path. Do not describe this as GPU simulation until
-Vulkan resource ownership, descriptors, dispatch/barriers, GPU state continuity,
-and editor render output are implemented and runtime verified.
+25. [DONE 2026-12-06] W1 hybrid spline river/lake (user: no mesh plane, spline-driven, particle fluid). `FluidShallowWaterComponent` shape/splinePoints/width/depth/shoreWidth/riverFlow/followTerrain; `ShallowWaterService` terrain bed (landscape decode cache) + spline channel/basin + walls, `ShallowWaterBedKey` (rebuild on change only), river auto source/drain; `VulkanShallowWater` now generates render particles (`waterscape/ShallowWaterParticles.comp`) drawn by `RecordFluidSurface` (generalised to surface items); heightfield `ShallowWater.vert/.frag/Draw.glsl` deleted. Inspector Vec2 rows (generic), shared `SerialTraits<std::vector<Math::Vec3>>` in `Scene/ComponentReflection.h`. Verified: full Development build, `[shallow]` 6 tests, terrain capture `D:/LumaBuildTemp/SweTerrain` (copy of the user's CornellGI scene + river) frames 60/300, 0 Vulkan validation errors. Next: viewport spline handles, per-point attributes.
 
-**NOT created yet:** any shader under `Engine/Rendering/Vulkan/shaders/fluid/`, the
-`FluidSimulationService`, components, actors, API registration, tests, editor
-UI, XGraph nodes, registration in root `CMakeLists.txt`, Waterscape
-`simulationMode` field.
-
----
-
-## 2. Engine architecture facts (verified by reading source — reuse these)
-
-- **Module wiring** (copy Waterscape): `Engine/Waterscape/CMakeLists.txt`
-  (`add_library(LumaWaterscape ...)`, `Luma::Waterscape` alias, links Core/Math/
-  Serialization/Scene/Asset/CRXSH/EngineAPI + entt SYSTEM include). Root
-  `CMakeLists.txt` registers each engine module with an
-  `if(EXISTS .../CMakeLists.txt) add_subdirectory(...)` guard — add the Fluid
-  line after the Waterscape block (~line 162).
-- **Component registration**: `Engine/Waterscape/src/Components/WaterRegistration.cpp`
-  — `ComponentDesc{id,displayName,category,tooltip,icon,owner}` +
-  `registry.Register<T>(desc)`, returns `RegistrationSet`. Auto Inspector +
-  serialization come from the registry (reflection handles it).
-- **Actor templates**: `Engine/Waterscape/src/Actors/WaterActors.cpp` +
-  `RegisterWaterActorTemplates(EntityTemplateRegistry&)`; spawn helpers
-  `Spawn*(Scene&, name, pos)`.
-- **Scene system**: `Engine/Waterscape/src/System/WaterscapeSystem.cpp` implements
-  `ISceneSystem` (`OnPlayBegin/OnPlayEnd/FixedUpdate/Update`), registered via
-  `RegisterWaterscapeSystem(SceneSystemRegistry&)` (order −10). Editor wiring
-  lives in `Editor/LumaEditor/EditorScreen.cpp` lines 199–230 (components +
-  templates + system + an InspectorDrawer for extra UI).
-- **Unified API / auto XGraph nodes**: `Engine/Waterscape/src/API/WaterscapeApi.cpp`
-  (FunctionBuilder pattern, `RegisterWaterscapeApi(ApiRegistry&)` idempotent per
-  registry) is called from `Engine/XGraph/src/Bindings/EngineBindings.cpp:40`.
-  Every registered API fn auto-becomes an XGraph node `xg.api.<ns>.<key>`
-  (see `RegisterEngineApiBindings`) — fluid API functions get free nodes.
-- **Dedicated XGraph nodes**: definitions are entries in
-  `Engine/XGraph/src/Nodes/GeneratedRegistryCatalog.cpp` (~974 KB, `/bigobj`,
-  `registry.RegisterNodeDefinition(std::move(d), "XGraphCatalog")` w/ BuildPin/
-  BuildProp). Runtime bindings go in `Engine/XGraph/src/Nodes/WaterscapeNodes.cpp`
-  style (`RegisterFluidBindings(NodeRegistry&)` called in
-  `Engine/XGraph/src/Core/XGraphRegistry.cpp:224` next to
-  `RegisterWaterscapeBindings(reg)`). Node ids look like
-  `xg.fluid.*`; availability must be `ImplementationStatus::RuntimeBound` with
-  a real binding — never register placeholder nodes.
-- **Serialization**: `SerialValue` MakeObject/Find/AsFloat(default)/AsString(default)
-  pattern from `WaterAssets.cpp` — missing fields default = backward compatible.
-  Components reflected through ComponentRegistry serialize automatically.
-- **GPU compute (critical, verified working today)**:
-  - Shader sources: `Engine/Rendering/Vulkan/shaders/**`. GLSL 450,
-    `#extension GL_GOOGLE_include_directive`, std430 storage buffers,
-    push constants, `local_size_x = 64`. Compute examples: `cluster_build.comp`,
-    `lumex/ParticleUpdate.comp`.
-  - **Shader build registration**: `Engine/Rendering/Vulkan/CMakeLists.txt`
-    foreach list at lines ~56–108 runs glslc `--target-env=vulkan1.3` →
-    `${CMAKE_BINARY_DIR}/shaders/<name>.spv`. Add every `fluid/*.comp` there and
-    add `shaders/fluid/FluidCommon.glsl` to the DEPENDS list.
-  - Runtime load: `LoadShaderModule(device, m_shaderDir + "/....spv")`
-    (`src/Vulkan/VulkanShader.cpp`).
-  - Per-frame storage buffers: `CreateBuffer/DestroyBuffer` +
-    persistent `.mapped` in `src/Vulkan/VulkanMemory.h`; per-frame-slot arrays
-    `[kFrameSlots]` (kFrameSlots=2) like `m_lumexParticleBuffers[s]`.
-    Compute pipeline+descriptor set+dispatch+barrier pattern: read
-    `VulkanDeferredRenderer::RecordClusterCull` (line 2314) and
-    `CreateLumeXVolumetricResources`/`RecordLumeXVolumetric` (lines 4754/5076)
-    — that is the exact template to copy for the fluid solver pass.
-  - GPU profiling: `VulkanGpuTimer` exists (src/Vulkan/Profiling/).
-  - LumeX has GPU particle shaders (Spawn/Update/Collision/Compact/BitonicSort)
-    but **no C++ executor dispatches them yet** (verified) — LumeX currently
-    simulates on CPU in the renderer. Don't assume a GPU particle driver exists.
-- **Tests**: `Tests/Waterscape/WaterscapeTests.cpp` is the model; registered in
-  `Tests/CMakeLists.txt` (add `Fluid/FluidTests.cpp` + link `Luma::Fluid`;
-  LumaTests already links RenderVulkan/XGraph/Waterscape).
-
----
-
-## 3. CPU reference solver corrections (completed)
-
-The prior draft review was resolved before compiling the module:
-
-1. **Vorticity pass is garbage** (`ApplyViscosityAndVorticity`): the
-   `gradOmegaMag` line is mathematically meaningless. Correct approach =
-   two-pass: pass A computes ω_i per particle and stores magnitude into
-   `pool.vorticity[i]`; pass B computes `N = Σ_j (ω_j−ω_i)∇W` and applies
-   `f = conf · (N × ω̂)`.
-2. **s_corr sign is wrong**: artificial pressure must be *negative*
-   (`s_corr = −k·(W(r)/W(Δq))⁴`, k>0) so it attracts; the draft adds a positive
-   term. Δq reference distance ≈ 0.2·h.
-3. **Density/lambda units are inconsistent**: the draft folds mass into rest
-   density but drops `m/ρ*` from the gradient sum and CFM. Use the full form:
-   `ρ_i = Σ_j W_ij·m`; `C_i = ρ_i/ρ*−1` (ρ* = measured lattice density);
-   `∇_j C_i = −(m/ρ*)∇W_ij`; `λ_i = C_i/(Σ_k|∇_k C_i|²+ε)` with
-   `ε = cfmFraction·(m/ρ*)²·maxNeighbors·|∇W(h/2)|²`;
-   `Δp_i = (1/ρ*)·Σ_j (λ_i+λ_j+s_corr)·∇W_ij`; clamp |Δp| ≤ 0.25·spacing.
-4. Removed `Shutdown()`'s nonexistent `m_cells` member.
-5. Removed unused `gradDot`/`neighborIndices` cruft.
-6. Grid rebuilt once per substep (correct) but `SolveDensityConstraints`
-   re-queries neighbors twice per iteration (density + correction) — acceptable
-   for the reference solver; keep.
-
----
-
-## 4. Remaining work, in order
-
-1. **Expand CPU tests when the shared test output is unlocked**: grid/pool,
-   material round-trip, config sanitation, and a finite rest-lattice solver
-   test are now written. `LumaFluid` Debug built successfully on 2026-12-04.
-   `LumaTests` Debug could not link because multiple unrelated existing Debug
-   DLLs were locked (`LNK1104`, including editor outputs and `LumaFluidd.dll`).
-2. **GPU solver (the headline)** — `Engine/Rendering/Vulkan/shaders/fluid/`:
-   `FluidCommon.glsl` (GpuFluidParticle struct std430, hash/RNG, poly6/spiky,
-   cell-key math IDENTICAL to FluidSpatialGrid::PackCell) then stages:
-   `FluidEmit.comp` (consumes emitter commands + free-list compaction),
-   `FluidPredict.comp`, `FluidSpatialHash.comp` (counting-sort cell table,
-   atomicAdd, collision verification, overflow counter), `FluidDensity.comp`,
-   `FluidLambda.comp`, `FluidCorrection.comp`, `FluidCollision.comp` (AABB +
-   analytic collider buffer), `FluidVelocity.comp` (v=(x−x_prev)/dt + clamps),
-   `FluidViscosity.comp` (XSPH + optional vorticity). Barriers
-   (VK_PIPELINE_STAGE_COMPUTE → COMPUTE) between every stage — see
-   RecordClusterCull. Dispatch = ceil(activeCount/64) with push constants.
-4. **`VulkanFluidRenderer`** class (new `src/Vulkan/Fluid/`): owns per-domain
-   GPU buffers (positions/predicted/velocity/density/lambda/counter/cell/
-   collider/stats), creates compute pipelines + descriptor sets per frame slot,
-   `RecordFluidSimulation(...)` called from `VulkanDeferredRenderer` frame
-   (mirror RecordClusterCull placement), resolve hooks for Waterscape queries
-   (async stats readback with documented 1-frame latency; AABB approximation
-   for synchronous occupancy).
-5. **FluidSimulationService** (scene-owned, `Engine/Fluid`): create/destroy via
-   generation-safe handles, fixed-timestep accumulator w/ bounded catch-up,
-   emitters (throttle at capacity + overflow event — never silently delete
-   particles), drains, forces, material registry, quality/budget switching,
-   play/pause/step/reset, stats. CPU fallback drives CPUReferenceSolver when
-   `!context.allowCompute`.
-6. **Waterscape integration**: add `simulationMode` (+fluid settings) to
-   `WaterBodyComponent` (`Engine/Waterscape/include/.../WaterComponents.h`),
-   default `Surface` = old behavior (backward-compatible loads).
-   `WaterRenderBridge.cpp` must skip the plane in `ParticleFluid` mode.
-   `EvaluateCameraUnderwater`/`IsUnderwater` must consult the fluid service in
-   particle domains (avoid double buoyancy: Waterscape buoyancy skips bodies
-   whose water body is particle-fluid).
-7. **Rendering**: screen-space reconstruction first (particle depth+thickness
-   splat → bilateral smooth → composite w/ scene depth respect), `FluidMaterial`
-   visual props (absorption/scattering/foam/refraction), underwater via existing
-   UnderwaterEffects fed by fluid occupancy. `DebugParticles` mode allowed for
-   debug visualization only. World-space marching-cubes backend later.
-8. **Components/actors/API/XGraph editor UI** per spec §13/§17: fluid
-   components registration, actors (Domain/Volume/Emitter/Drain/Force), API
-   namespace `Fluid` in EngineBindings.cpp, dedicated `xg.fluid.*` nodes +
-   event nodes (enter/exit fluid, splash, capacity reached).
-9. **Update `.agent/STATUS-FLUID.md`** as work lands; demo scenes (dam break,
-   stairs, terrain flow, buoyancy, emitter/drain) under a Samples/Fluid area;
-   profile CPU+GPU timings and record real numbers — never claim unverified.
-
-## 5. Key design decisions made (keep consistent)
-
-- Simulation state is scene-owned (`FluidSimulationService` per scene), never
-  editor-owned; handle = {index, generation}.
-- CPU reference solver exists purely for numerical validation + headless
-  fallback; the production path is GPU compute shaders.
-- Mass normalized via measured lattice rest density ρ* at init (keeps C==0 at
-  rest for any h/spacing choice); physical rest density stays in config for
-  buoyancy/gameplay.
-- Fluid collision adapter reads CRXSH colliders on GPU from a compact collider
-  buffer; never CPU-raycast per particle.
-- Solver iface deliberately generic (`IFluidSolver`) so SPH/FLIP/APIC can land
-  later; unimplemented solvers are NOT enumerable in the editor.
+## Research already consulted
+Local Unreal Engine 5.8 source under `D:/output/UnrealEngine-5.8`: Water mesh component uses tiled/quadtree water geometry and water material instances; WaterAdvanced shallow-water subsystem feeds simulation normal and velocity textures into material instances; SingleLayerWater rendering samples scene color/depth and composites reflections. NVIDIA's screen-space fluid method generates particle depth and thickness, smooths depth, reconstructs normals and composites water. Do not copy proprietary source.

@@ -1,4 +1,5 @@
 #include "Luma/LumeX/Assets/LumeXAssets.h"
+#include "Luma/LumeX/Assets/LumeXParameterBindings.h"
 
 #include <algorithm>
 #include <cmath>
@@ -11,6 +12,40 @@
 #include "Luma/Serialization/Json.h"
 
 namespace Luma::LumeX {
+
+bool ParseFlipbookGrid(std::string_view texturePath, u32& cols, u32& rows) {
+    // Only the file name, without extension.
+    const usize slash = texturePath.find_last_of("/\\");
+    std::string_view name = slash == std::string_view::npos ? texturePath : texturePath.substr(slash + 1);
+    const usize dot = name.rfind('.');
+    if (dot != std::string_view::npos) name = name.substr(0, dot);
+    auto isDigit = [](char c) { return c >= '0' && c <= '9'; };
+    // Scan tokens between '_' separators for "<digits>x<digits>"; last match wins.
+    bool found = false;
+    usize start = 0;
+    while (start <= name.size()) {
+        usize end = name.find('_', start);
+        if (end == std::string_view::npos) end = name.size();
+        const std::string_view tok = name.substr(start, end - start);
+        const usize x = tok.find_first_of("xX");
+        if (x != std::string_view::npos && x > 0 && x + 1 < tok.size() && x <= 3 && tok.size() - x - 1 <= 3) {
+            bool digits = true;
+            for (usize c = 0; c < tok.size(); ++c)
+                if (c != x && !isDigit(tok[c])) digits = false;
+            if (digits) {
+                const u32 c = static_cast<u32>(std::stoul(std::string(tok.substr(0, x))));
+                const u32 r = static_cast<u32>(std::stoul(std::string(tok.substr(x + 1))));
+                if (c >= 1 && r >= 1 && c <= 64 && r <= 64) {
+                    cols = c;
+                    rows = r;
+                    found = true;
+                }
+            }
+        }
+        start = end + 1;
+    }
+    return found;
+}
 
 namespace {
 SerialValue Vec2ToSerial(const Math::Vec2& v) {
@@ -143,6 +178,37 @@ ParameterValue SerialToParameter(const SerialValue& obj) {
     return static_cast<f32>(value.AsFloat(0.0));
 }
 
+// Template authoring helpers for user parameters (Niagara "User." params).
+void AddUserParam(LumeXSystemAsset& sys, std::string name, std::string displayName, ParameterValue def,
+                  f32 uiMin, f32 uiMax, std::string tooltip, std::string category = "Effect") {
+    sys.userParameters[name] = std::move(def);
+    LumeXUserParameterInfo info;
+    info.name = std::move(name);
+    info.displayName = std::move(displayName);
+    info.category = std::move(category);
+    info.tooltip = std::move(tooltip);
+    info.uiMin = uiMin;
+    info.uiMax = uiMax;
+    sys.userParameterInfo.push_back(std::move(info));
+}
+
+void Bind(LumeXSystemAsset& sys, std::string parameter, std::string emitterId, std::string property,
+          LumeXBindingOp op = LumeXBindingOp::Multiply, f32 scale = 1.0f, f32 offset = 0.0f) {
+    sys.parameterBindings.push_back(
+        {std::move(parameter), std::move(emitterId), std::move(property), op, scale, offset});
+}
+
+// Generic controls for templates that do not author their own: these names are
+// read directly by the runtime (SpawnRateScale, SizeScale, ...), so they need
+// no bindings.
+void AddStandardUserParams(LumeXSystemAsset& sys) {
+    AddUserParam(sys, "SpawnRateScale", "Amount", 1.0f, 0.0f, 4.0f, "Scales how many particles are spawned.");
+    AddUserParam(sys, "SizeScale", "Size", 1.0f, 0.1f, 4.0f, "Scales particle size.");
+    AddUserParam(sys, "LifetimeScale", "Lifetime", 1.0f, 0.1f, 4.0f, "Scales how long particles live.");
+    AddUserParam(sys, "GravityScale", "Gravity", 1.0f, -2.0f, 4.0f, "Scales gravity/buoyancy.");
+    AddUserParam(sys, "Wind", "Wind", Math::Vec3{0.0f, 0.0f, 0.0f}, -10.0f, 10.0f, "World-space wind force.");
+}
+
 }  // namespace
 
 void LumeXCurve::SortKeys() {
@@ -214,6 +280,7 @@ SerialValue LumeXSystemAsset::Serialize() const {
     root["version"] = static_cast<i64>(version);
     root["name"] = name;
     root["warmupTime"] = static_cast<f64>(warmupTime);
+    root["playbackRate"] = static_cast<f64>(playbackRate);
     root["fixedTimestep"] = static_cast<f64>(fixedTimestep);
     root["maxSubsteps"] = static_cast<i64>(maxSubsteps);
     root["deterministic"] = deterministic;
@@ -252,6 +319,7 @@ SerialValue LumeXSystemAsset::Serialize() const {
         eo["drag"] = static_cast<f64>(e.drag);
         eo["curlNoiseAmplitude"] = static_cast<f64>(e.curlNoiseAmplitude);
         eo["curlNoiseFrequency"] = static_cast<f64>(e.curlNoiseFrequency);
+        eo["curlNoiseSpeed"] = static_cast<f64>(e.curlNoiseSpeed);
         eo["curlNoiseOctaves"] = static_cast<i64>(e.curlNoiseOctaves);
         eo["vectorFieldPath"] = e.vectorFieldPath;
         eo["vectorFieldIntensity"] = static_cast<f64>(e.vectorFieldIntensity);
@@ -271,6 +339,20 @@ SerialValue LumeXSystemAsset::Serialize() const {
         eo["flipbookCols"] = static_cast<i64>(e.flipbookCols);
         eo["flipbookRows"] = static_cast<i64>(e.flipbookRows);
         eo["flipbookFps"] = static_cast<f64>(e.flipbookFps);
+        eo["flipbookRandomStart"] = e.flipbookRandomStart;
+        eo["spriteTexturePath"] = e.spriteTexturePath;
+        eo["spriteNormalPath"] = e.spriteNormalPath;
+        eo["spriteLighting"] = static_cast<i64>(e.spriteLighting);
+        eo["spriteBlend"] = static_cast<i64>(e.spriteBlend);
+        eo["spriteNormalStrength"] = static_cast<f64>(e.spriteNormalStrength);
+        eo["spriteTranslucency"] = static_cast<f64>(e.spriteTranslucency);
+        eo["spriteSoftFade"] = static_cast<f64>(e.spriteSoftFade);
+        eo["spriteFrameBlend"] = e.spriteFrameBlend;
+        eo["spriteErosion"] = static_cast<f64>(e.spriteErosion);
+        eo["spriteEmissiveStrength"] = static_cast<f64>(e.spriteEmissiveStrength);
+        eo["spriteRotationRangeDeg"] = static_cast<f64>(e.spriteRotationRangeDeg);
+        eo["heatHazeStrength"] = static_cast<f64>(e.heatHazeStrength);
+        eo["heatHazeSpeed"] = static_cast<f64>(e.heatHazeSpeed);
         eo["rotation3DMinDeg"] = Vec3ToSerial(e.rotation3DMinDeg);
         eo["rotation3DMaxDeg"] = Vec3ToSerial(e.rotation3DMaxDeg);
         eo["angularVelocityMinDeg"] = Vec3ToSerial(e.angularVelocityMinDeg);
@@ -347,6 +429,33 @@ SerialValue LumeXSystemAsset::Serialize() const {
     SerialValue params = SerialValue::MakeObject();
     for (const auto& [key, value] : userParameters) params[key] = ParameterToSerial(value);
     root["userParameters"] = std::move(params);
+
+    SerialValue infos = SerialValue::MakeArray();
+    for (const auto& info : userParameterInfo) {
+        SerialValue io = SerialValue::MakeObject();
+        io["name"] = info.name;
+        io["displayName"] = info.displayName;
+        io["category"] = info.category;
+        io["tooltip"] = info.tooltip;
+        io["uiMin"] = static_cast<f64>(info.uiMin);
+        io["uiMax"] = static_cast<f64>(info.uiMax);
+        io["isColor"] = info.isColor;
+        infos.PushBack(std::move(io));
+    }
+    root["userParameterInfo"] = std::move(infos);
+
+    SerialValue bindings = SerialValue::MakeArray();
+    for (const auto& b : parameterBindings) {
+        SerialValue bo = SerialValue::MakeObject();
+        bo["parameter"] = b.parameter;
+        bo["emitterId"] = b.emitterId;
+        bo["property"] = b.property;
+        bo["op"] = static_cast<i64>(b.op);
+        bo["scale"] = static_cast<f64>(b.scale);
+        bo["offset"] = static_cast<f64>(b.offset);
+        bindings.PushBack(std::move(bo));
+    }
+    root["parameterBindings"] = std::move(bindings);
     return root;
 }
 
@@ -356,6 +465,7 @@ bool LumeXSystemAsset::Deserialize(const SerialValue& root, LumeXSystemAsset& ou
     out.version = static_cast<u32>(GetField(root, "version").AsInt(1));
     out.name = GetField(root, "name").AsString("LumeXSystem");
     out.warmupTime = static_cast<f32>(GetField(root, "warmupTime").AsFloat(0.0));
+    out.playbackRate = std::max(0.0f, static_cast<f32>(GetField(root, "playbackRate").AsFloat(1.0)));
     out.fixedTimestep = static_cast<f32>(GetField(root, "fixedTimestep").AsFloat(1.0 / 60.0));
     out.maxSubsteps = static_cast<u32>(GetField(root, "maxSubsteps").AsInt(4));
     out.deterministic = GetField(root, "deterministic").AsBool(false);
@@ -396,6 +506,7 @@ bool LumeXSystemAsset::Deserialize(const SerialValue& root, LumeXSystemAsset& ou
             e.drag = static_cast<f32>(GetField(eo, "drag").AsFloat(0.1));
             e.curlNoiseAmplitude = static_cast<f32>(GetField(eo, "curlNoiseAmplitude").AsFloat(0.0));
             e.curlNoiseFrequency = static_cast<f32>(GetField(eo, "curlNoiseFrequency").AsFloat(1.0));
+            e.curlNoiseSpeed = static_cast<f32>(GetField(eo, "curlNoiseSpeed").AsFloat(0.0));
             e.curlNoiseOctaves = static_cast<u32>(GetField(eo, "curlNoiseOctaves").AsInt(1));
             e.vectorFieldPath = GetField(eo, "vectorFieldPath").AsString("");
             e.vectorFieldIntensity = static_cast<f32>(GetField(eo, "vectorFieldIntensity").AsFloat(0.0));
@@ -415,6 +526,28 @@ bool LumeXSystemAsset::Deserialize(const SerialValue& root, LumeXSystemAsset& ou
             e.flipbookCols = static_cast<u32>(GetField(eo, "flipbookCols").AsInt(1));
             e.flipbookRows = static_cast<u32>(GetField(eo, "flipbookRows").AsInt(1));
             e.flipbookFps = static_cast<f32>(GetField(eo, "flipbookFps").AsFloat(12.0));
+            e.flipbookRandomStart = GetField(eo, "flipbookRandomStart").AsBool(false);
+            e.spriteTexturePath = GetField(eo, "spriteTexturePath").AsString("");
+            e.spriteNormalPath = GetField(eo, "spriteNormalPath").AsString("");
+            e.spriteLighting = GetField(eo, "spriteLighting").AsInt(0) == 1 ? SpriteLighting::Lit
+                                                                            : SpriteLighting::Unlit;
+            e.spriteBlend = GetField(eo, "spriteBlend").AsInt(0) == 1 ? SpriteBlend::Additive : SpriteBlend::Alpha;
+            e.spriteNormalStrength = std::clamp(
+                static_cast<f32>(GetField(eo, "spriteNormalStrength").AsFloat(1.0)), 0.0f, 2.0f);
+            e.spriteTranslucency = std::clamp(
+                static_cast<f32>(GetField(eo, "spriteTranslucency").AsFloat(0.5)), 0.0f, 1.0f);
+            e.spriteSoftFade = std::max(0.0f, static_cast<f32>(GetField(eo, "spriteSoftFade").AsFloat(0.0)));
+            e.spriteFrameBlend = GetField(eo, "spriteFrameBlend").AsBool(false);
+            e.spriteErosion = std::clamp(
+                static_cast<f32>(GetField(eo, "spriteErosion").AsFloat(0.0)), 0.0f, 1.0f);
+            e.spriteEmissiveStrength = std::clamp(
+                static_cast<f32>(GetField(eo, "spriteEmissiveStrength").AsFloat(0.0)), 0.0f, 1.0f);
+            e.spriteRotationRangeDeg = std::clamp(
+                static_cast<f32>(GetField(eo, "spriteRotationRangeDeg").AsFloat(360.0)), 0.0f, 360.0f);
+            e.heatHazeStrength = std::clamp(
+                static_cast<f32>(GetField(eo, "heatHazeStrength").AsFloat(0.0)), 0.0f, 5.0f);
+            e.heatHazeSpeed = std::clamp(
+                static_cast<f32>(GetField(eo, "heatHazeSpeed").AsFloat(1.5)), 0.0f, 20.0f);
             e.rotation3DMinDeg = SerialToVec3(GetField(eo, "rotation3DMinDeg"), e.rotation3DMinDeg);
             e.rotation3DMaxDeg = SerialToVec3(GetField(eo, "rotation3DMaxDeg"), e.rotation3DMaxDeg);
             e.angularVelocityMinDeg = SerialToVec3(GetField(eo, "angularVelocityMinDeg"), e.angularVelocityMinDeg);
@@ -519,8 +652,40 @@ bool LumeXSystemAsset::Deserialize(const SerialValue& root, LumeXSystemAsset& ou
             out.userParameters[key] = SerialToParameter(value);
         }
     }
+    const auto& infos = GetField(root, "userParameterInfo");
+    if (infos.IsArray()) {
+        for (const auto& io : infos.Elements()) {
+            LumeXUserParameterInfo info;
+            info.name = GetField(io, "name").AsString("");
+            if (info.name.empty()) continue;
+            info.displayName = GetField(io, "displayName").AsString("");
+            info.category = GetField(io, "category").AsString("User Parameters");
+            info.tooltip = GetField(io, "tooltip").AsString("");
+            info.uiMin = static_cast<f32>(GetField(io, "uiMin").AsFloat(0.0));
+            info.uiMax = static_cast<f32>(GetField(io, "uiMax").AsFloat(1.0));
+            info.isColor = GetField(io, "isColor").AsBool(false);
+            out.userParameterInfo.push_back(std::move(info));
+        }
+    }
+    const auto& bindings = GetField(root, "parameterBindings");
+    if (bindings.IsArray()) {
+        for (const auto& bo : bindings.Elements()) {
+            LumeXParameterBinding b;
+            b.parameter = GetField(bo, "parameter").AsString("");
+            b.property = GetField(bo, "property").AsString("");
+            if (b.parameter.empty() || b.property.empty()) continue;
+            b.emitterId = GetField(bo, "emitterId").AsString("");
+            b.op = static_cast<LumeXBindingOp>(std::clamp<i64>(GetField(bo, "op").AsInt(0), 0, 2));
+            b.scale = static_cast<f32>(GetField(bo, "scale").AsFloat(1.0));
+            b.offset = static_cast<f32>(GetField(bo, "offset").AsFloat(0.0));
+            out.parameterBindings.push_back(std::move(b));
+        }
+    }
     return true;
 }
+
+SerialValue LumeXParameterValueToSerial(const ParameterValue& value) { return ParameterToSerial(value); }
+ParameterValue LumeXParameterValueFromSerial(const SerialValue& value) { return SerialToParameter(value); }
 
 Math::Vec3 LumeXVectorFieldAsset::Sample(const Math::Vec3& localPos) const {
     if (!IsValid()) return {0.0f, 0.0f, 0.0f};
@@ -792,6 +957,346 @@ LumeXSystemAsset LumeXSystemAsset::MakeTemplate(std::string_view templateName) {
         sys.emitters.push_back(std::move(flash));
         sys.emitters.push_back(std::move(smoke));
         sys.emitters.push_back(std::move(sparks));
+        if (sys.userParameterInfo.empty()) AddStandardUserParams(sys);
+        return sys;
+    }
+
+    // Multi-emitter, continuously looping fire (bonfire/torch scale ~1.5m).
+    // Layered the way a Niagara fire is authored: a bright white-hot Core at the
+    // base, turbulent Flames body, slow dark Smoke rising above, erratic floating
+    // Embers, and a flickering point Light for scene glow. Colours run >1 on the
+    // hot stops so the HDR bloom pass lights them up. Divergence-free fractal
+    // curl noise drives the flicker/turbulence; sizeCurve/alphaCurve shape each
+    // particle's swell-and-fade over its life.
+    if (templateName == "FX_FireComposite") {
+        sys.deterministic = false;
+        sys.randomSeed = 20261204u;
+
+        // Shape note: all emitters share the system transform, so the flame
+        // silhouette comes from a NARROW spawn cone + strong upward velocity +
+        // a sizeCurve that tapers each sprite to a point as it rises. Smaller
+        // sprites than a glow blob let individual tongues read; curl noise
+        // breaks the column into licking flames.
+        LumeXEmitterAsset coreF;
+        coreF.id = "Core";
+        coreF.name = "Core";
+        coreF.looping = true;
+        coreF.duration = 5.0f;
+        coreF.spawnRate = 34.0f;
+        coreF.maxParticles = 256;
+        coreF.shape = EmitterShape::Cone;
+        coreF.shapeRadius = 0.12f;
+        coreF.coneAngleDeg = 8.0f;
+        coreF.lifetimeMin = 0.3f;
+        coreF.lifetimeMax = 0.5f;
+        coreF.velocityMin = {-0.1f, 1.8f, -0.1f};
+        coreF.velocityMax = {0.1f, 2.8f, 0.1f};
+        coreF.gravity = {0.0f, 1.2f, 0.0f};
+        coreF.drag = 0.6f;
+        coreF.curlNoiseAmplitude = 0.8f;
+        coreF.curlNoiseFrequency = 2.5f;
+        coreF.curlNoiseOctaves = 2;
+        coreF.spriteSizeMin = {0.22f, 0.22f};
+        coreF.spriteSizeMax = {0.32f, 0.32f};
+        coreF.colorGradient.stops = {
+            {0.0f, {1.9f, 1.7f, 1.1f, 1.0f}},
+            {0.5f, {1.8f, 1.0f, 0.35f, 1.0f}},
+            {1.0f, {1.2f, 0.4f, 0.1f, 1.0f}}};
+        coreF.alphaCurve.keys = {{0.0f, 0.0f}, {0.1f, 1.0f}, {0.6f, 0.7f}, {1.0f, 0.0f}};
+        coreF.sizeCurve.keys = {{0.0f, 0.7f}, {0.3f, 1.0f}, {1.0f, 0.25f}};
+
+        LumeXEmitterAsset flames;
+        flames.id = "Flames";
+        flames.name = "Flames";
+        flames.looping = true;
+        flames.duration = 5.0f;
+        flames.spawnRate = 55.0f;
+        flames.maxParticles = 1024;
+        flames.shape = EmitterShape::Cone;
+        flames.shapeRadius = 0.22f;
+        flames.coneAngleDeg = 10.0f;
+        flames.lifetimeMin = 0.7f;
+        flames.lifetimeMax = 1.2f;
+        flames.velocityMin = {-0.15f, 2.6f, -0.15f};
+        flames.velocityMax = {0.15f, 4.2f, 0.15f};
+        flames.gravity = {0.0f, 1.6f, 0.0f};
+        flames.drag = 0.3f;
+        flames.curlNoiseAmplitude = 1.6f;
+        flames.curlNoiseFrequency = 2.0f;
+        flames.curlNoiseOctaves = 3;
+        flames.spriteSizeMin = {0.28f, 0.28f};
+        flames.spriteSizeMax = {0.42f, 0.42f};
+        flames.colorGradient.stops = {
+            {0.00f, {1.8f, 1.3f, 0.55f, 1.0f}},
+            {0.20f, {1.7f, 0.9f, 0.3f, 1.0f}},
+            {0.50f, {1.4f, 0.45f, 0.1f, 1.0f}},
+            {0.80f, {0.7f, 0.15f, 0.03f, 1.0f}},
+            {1.00f, {0.2f, 0.03f, 0.0f, 1.0f}}};
+        flames.alphaCurve.keys = {{0.0f, 0.0f}, {0.1f, 1.0f}, {0.6f, 0.85f}, {1.0f, 0.0f}};
+        // Grow off the base, then taper to a point at the top = flame tongue.
+        flames.sizeCurve.keys = {{0.0f, 0.5f}, {0.25f, 1.1f}, {0.6f, 0.8f}, {1.0f, 0.15f}};
+
+        LumeXEmitterAsset smokeF;
+        smokeF.id = "Smoke";
+        smokeF.name = "Smoke";
+        smokeF.looping = true;
+        smokeF.duration = 5.0f;
+        smokeF.startDelay = 0.5f;
+        smokeF.spawnRate = 9.0f;
+        smokeF.maxParticles = 512;
+        smokeF.shape = EmitterShape::Disc;
+        smokeF.shapeRadius = 0.18f;
+        smokeF.lifetimeMin = 2.0f;
+        smokeF.lifetimeMax = 3.2f;
+        smokeF.velocityMin = {-0.2f, 1.8f, -0.2f};
+        smokeF.velocityMax = {0.2f, 2.6f, 0.2f};
+        smokeF.gravity = {0.0f, 0.6f, 0.0f};
+        smokeF.drag = 0.6f;
+        smokeF.curlNoiseAmplitude = 1.0f;
+        smokeF.curlNoiseFrequency = 0.7f;
+        smokeF.curlNoiseOctaves = 2;
+        smokeF.spriteSizeMin = {0.40f, 0.40f};
+        smokeF.spriteSizeMax = {0.70f, 0.70f};
+        // Lighter grey so it reads against a dark sky.
+        smokeF.colorGradient.stops = {
+            {0.0f, {0.20f, 0.18f, 0.16f, 1.0f}},
+            {0.3f, {0.28f, 0.26f, 0.24f, 1.0f}},
+            {1.0f, {0.12f, 0.11f, 0.10f, 1.0f}}};
+        smokeF.alphaCurve.keys = {{0.0f, 0.0f}, {0.25f, 0.45f}, {0.7f, 0.3f}, {1.0f, 0.0f}};
+        smokeF.sizeCurve.keys = {{0.0f, 0.4f}, {1.0f, 2.2f}};
+
+        LumeXEmitterAsset embers;
+        embers.id = "Embers";
+        embers.name = "Embers";
+        embers.looping = true;
+        embers.duration = 5.0f;
+        embers.spawnRate = 16.0f;
+        embers.maxParticles = 192;
+        embers.shape = EmitterShape::Cone;
+        embers.shapeRadius = 0.18f;
+        embers.coneAngleDeg = 22.0f;
+        embers.lifetimeMin = 1.0f;
+        embers.lifetimeMax = 2.0f;
+        embers.velocityMin = {-0.5f, 2.8f, -0.5f};
+        embers.velocityMax = {0.5f, 4.5f, 0.5f};
+        embers.gravity = {0.0f, 0.5f, 0.0f};
+        embers.drag = 0.3f;
+        embers.curlNoiseAmplitude = 2.6f;
+        embers.curlNoiseFrequency = 2.2f;
+        embers.curlNoiseOctaves = 2;
+        embers.spriteSizeMin = {0.04f, 0.04f};
+        embers.spriteSizeMax = {0.09f, 0.09f};
+        embers.colorGradient.stops = {
+            {0.0f, {2.0f, 1.2f, 0.4f, 1.0f}},
+            {0.5f, {1.7f, 0.5f, 0.1f, 1.0f}},
+            {1.0f, {0.9f, 0.15f, 0.02f, 1.0f}}};
+        embers.alphaCurve.keys = {{0.0f, 0.0f}, {0.1f, 1.0f}, {0.5f, 0.9f}, {0.75f, 0.2f}, {1.0f, 0.0f}};
+        embers.sizeCurve.keys = {{0.0f, 1.0f}, {1.0f, 0.4f}};
+
+        LumeXEmitterAsset lightF;
+        lightF.id = "Light";
+        lightF.name = "Light";
+        lightF.looping = true;
+        lightF.duration = 5.0f;
+        lightF.spawnRate = 12.0f;
+        lightF.maxParticles = 16;
+        lightF.shape = EmitterShape::Point;
+        lightF.lifetimeMin = 0.2f;
+        lightF.lifetimeMax = 0.3f;
+        lightF.velocityMin = {0.0f, 0.0f, 0.0f};
+        lightF.velocityMax = {0.0f, 0.0f, 0.0f};
+        lightF.gravity = {0.0f, 0.0f, 0.0f};
+        lightF.renderer = RendererKind::Light;
+        lightF.colorStart = {2.2f, 1.1f, 0.4f, 1.0f};
+        lightF.colorEnd = {2.0f, 0.8f, 0.25f, 1.0f};
+        lightF.colorGradient.stops = {
+            {0.0f, {2.2f, 1.1f, 0.4f, 1.0f}},
+            {1.0f, {2.0f, 0.8f, 0.25f, 1.0f}}};
+        lightF.spriteSizeMin = {6.0f, 6.0f};
+        lightF.spriteSizeMax = {6.5f, 6.5f};
+
+        sys.emitters.push_back(std::move(coreF));
+        sys.emitters.push_back(std::move(flames));
+        sys.emitters.push_back(std::move(smokeF));
+        sys.emitters.push_back(std::move(embers));
+        sys.emitters.push_back(std::move(lightF));
+        if (sys.userParameterInfo.empty()) AddStandardUserParams(sys);
+        return sys;
+    }
+
+    // True GPU-volumetric fire: particles are fed to the LumeX raymarcher
+    // (voxelize -> light -> raymarch -> composite) instead of billboarded
+    // sprites. Fire glow is driven by TEMPERATURE (blackbody ramp) + EMISSION;
+    // smoke by DENSITY + dark albedo with zero emission/temperature. In the
+    // volumetric path color.a multiplies density, so alpha stays at 1 and the
+    // life fade is done with densityCurve (NOT alphaCurve). The FIRST volumetric
+    // emitter also supplies the shared raymarch quality settings.
+    if (templateName == "FX_FireVolumetric") {
+        sys.deterministic = false;
+        sys.randomSeed = 20261204u;
+
+        LumeXEmitterAsset volFire;
+        volFire.id = "VolFire";
+        volFire.name = "VolFire";
+        volFire.looping = true;
+        volFire.duration = 5.0f;
+        volFire.spawnRate = 55.0f;
+        volFire.maxParticles = 320;
+        volFire.shape = EmitterShape::Cone;
+        volFire.shapeRadius = 0.32f;
+        volFire.coneAngleDeg = 14.0f;
+        volFire.lifetimeMin = 0.9f;
+        volFire.lifetimeMax = 1.6f;
+        volFire.velocityMin = {-0.35f, 3.0f, -0.35f};
+        volFire.velocityMax = {0.35f, 5.0f, 0.35f};
+        volFire.gravity = {0.0f, 2.2f, 0.0f};
+        volFire.drag = 0.35f;
+        volFire.curlNoiseAmplitude = 1.8f;
+        volFire.curlNoiseFrequency = 1.8f;
+        volFire.curlNoiseOctaves = 3;
+        volFire.spriteSizeMin = {1.1f, 1.1f};
+        volFire.spriteSizeMax = {1.7f, 1.7f};
+        volFire.renderer = RendererKind::Volumetric;
+        // Albedo/base colour (alpha held at 1 so density is not reduced). At the
+        // high temperatures below, the blackbody ramp drives the hot core toward
+        // yellow-white; this warm albedo tints the cooler outer flame.
+        volFire.colorGradient.stops = {
+            {0.0f, {1.0f, 0.65f, 0.3f, 1.0f}},
+            {0.5f, {1.0f, 0.4f, 0.12f, 1.0f}},
+            {1.0f, {0.6f, 0.18f, 0.06f, 1.0f}}};
+        volFire.densityCurve.keys = {{0.0f, 0.5f}, {0.3f, 1.0f}, {1.0f, 0.12f}};
+        volFire.emissionCurve.keys = {{0.0f, 1.0f}, {0.5f, 0.85f}, {1.0f, 0.05f}};
+        volFire.temperatureCurve.keys = {{0.0f, 1.0f}, {0.4f, 0.85f}, {0.8f, 0.4f}, {1.0f, 0.1f}};
+        volFire.volumetricDensityMultiplier = 3.2f;
+        volFire.volumetricEmissionMultiplier = 14.0f;
+        volFire.volumetricTemperatureScale = 1.8f;
+        volFire.volumetricRadiusMultiplier = 1.4f;
+        volFire.volumetricNoiseStrength = 0.85f;
+        volFire.volumetricNoiseFrequency = 2.6f;
+        volFire.volumetricAnisotropicScale = {0.8f, 1.5f, 0.8f};
+        volFire.volumetricDensityFalloff = DensityFalloff::Gaussian;
+        // Shared raymarch quality (first volumetric emitter wins on the host).
+        volFire.volumetricResolution = 96;
+        volFire.volumetricRayMarchSteps = 72;
+        volFire.volumetricMaxRayDistance = 80.0f;
+        volFire.volumetricScatteringStrength = 1.3f;
+        volFire.volumetricAbsorptionStrength = 1.1f;
+        volFire.volumetricEmissionMultiplier = 14.0f;
+        volFire.volumetricAnisotropy = 0.3f;
+        volFire.volumetricShadowQuality = ShadowQuality::Medium;
+        volFire.volumetricTemporalAccumulation = true;
+        volFire.volumetricDistanceLod = true;
+        volFire.volumetricLodDistance = 45.0f;
+
+        LumeXEmitterAsset volSmoke;
+        volSmoke.id = "VolSmoke";
+        volSmoke.name = "VolSmoke";
+        volSmoke.looping = true;
+        volSmoke.duration = 5.0f;
+        volSmoke.startDelay = 0.6f;
+        volSmoke.spawnRate = 14.0f;
+        volSmoke.maxParticles = 512;
+        volSmoke.shape = EmitterShape::Disc;
+        volSmoke.shapeRadius = 0.35f;
+        volSmoke.lifetimeMin = 2.2f;
+        volSmoke.lifetimeMax = 3.4f;
+        volSmoke.velocityMin = {-0.3f, 2.4f, -0.3f};
+        volSmoke.velocityMax = {0.3f, 3.4f, 0.3f};
+        volSmoke.gravity = {0.0f, 0.7f, 0.0f};
+        volSmoke.drag = 0.55f;
+        volSmoke.curlNoiseAmplitude = 1.2f;
+        volSmoke.curlNoiseFrequency = 0.9f;
+        volSmoke.curlNoiseOctaves = 2;
+        volSmoke.spriteSizeMin = {1.3f, 1.3f};
+        volSmoke.spriteSizeMax = {2.0f, 2.0f};
+        volSmoke.renderer = RendererKind::Volumetric;
+        volSmoke.colorGradient.stops = {
+            {0.0f, {0.10f, 0.10f, 0.10f, 1.0f}},
+            {0.4f, {0.16f, 0.15f, 0.14f, 1.0f}},
+            {1.0f, {0.07f, 0.07f, 0.07f, 1.0f}}};
+        // Wispy where it leaves the flame, thickening as it climbs, thinning out.
+        volSmoke.densityCurve.keys = {{0.0f, 0.15f}, {0.5f, 1.0f}, {1.0f, 0.08f}};
+        volSmoke.emissionCurve.keys = {{0.0f, 0.0f}, {1.0f, 0.0f}};
+        volSmoke.temperatureCurve.keys = {{0.0f, 0.0f}, {1.0f, 0.0f}};
+        volSmoke.volumetricDensityMultiplier = 3.0f;
+        volSmoke.volumetricEmissionMultiplier = 0.0f;
+        volSmoke.volumetricTemperatureScale = 0.0f;
+        volSmoke.volumetricRadiusMultiplier = 1.5f;
+        volSmoke.volumetricNoiseStrength = 0.7f;
+        volSmoke.volumetricNoiseFrequency = 1.5f;
+        volSmoke.volumetricAnisotropicScale = {1.1f, 1.1f, 1.1f};
+        volSmoke.volumetricDensityFalloff = DensityFalloff::Smooth;
+
+        LumeXEmitterAsset volLight;
+        volLight.id = "Light";
+        volLight.name = "Light";
+        volLight.looping = true;
+        volLight.duration = 5.0f;
+        volLight.spawnRate = 12.0f;
+        volLight.maxParticles = 16;
+        volLight.shape = EmitterShape::Point;
+        volLight.lifetimeMin = 0.2f;
+        volLight.lifetimeMax = 0.3f;
+        volLight.velocityMin = {0.0f, 0.0f, 0.0f};
+        volLight.velocityMax = {0.0f, 0.0f, 0.0f};
+        volLight.gravity = {0.0f, 0.0f, 0.0f};
+        volLight.renderer = RendererKind::Light;
+        volLight.colorStart = {2.2f, 1.1f, 0.4f, 1.0f};
+        volLight.colorEnd = {2.0f, 0.8f, 0.25f, 1.0f};
+        volLight.colorGradient.stops = {
+            {0.0f, {2.2f, 1.1f, 0.4f, 1.0f}},
+            {1.0f, {2.0f, 0.8f, 0.25f, 1.0f}}};
+        volLight.spriteSizeMin = {6.0f, 6.0f};
+        volLight.spriteSizeMax = {6.5f, 6.5f};
+
+        sys.emitters.push_back(std::move(volFire));
+        sys.emitters.push_back(std::move(volSmoke));
+        sys.emitters.push_back(std::move(volLight));
+
+        // Artist controls. Every emitter value above is authored at these
+        // defaults; each control drives all the physically related values at
+        // once, so a fire is dialled in with a few sliders instead of tuning
+        // spawn, shape, velocity, curves and volumetric settings by hand.
+        AddUserParam(sys, "Size", "Fire Size", 1.0f, 0.25f, 4.0f,
+                     "Overall scale: base radius, flame/smoke volume, rise speed and light radius.");
+        AddUserParam(sys, "FlameHeight", "Flame Height", 1.0f, 0.3f, 3.0f,
+                     "How tall the flames reach (rise speed and buoyancy of the fire).");
+        AddUserParam(sys, "Intensity", "Intensity", 1.0f, 0.0f, 4.0f,
+                     "Brightness of the flame glow and of the light it casts.");
+        AddUserParam(sys, "Temperature", "Temperature", 1.0f, 0.3f, 2.0f,
+                     "Blackbody temperature: low = deep red embers, high = yellow-white hot core.");
+        AddUserParam(sys, "Fuel", "Flame Fullness", 1.0f, 0.2f, 3.0f,
+                     "How thick and full the flame body is (flame spawn rate).");
+        AddUserParam(sys, "SmokeAmount", "Smoke Amount", 1.0f, 0.0f, 3.0f,
+                     "How much smoke rises from the fire (0 = clean burn).");
+        AddUserParam(sys, "SmokeBrightness", "Smoke Brightness", 1.0f, 0.0f, 5.0f,
+                     "Smoke albedo: below 1 = black sooty smoke, above 1 = pale grey smoke.");
+        AddUserParam(sys, "Turbulence", "Turbulence", 1.0f, 0.0f, 3.0f,
+                     "Swirl of the motion and break-up of the flame/smoke into tongues and wisps.");
+        // "Wind" is a standard runtime parameter (applied to every emitter by
+        // the simulation itself), so it needs no binding.
+        AddUserParam(sys, "Wind", "Wind", Math::Vec3{0.0f, 0.0f, 0.0f}, -10.0f, 10.0f,
+                     "World-space wind pushing flames and smoke.");
+
+        for (const char* id : {"VolFire", "VolSmoke"}) {
+            Bind(sys, "Size", id, "shapeRadius");
+            Bind(sys, "Size", id, "spriteSize");
+            Bind(sys, "Size", id, "velocity");
+            Bind(sys, "Size", id, "buoyancy");
+            Bind(sys, "Turbulence", id, "curlNoise.amplitude");
+            Bind(sys, "Turbulence", id, "volumetric.noiseStrength");
+        }
+        Bind(sys, "Size", "Light", "spriteSize");
+        Bind(sys, "FlameHeight", "VolFire", "velocityUp");
+        Bind(sys, "FlameHeight", "VolFire", "buoyancy");
+        Bind(sys, "Intensity", "VolFire", "volumetric.emission");
+        Bind(sys, "Intensity", "Light", "color");
+        Bind(sys, "Temperature", "VolFire", "volumetric.temperature");
+        Bind(sys, "Fuel", "VolFire", "spawnRate");
+        Bind(sys, "SmokeAmount", "VolSmoke", "spawnRate");
+        Bind(sys, "SmokeAmount", "VolSmoke", "volumetric.density");
+        Bind(sys, "SmokeBrightness", "VolSmoke", "color");
+        if (sys.userParameterInfo.empty()) AddStandardUserParams(sys);
         return sys;
     }
 
@@ -906,6 +1411,7 @@ LumeXSystemAsset LumeXSystemAsset::MakeTemplate(std::string_view templateName) {
     }
 
     sys.emitters.push_back(std::move(em));
+    if (sys.userParameterInfo.empty()) AddStandardUserParams(sys);
     return sys;
 }
 

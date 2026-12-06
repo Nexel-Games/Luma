@@ -327,6 +327,26 @@ struct LumeniteParams {
     u32 probeCount = 0;
 };
 
+// How one emitter's sprites are shaded; sprites reference it by index into
+// SceneView::spriteMaterials. Textures are bindless handles (UploadTexture).
+struct LumeXSpriteMaterial {
+    GpuTextureHandle colorTexture = kInvalidHandle;   // invalid = material's first texture, else soft dot
+    MaterialHandle material = kDefaultMaterialHandle; // the emitter's material (texture fallback)
+    GpuTextureHandle normalTexture = kInvalidHandle;  // invalid = rounded billboard normal
+    bool colorSRGB = true;
+    bool lit = false;
+    bool additive = false;     // adds light (fire, sparks) instead of covering
+    bool frameBlend = false;
+    f32 normalStrength = 1.0f;
+    f32 translucency = 0.5f;
+    f32 softFade = 0.0f;       // metres; 0 = hard intersection
+    f32 erosion = 0.0f;        // 0..1 alpha erosion over life
+    f32 emissiveStrength = 0.0f;
+    f32 heatHaze = 0.0f;       // > 0: drawn as a refraction (heat haze) field, not colour
+    f32 heatHazeSpeed = 1.5f;
+};
+inline constexpr u32 kNoSpriteMaterial = 0xFFFFFFFFu;
+
 struct LumeXSpriteParticle {
     Math::Vec3 position{0.0f, 0.0f, 0.0f};
     f32 normalizedAge = 0.0f;
@@ -341,6 +361,7 @@ struct LumeXSpriteParticle {
     // Continuous flipbook frame index in [0, cols*rows), computed by the LumeX
     // runtime (FlipbookSubImageIndex); the sprite shader floors it to a tile.
     f32 subImageIndex = 0.0f;
+    u32 spriteMaterial = kNoSpriteMaterial;  // index into SceneView::spriteMaterials
 };
 
 // Mesh particles are submitted as compact render data, never as scene actors.
@@ -401,12 +422,126 @@ struct LumeXVolumetricSettings {
     f32 gpuBudgetMs = 2.0f;
 };
 
+// Water optics shared by the particle fluid and the ocean (read from a water
+// material's parameters).
 struct FluidWaterOptics {
     Math::Vec4 shallowColor{0.035f, 0.32f, 0.27f, 0.15f};
     Math::Vec4 deepColor{0.006f, 0.055f, 0.10f, 0.88f};
     Math::Vec4 absorptionIOR{0.25f, 0.08f, 0.03f, 1.333f};
     Math::Vec4 scatteringRoughness{0.04f, 0.16f, 0.22f, 0.065f};
     Math::Vec4 misc{5.0f, 0.25f, 0.25f, 0.012f}; // depth fade, specular, grazing opacity, refraction scale
+};
+
+// An open ocean rendered by the GPU spectral ocean (FFT, Tessendorf 2001):
+// infinite, camera-centred. Filled from a Fluid Ocean component.
+struct OceanView {
+    bool enabled = false;
+    f32 waterLevel = 0.0f;            // world Y of the still surface
+    f32 time = 0.0f;                  // seconds (scaled by the body's wave speed)
+    // Initial wave spectrum, produced by the owning feature module (Fluid
+    // OceanSpectrum.h): cascadeCount x N x N entries of 4 floats
+    // (h0(k), conj(h0(-k))), row-major [cascade][y][x], index n = wave number
+    // (n - N/2) * 2 pi / cascadeLengths[c]. Re-uploaded when spectrumKey changes.
+    const f32* initialSpectrum = nullptr;
+    u64 spectrumKey = 0;
+    u32 spectrumResolution = 0;       // N
+    f32 cascadeLengths[4]{};          // m
+    f32 depth = 0.0f;                 // m, 0 = deep water (dispersion)
+    f32 choppiness = 1.0f;            // horizontal displacement (sharp crests)
+    f32 foamAmount = 1.0f;            // whitecap coverage scale
+    f32 reflectionIntensity = 1.0f;
+    // Water look from the ocean's water material (same parameters as the
+    // particle fluid's water material): colours, opacity with depth,
+    // refraction, absorption. The ocean is see-through: the scene under the
+    // surface shows through, tinted by Beer-Lambert absorption.
+    FluidWaterOptics optics{};
+    f32 contactFoamWidth = 0.25f;     // m: foam where the surface meets objects / shores
+    f32 contactFoamStrength = 0.35f;
+    // Foam.
+    f32 foamThreshold = 0.3f;         // Jacobian below which crests break
+    f32 foamLifetime = 2.2f;          // s
+    Math::Vec3 foamColor{0.9f, 0.9f, 0.9f};
+    f32 foamDetailScale = 1.0f;       // breakup noise frequency
+    // Shading.
+    f32 sunGlitter = 1.0f;
+    f32 subsurface = 1.0f;
+    f32 normalStrength = 1.0f;
+    f32 horizonFogDistance = 9000.0f; // m
+    // Objects on the surface (floating bodies, Water Interaction objects):
+    // ring ripples, contact foam and a foam wake behind moving ones. An impact
+    // (params.w >= 0) is an expanding entry ring + foam burst instead.
+    struct Interactor {
+        Math::Vec4 positionRadius{};     // xyz world centre, w horizontal radius (m)
+        Math::Vec4 velocityImmersion{};  // xyz velocity (m/s), w fraction under water; impact: x strength
+        Math::Vec4 params{1.0f, 1.0f, 1.0f, -1.0f};  // x ripple, y wake, z foam strength, w impact age (s)
+    };
+    static constexpr u32 kMaxInteractors = 16;
+    Interactor interactors[kMaxInteractors]{};
+    u32 interactorCount = 0;
+};
+
+// A solid the GPU fluid collides with (std430, 80 bytes). Physics owns the
+// shapes (CRXSH colliders); the host gathers those overlapping a domain each
+// frame, so moving bodies push water. Particles are projected out of the
+// shape by their radius every solver iteration.
+struct FluidCollider {
+    // Inlet / Drain are flow regions (oriented boxes), not solids: particles in
+    // an inlet take velocityRadius.xyz; particles in a drain re-enter at an
+    // inlet (running water with a fixed particle budget).
+    enum Kind : u32 { Box = 0, Sphere = 1, Capsule = 2, Inlet = 3, Drain = 4 };
+    Math::Vec4 centerKind{};  // xyz world centre, w = Kind
+    Math::Vec4 axisX{1, 0, 0, 0.5f};  // xyz unit axis, w = half extent (box)
+    Math::Vec4 axisY{0, 1, 0, 0.5f};  // capsule: segment axis, w = half height
+    Math::Vec4 axisZ{0, 0, 1, 0.5f};
+    Math::Vec4 velocityRadius{};      // xyz surface velocity, w = sphere/capsule radius
+};
+static_assert(sizeof(FluidCollider) == 80);
+
+// A Waterscape shallow-water region (GPU shallow-water equations, see
+// Fluid/ShallowWater/ShallowWaterSolver.h): the backend keeps the water state
+// across frames per `identity`, restarts it from `initialState` when
+// `resetKey` changes, takes a new `bed` when `bedKey` changes, and advances it
+// to `time` in stable substeps. Its state is read back
+// (SceneRenderer::ReadShallowWater) a few frames later.
+struct ShallowWaterView {
+    u64 identity = 0;
+    u64 resetKey = 0;
+    u64 bedKey = 0;
+    u32 nx = 0, nz = 0;
+    f32 cellSize = 0.25f;
+    Math::Vec2 origin{};                        // world xz of the centre of cell (0, 0)
+    const Math::Vec4* initialState = nullptr;   // nx*nz (h, hu, hv, foam)
+    const f32* bed = nullptr;                   // nx*nz world bed heights
+    f32 time = 0.0f;                            // simulated seconds since reset
+    f32 maxWaveSpeed = 1.0f;                    // m/s, CFL estimate (max |u| + sqrt(g h))
+    f32 manning = 0.02f;
+    u32 openEdges = 0;                          // 1 +X, 2 -X, 4 +Z, 8 -Z
+    f32 foamAmount = 1.0f;
+    Math::Vec3 foamColor{0.95f, 0.97f, 1.0f};
+    f32 reflectionIntensity = 1.0f;
+    FluidWaterOptics optics{};
+    f32 contactFoamWidth = 0.25f;
+    f32 contactFoamStrength = 0.35f;
+    // Inflows (rate m^3/s) and drains (rate 1/s) over axis-aligned boxes.
+    // Inflows (rate m^3/s) and drains (rate 1/s) over oriented boxes; the
+    // cells covered are those with their centre in the box
+    // (Fluid::ShallowWaterSourceCells), `axisCount.z` of them.
+    struct Source {
+        Math::Vec4 centreHalf{};  // xy centre (world xz), zw half extents (m) along / across the axis
+        Math::Vec4 flow{};        // x rate, yz velocity (m/s), w 1 = drain
+        Math::Vec4 axisCount{1.0f, 0.0f, 1.0f, 0.0f};  // xy box X axis (world xz), z cells covered, w 1 = nearest cell only
+    };
+    static constexpr u32 kMaxSources = 16;
+    Source sources[kMaxSources]{};
+    u32 sourceCount = 0;
+    // Bodies in the water dragging it towards their velocity.
+    struct Mover {
+        Math::Vec4 positionRadius{};     // xyz centre, w radius (m)
+        Math::Vec4 velocityImmersion{};  // xyz velocity, w immersion 0..1
+    };
+    static constexpr u32 kMaxMovers = 16;
+    Mover movers[kMaxMovers]{};
+    u32 moverCount = 0;
 };
 
 // Initial state for one GPU fluid domain. The backend retains particle state
@@ -427,6 +562,9 @@ struct FluidDomainView {
     u32 iterations = 4;
     f32 fixedStep = 1.0f / 60.0f;
     FluidWaterOptics optics{};
+    // Solids overlapping the domain this frame (may be empty).
+    const FluidCollider* colliders = nullptr;
+    u32 colliderCount = 0;
 };
 
 struct FogParams {
@@ -475,6 +613,8 @@ struct SceneView {
     // LumeX active particles for billboard, mesh, ribbon, and volumetric rendering.
     const LumeXSpriteParticle* particles = nullptr;
     u32 particleCount = 0;
+    const LumeXSpriteMaterial* spriteMaterials = nullptr;
+    u32 spriteMaterialCount = 0;
     const LumeXMeshParticle* meshParticles = nullptr;
     u32 meshParticleCount = 0;
     const LumeXSegmentParticle* segmentParticles = nullptr;
@@ -485,6 +625,11 @@ struct SceneView {
 
     const FluidDomainView* fluidDomains = nullptr;
     u32 fluidDomainCount = 0;
+
+    OceanView ocean;
+
+    const ShallowWaterView* shallowWater = nullptr;
+    u32 shallowWaterCount = 0;
 };
 
 class Renderer {

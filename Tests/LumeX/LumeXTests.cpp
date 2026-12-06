@@ -1,8 +1,11 @@
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <optional>
+#include <string>
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -11,7 +14,9 @@
 #include "Luma/API/Registration.h"
 #include "Luma/LumeX/API/LumeXApi.h"
 #include "Luma/LumeX/Actors/LumeXActors.h"
+#include "Luma/LumeX/Assets/LumeXAssetLoader.h"
 #include "Luma/LumeX/Assets/LumeXAssets.h"
+#include "Luma/LumeX/Assets/LumeXParameterBindings.h"
 #include "Luma/LumeX/Compiler/LumeXGraphCompiler.h"
 #include "Luma/LumeX/Components/LumeXComponents.h"
 #include "Luma/LumeX/Components/LumeXReflection.h"
@@ -789,4 +794,374 @@ TEST_CASE("Unified API exposes LumeX, Lumenite, and Waterscape for scripts and X
     REQUIRE(ctx.IsValid(found.Value().AsEntity()));
 
     runner.End();
+}
+
+TEST_CASE("LumeX user parameters bind to emitter properties and override live", "[lumex][parameters]") {
+    LumeXSystemAsset fire = LumeXSystemAsset::MakeTemplate("FX_FireVolumetric");
+    REQUIRE_FALSE(fire.userParameterInfo.empty());
+    REQUIRE(fire.userParameters.contains("Size"));
+    REQUIRE(LumeXParameterIsBound(fire, "Intensity"));
+    for (const auto& b : fire.parameterBindings) CHECK(IsLumeXBindableProperty(b.property));
+
+    // Defaults reproduce the authored emitters exactly.
+    const auto atDefault = ResolveLumeXEmitters(fire, {});
+    REQUIRE(atDefault.size() == fire.emitters.size());
+    CHECK(atDefault[0].shapeRadius == Catch::Approx(fire.emitters[0].shapeRadius));
+    CHECK(atDefault[0].volumetricEmissionMultiplier == Catch::Approx(fire.emitters[0].volumetricEmissionMultiplier));
+
+    // One "Size" knob scales radius, sprite size and velocity on fire + smoke.
+    std::unordered_map<std::string, ParameterValue> values{{"Size", 2.0f}, {"SmokeAmount", 0.0f}};
+    const auto big = ResolveLumeXEmitters(fire, values);
+    CHECK(big[0].shapeRadius == Catch::Approx(fire.emitters[0].shapeRadius * 2.0f));
+    CHECK(big[0].spriteSizeMax.x == Catch::Approx(fire.emitters[0].spriteSizeMax.x * 2.0f));
+    CHECK(big[0].velocityMax.y == Catch::Approx(fire.emitters[0].velocityMax.y * 2.0f));
+    CHECK(big[1].shapeRadius == Catch::Approx(fire.emitters[1].shapeRadius * 2.0f));
+    CHECK(big[1].spawnRate == Catch::Approx(0.0f));
+
+    // Round trip keeps parameter metadata and bindings.
+    LumeXSystemAsset decoded;
+    REQUIRE(LumeXSystemAsset::Deserialize(fire.Serialize(), decoded));
+    CHECK(decoded.userParameterInfo.size() == fire.userParameterInfo.size());
+    CHECK(decoded.parameterBindings.size() == fire.parameterBindings.size());
+    CHECK(decoded.userParameterInfo.front().uiMax == Catch::Approx(fire.userParameterInfo.front().uiMax));
+
+    // Live override through the runtime re-resolves the running emitter config.
+    LumeXService svc;
+    SpawnDesc desc;
+    desc.systemAsset = fire;
+    const auto h = svc.CreateInstance(desc);
+    for (int i = 0; i < 60; ++i) svc.Tick(1.0f / 60.0f);
+    const auto emissionOf = [&] {
+        std::vector<RenderParticleSprite> sprites;
+        svc.CollectRenderSprites(h, sprites);
+        for (const auto& s : sprites)
+            if (s.emitterConfig && s.emitterConfig->id == "VolFire") return s.emitterConfig->volumetricEmissionMultiplier;
+        return -1.0f;
+    };
+    const f32 base = emissionOf();
+    REQUIRE(base > 0.0f);
+    REQUIRE(svc.SyncParameterOverrides(h, {{"Intensity", 2.0f}}));
+    CHECK(emissionOf() == Catch::Approx(base * 2.0f));
+    REQUIRE(svc.SyncParameterOverrides(h, {}));  // removing the override reverts to default
+    CHECK(emissionOf() == Catch::Approx(base));
+
+    // Component overrides serialize through reflection.
+    LumeXComponent comp;
+    comp.userParameters.values["Size"] = 1.5f;
+    comp.userParameters.values["Wind"] = Math::Vec3{1.0f, 0.0f, 0.0f};
+    const SerialValue encoded = SerialTraits<LumeXParameterOverrides>::Write(comp.userParameters);
+    LumeXParameterOverrides back;
+    SerialTraits<LumeXParameterOverrides>::Read(encoded, back);
+    REQUIRE(back.values.size() == 2);
+    CHECK(std::get<f32>(back.values["Size"]) == Catch::Approx(1.5f));
+    CHECK(std::get<Math::Vec3>(back.values["Wind"]).x == Catch::Approx(1.0f));
+}
+
+TEST_CASE("LumeX components play their assigned System Asset by virtual path and hot-reload it",
+          "[lumex][scene][assets]") {
+    namespace fs = std::filesystem;
+    const fs::path file = fs::temp_directory_path() / "luma_lumex_asset_override_test.lumex";
+    auto writeSystem = [&](int emitters) {
+        LumeXSystemAsset sys;
+        sys.name = "FX_OverrideTest";
+        for (int i = 0; i < emitters; ++i) {
+            LumeXEmitterAsset em;
+            em.id = "Emitter_" + std::to_string(i);
+            em.spawnRate = 200.0f;
+            sys.emitters.push_back(em);
+        }
+        std::ofstream out(file, std::ios::binary);
+        REQUIRE(out.good());
+        out << WriteJson(sys.Serialize());
+    };
+    writeSystem(2);
+
+    // The host maps the picker's virtual path to the file.
+    SetLumeXAssetResolver([&](std::string_view ref) -> std::optional<fs::path> {
+        if (ref == "/Game/VFX/FX_OverrideTest.lumex" || ref == "/Game/VFX/FX_OverrideTest") return file;
+        return std::nullopt;
+    });
+    REQUIRE(ResolveLumeXAssetFile("/Game/VFX/FX_OverrideTest") == file);
+    REQUIRE_FALSE(ResolveLumeXAssetFile("/Game/VFX/Missing").has_value());
+
+    Scene scene;
+    Entity fx = SpawnLumeXSystemActor(scene, "Campfire", "FX_Fire", {0.0f, 0.0f, 0.0f});
+    LumeXSceneSystem sys;
+    auto step = [&](int frames) {
+        for (int i = 0; i < frames; ++i) sys.StepAuthoring(scene, 1.0 / 60.0);
+    };
+    step(5);
+    auto& comp = scene.Registry().get<LumeXComponent>(fx);
+    REQUIRE(comp.activeEmitters == 1);  // the FX_Fire preset
+    const InstanceHandle presetHandle = comp.runtimeHandle;
+
+    // Assigning the asset (picker / drop) overrides the preset, replacing the
+    // running instance; no manual handle reset is needed.
+    comp.systemAsset = "/Game/VFX/FX_OverrideTest.lumex";
+    step(5);
+    REQUIRE(comp.activeEmitters == 2);
+    REQUIRE_FALSE(comp.runtimeHandle == presetHandle);
+    REQUIRE(sys.ServiceFor(scene)->GetActiveParticleCount(presetHandle) == 0);
+
+    // Re-saving the asset hot-reloads placed instances.
+    writeSystem(3);
+    fs::last_write_time(file, fs::last_write_time(file) + std::chrono::seconds(2));
+    step(30);
+    REQUIRE(comp.activeEmitters == 3);
+
+    // Clearing the asset falls back to the preset.
+    comp.systemAsset.clear();
+    step(5);
+    REQUIRE(comp.activeEmitters == 1);
+
+    SetLumeXAssetResolver({});
+    fs::remove(file);
+}
+
+TEST_CASE("LumeX playback speed scales simulated time with stable substeps", "[lumex][runtime][playback]") {
+    LumeXService svc;
+    SpawnDesc desc;
+    desc.systemAsset = LumeXSystemAsset::MakeTemplate("FX_Fire");
+    desc.systemAsset.fixedTimestep = 1.0f / 60.0f;
+    desc.systemAsset.maxSubsteps = 4;
+
+    InstanceHandle normal = svc.CreateInstance(desc);
+    desc.playbackRate = 4.0f;  // component / gameplay speed
+    InstanceHandle fast = svc.CreateInstance(desc);
+    desc.playbackRate = 1.0f;
+    desc.systemAsset.playbackRate = 0.5f;  // the asset's own Simulation Speed
+    InstanceHandle slow = svc.CreateInstance(desc);
+    REQUIRE(normal.IsValid());
+    REQUIRE(fast.IsValid());
+    REQUIRE(slow.IsValid());
+
+    for (int i = 0; i < 30; ++i) svc.Tick(1.0f / 60.0f);
+    CHECK(svc.GetSystemAge(normal) == Catch::Approx(0.5f).margin(1e-4));
+    CHECK(svc.GetSystemAge(fast) == Catch::Approx(2.0f).margin(1e-4));
+    CHECK(svc.GetSystemAge(slow) == Catch::Approx(0.25f).margin(1e-4));
+    // 4x playback runs four normal-sized steps per frame, not one long step.
+    CHECK(svc.GetStatistics(fast).sampleTick == 120);
+    CHECK(svc.GetStatistics(normal).sampleTick == 30);
+    CHECK(svc.GetActiveParticleCount(fast) > svc.GetActiveParticleCount(normal));
+
+    // Speed changes apply live; 0 freezes the simulation.
+    REQUIRE(svc.SetPlaybackRate(normal, 0.0f));
+    const f32 frozenAt = svc.GetSystemAge(normal);
+    for (int i = 0; i < 10; ++i) svc.Tick(1.0f / 60.0f);
+    CHECK(svc.GetSystemAge(normal) == Catch::Approx(frozenAt));
+
+    // Simulation Speed round-trips through the asset file.
+    LumeXSystemAsset decoded;
+    REQUIRE(LumeXSystemAsset::Deserialize(desc.systemAsset.Serialize(), decoded));
+    CHECK(decoded.playbackRate == Catch::Approx(0.5f));
+}
+
+TEST_CASE("LumeX curl noise speed evolves the turbulence field over time", "[lumex][runtime][forces]") {
+    auto run = [](f32 speed) {
+        LumeXService svc;
+        SpawnDesc desc;
+        desc.systemAsset = LumeXSystemAsset::MakeTemplate("FX_Fire");
+        desc.systemAsset.emitters.resize(1);
+        auto& em = desc.systemAsset.emitters[0];
+        em.shape = EmitterShape::Point;
+        em.spawnRate = 0.0f;
+        em.bursts.clear();
+        em.velocityMin = em.velocityMax = {0.0f, 0.0f, 0.0f};
+        em.gravity = {0.0f, 0.0f, 0.0f};
+        em.drag = 0.0f;
+        em.vortexStrength = 0.0f;
+        em.radialForceStrength = 0.0f;
+        em.curlNoiseAmplitude = 4.0f;
+        em.curlNoiseFrequency = 0.5f;
+        em.curlNoiseSpeed = speed;
+        em.lifetimeMin = em.lifetimeMax = 100.0f;
+        em.maxParticles = 8;
+        InstanceHandle h = svc.CreateInstance(desc);
+        for (int i = 0; i < 120; ++i) svc.Tick(1.0f / 60.0f);  // age the system
+        REQUIRE(svc.TriggerBurst(h, 0, 1));
+        for (int i = 0; i < 30; ++i) svc.Tick(1.0f / 60.0f);
+        std::vector<RenderParticleSprite> sprites;
+        svc.CollectRenderSprites(h, sprites);
+        REQUIRE(sprites.size() == 1);
+        return sprites[0].position;
+    };
+    // Same spawn point, same field, launched 2 s in: a frozen field (speed 0)
+    // pushes the particle exactly as at t=0; an evolving one does not.
+    const Math::Vec3 frozen = run(0.0f);
+    const Math::Vec3 evolving = run(1.5f);
+    const Math::Vec3 d = evolving - frozen;
+    CHECK(std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z) > 1e-3f);
+
+    LumeXEmitterAsset e;
+    e.curlNoiseSpeed = 1.5f;
+    LumeXSystemAsset sys;
+    sys.emitters.push_back(e);
+    LumeXSystemAsset decoded;
+    REQUIRE(LumeXSystemAsset::Deserialize(sys.Serialize(), decoded));
+    CHECK(decoded.emitters[0].curlNoiseSpeed == Catch::Approx(1.5f));
+}
+
+TEST_CASE("LumeX sprite material settings round-trip and keep old assets unchanged",
+          "[lumex][assets][sprite]") {
+    LumeXSystemAsset asset;
+    asset.emitters.emplace_back();
+    LumeXEmitterAsset& em = asset.emitters.back();
+    // Defaults reproduce the pre-material sprite look.
+    CHECK(em.spriteTexturePath.empty());
+    CHECK(em.spriteNormalPath.empty());
+    CHECK(em.spriteLighting == SpriteLighting::Unlit);
+    CHECK(em.spriteSoftFade == 0.0f);
+    CHECK(em.spriteErosion == 0.0f);
+    CHECK_FALSE(em.spriteFrameBlend);
+
+    em.spriteTexturePath = "/Engine/Textures/Particles/T_Smoke_8x8";
+    em.spriteNormalPath = "/Engine/Textures/Particles/T_Smoke_8x8_Normal";
+    em.spriteLighting = SpriteLighting::Lit;
+    CHECK(em.spriteBlend == SpriteBlend::Alpha);
+    em.spriteBlend = SpriteBlend::Additive;
+    em.flipbookRandomStart = true;
+    em.spriteNormalStrength = 0.8f;
+    em.spriteTranslucency = 0.65f;
+    em.spriteSoftFade = 0.5f;
+    em.spriteFrameBlend = true;
+    em.spriteErosion = 0.4f;
+    em.spriteEmissiveStrength = 0.2f;
+    CHECK(em.spriteRotationRangeDeg == 360.0f);
+    em.spriteRotationRangeDeg = 20.0f;
+    CHECK(em.heatHazeStrength == 0.0f);
+    em.heatHazeStrength = 1.2f;
+    em.heatHazeSpeed = 3.0f;
+
+    LumeXSystemAsset decoded;
+    REQUIRE(LumeXSystemAsset::Deserialize(asset.Serialize(), decoded));
+    REQUIRE(decoded.emitters.size() == 1);
+    const LumeXEmitterAsset& d = decoded.emitters[0];
+    CHECK(d.spriteTexturePath == em.spriteTexturePath);
+    CHECK(d.spriteNormalPath == em.spriteNormalPath);
+    CHECK(d.spriteLighting == SpriteLighting::Lit);
+    CHECK(d.spriteBlend == SpriteBlend::Additive);
+    CHECK(d.flipbookRandomStart);
+    CHECK(d.spriteNormalStrength == Catch::Approx(0.8f));
+    CHECK(d.spriteTranslucency == Catch::Approx(0.65f));
+    CHECK(d.spriteSoftFade == Catch::Approx(0.5f));
+    CHECK(d.spriteFrameBlend);
+    CHECK(d.spriteErosion == Catch::Approx(0.4f));
+    CHECK(d.spriteEmissiveStrength == Catch::Approx(0.2f));
+    CHECK(d.spriteRotationRangeDeg == Catch::Approx(20.0f));
+    CHECK(d.heatHazeStrength == Catch::Approx(1.2f));
+    CHECK(d.heatHazeSpeed == Catch::Approx(3.0f));
+
+    // Out-of-range values written by hand are clamped on load.
+    em.spriteErosion = 3.0f;
+    em.spriteTranslucency = -1.0f;
+    em.spriteSoftFade = -2.0f;
+    REQUIRE(LumeXSystemAsset::Deserialize(asset.Serialize(), decoded));
+    CHECK(decoded.emitters[0].spriteErosion == Catch::Approx(1.0f));
+    CHECK(decoded.emitters[0].spriteTranslucency == Catch::Approx(0.0f));
+    CHECK(decoded.emitters[0].spriteSoftFade == Catch::Approx(0.0f));
+}
+
+TEST_CASE("LumeX sprite rotation range keeps sprites upright", "[lumex][runtime][sprite]") {
+    auto spawnRotations = [](f32 rangeDeg) {
+        LumeXService svc;
+        SpawnDesc desc;
+        desc.systemAsset = LumeXSystemAsset::MakeTemplate("FX_Fire");
+        for (auto& em : desc.systemAsset.emitters) {
+            em.spawnRate = 400.0f;
+            em.spriteRotationRangeDeg = rangeDeg;
+            em.angularVelocityMinDeg = {0.0f, 0.0f, 0.0f};
+            em.angularVelocityMaxDeg = {0.0f, 0.0f, 0.0f};
+        }
+        const InstanceHandle h = svc.CreateInstance(desc);
+        REQUIRE(h.IsValid());
+        for (int i = 0; i < 6; ++i) svc.Tick(1.0f / 60.0f);
+        std::vector<RenderParticleSprite> sprites;
+        svc.CollectRenderSprites(h, sprites);
+        REQUIRE(!sprites.empty());
+        std::vector<f32> out;
+        for (const auto& sp : sprites) out.push_back(sp.rotation);
+        return out;
+    };
+
+    for (f32 r : spawnRotations(0.0f)) CHECK(r == Catch::Approx(0.0f).margin(1e-6));
+    const f32 halfRad = 10.0f * 0.017453292519943295f;
+    f32 spread = 0.0f;
+    for (f32 r : spawnRotations(20.0f)) {
+        CHECK(std::abs(r) <= halfRad + 1e-5f);
+        spread = std::max(spread, std::abs(r));
+    }
+    CHECK(spread > halfRad * 0.5f);  // still randomised within the range
+    f32 widest = 0.0f;
+    for (f32 r : spawnRotations(360.0f)) widest = std::max(widest, r);
+    CHECK(widest > 3.0f);  // default: any angle in [0, 2pi)
+}
+
+TEST_CASE("LumeX flipbook phase offsets and wraps the sub-image index", "[lumex][runtime][sprite]") {
+    // 4x4 sheet, 16 fps looping: phase shifts by phase * 16 frames and wraps.
+    CHECK(FlipbookSubImageIndex(0.0f, 1.0f, 4, 4, 16.0f) == Catch::Approx(0.0f));
+    CHECK(FlipbookSubImageIndex(0.0f, 1.0f, 4, 4, 16.0f, 0.5f) == Catch::Approx(8.0f));
+    CHECK(FlipbookSubImageIndex(0.75f, 1.0f, 4, 4, 16.0f, 0.5f) == Catch::Approx(4.0f));  // 12 + 8 wraps to 4
+    // Over life (fps 0): offset then wrap, always inside the sheet.
+    CHECK(FlipbookSubImageIndex(0.5f, 1.0f, 4, 4, 0.0f, 0.25f) == Catch::Approx(12.0f));
+    const f32 late = FlipbookSubImageIndex(1.0f, 1.0f, 4, 4, 0.0f, 0.25f);
+    CHECK(late >= 0.0f);
+    CHECK(late < 16.0f);
+}
+
+TEST_CASE("LumeX actor scale scales the whole effect", "[lumex][runtime]") {
+    CHECK(LumeXUniformScale({2.0f, 2.0f, 2.0f}) == Catch::Approx(2.0f));
+    CHECK(LumeXUniformScale({0.0f, 0.0f, 0.0f}) > 0.0f);
+
+    LumeXEmitterAsset e;
+    e.shapeRadius = 0.5f;
+    e.velocityMax = {0.0f, 2.0f, 0.0f};
+    e.spriteSizeMax = {1.0f, 1.5f};
+    e.gravity = {0.0f, -1.0f, 0.0f};
+    e.curlNoiseFrequency = 1.0f;
+    e.lifetimeMax = 2.0f;
+    ScaleLumeXEmitter(e, 4.0f);
+    CHECK(e.shapeRadius == Catch::Approx(2.0f));
+    CHECK(e.velocityMax.y == Catch::Approx(8.0f));
+    CHECK(e.spriteSizeMax.y == Catch::Approx(6.0f));
+    CHECK(e.gravity.y == Catch::Approx(-4.0f));
+    CHECK(e.curlNoiseFrequency == Catch::Approx(0.25f));
+    CHECK(e.lifetimeMax == Catch::Approx(2.0f));  // timing unchanged
+
+    // Runtime: the same system at scale 3 draws sprites 3x larger, and a live
+    // SetWorldTransform rescale applies to new particles.
+    auto maxSize = [](const Math::Vec3& scale, bool liveRescale) {
+        LumeXService svc;
+        SpawnDesc desc;
+        desc.systemAsset = LumeXSystemAsset::MakeTemplate("FX_Fire");
+        desc.worldScale = liveRescale ? Math::Vec3{1.0f, 1.0f, 1.0f} : scale;
+        const InstanceHandle h = svc.CreateInstance(desc);
+        REQUIRE(h.IsValid());
+        if (liveRescale) svc.SetWorldTransform(h, {0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f}, scale);
+        svc.Tick(1.0f / 60.0f);
+        std::vector<RenderParticleSprite> sprites;
+        svc.CollectRenderSprites(h, sprites);
+        REQUIRE(!sprites.empty());
+        f32 m = 0.0f;
+        for (const auto& sp : sprites) m = std::max(m, std::max(sp.size.x, sp.size.y));
+        return m;
+    };
+    const f32 base = maxSize({1.0f, 1.0f, 1.0f}, false);
+    CHECK(maxSize({3.0f, 3.0f, 3.0f}, false) > base * 2.0f);
+    CHECK(maxSize({3.0f, 3.0f, 3.0f}, true) > base * 2.0f);
+}
+
+TEST_CASE("LumeX flipbook grid is read from the texture name", "[lumex][assets][sprite]") {
+    u32 c = 0, r = 0;
+    CHECK(ParseFlipbookGrid("/Engine/Textures/Particles/T_Smoke_8x8", c, r));
+    CHECK(c == 8);
+    CHECK(r == 8);
+    CHECK(ParseFlipbookGrid("/Game/Materials/Smoke/T_Smoke_8x8_Normal.png", c, r));
+    CHECK(c == 8);
+    CHECK(ParseFlipbookGrid("T_Explosion_4x2", c, r));
+    CHECK(c == 4);
+    CHECK(r == 2);
+    u32 keepC = 3, keepR = 3;
+    CHECK_FALSE(ParseFlipbookGrid("/Game/Materials/Smoke/T_Smoke_Noise", keepC, keepR));
+    CHECK_FALSE(ParseFlipbookGrid("/Game/Box_x8", keepC, keepR));
+    CHECK(keepC == 3);  // untouched when no grid is found
 }

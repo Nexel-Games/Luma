@@ -7,6 +7,9 @@
 #include "Luma/Input/Engine/InputComponent.h"
 #include "Luma/Scene/AnimationBlueprintDocument.h"
 #include "Luma/Scene/Hierarchy.h"
+#include "Luma/Scene/ComponentReflection.h"
+#include "Luma/CRXSH/Engine/PhysicsComponents.h"
+#include "Luma/CRXSH/Engine/PhysicsSceneSystem.h"
 #include "Luma/Scene/Prefab.h"
 #include "Luma/API/Entity.h"
 #include "Luma/API/Transform.h"
@@ -226,6 +229,21 @@ TEST_CASE("XGraph Demo 11: Playable 3rd-person character loop (move, look, jump,
     scene.Registry().emplace<Luma::CameraComponent>(static_cast<Luma::Entity>(camRes.Value().entity));
     scene.Registry().emplace<Luma::AnimationPlayerComponent>(static_cast<Luma::Entity>(charRes.Value().entity));
 
+    // Jump is a physics action: a CRXSH character controller standing on
+    // static ground (top at y = 0.5), settled before the graph runs.
+    const Luma::Entity hero = static_cast<Luma::Entity>(charRes.Value().entity);
+    const Luma::Entity ground = scene.CreateEntity("Ground");
+    Luma::BoxColliderComponent groundBox;
+    groundBox.halfExtents = {10.0f, 0.5f, 10.0f};
+    scene.Registry().emplace<Luma::BoxColliderComponent>(ground, groundBox);
+    scene.Registry().get<Luma::TransformComponent>(hero).position = {0.0f, 2.0f, 0.0f};
+    scene.Registry().emplace<Luma::PhysicsCharacterControllerComponent>(hero);
+    Luma::PhysicsSceneSystem physics;
+    physics.OnPlayBegin(scene);
+    for (int i = 0; i < 180; ++i) physics.FixedUpdate(scene, 1.0 / 60.0);
+    REQUIRE(physics.IsCharacterGrounded(scene, hero));
+    const float restY = scene.Registry().get<Luma::TransformComponent>(hero).position.y;
+
     const auto& reg = NodeRegistry::Default();
     Graph g(1, "ThirdPersonController");
 
@@ -259,13 +277,18 @@ TEST_CASE("XGraph Demo 11: Playable 3rd-person character loop (move, look, jump,
     // Verify CharacterControllerComponent moveSpeed was updated
     auto& cc = scene.Registry().get<Luma::CharacterControllerComponent>(static_cast<Luma::Entity>(charRes.Value().entity));
     REQUIRE(cc.moveSpeed == Catch::Approx(6.0f));
-    // Verify character jumped (Y > 0) and rotated yaw
-    auto pos = Luma::API::TransformApi::GetWorldPosition(api, charRes.Value());
-    REQUIRE(pos.Ok());
-    REQUIRE(pos.Value().y > 0.0f);
+    REQUIRE(scene.Registry().get<Luma::PhysicsCharacterControllerComponent>(hero).walkSpeed == Catch::Approx(6.0f));
+    // Verify yaw input rotated the character
     auto rot = Luma::API::TransformApi::GetEulerAngles(api, charRes.Value());
     REQUIRE(rot.Ok());
     REQUIRE(rot.Value().y == Catch::Approx(45.0f));
+    // Grounded jump was requested; the physics step lifts the character.
+    REQUIRE(state.variables["__char_jumping_" + std::to_string(charRes.Value().entity)].AsBool());
+    for (int i = 0; i < 6; ++i) physics.FixedUpdate(scene, 1.0 / 60.0);
+    auto pos = Luma::API::TransformApi::GetWorldPosition(api, charRes.Value());
+    REQUIRE(pos.Ok());
+    REQUIRE(pos.Value().y > restY + 0.05f);
+    physics.OnPlayEnd(scene);
 
     // Verify camera view target & FOV
     ctx.SetOwnerEntity(camRes.Value());
@@ -274,6 +297,36 @@ TEST_CASE("XGraph Demo 11: Playable 3rd-person character loop (move, look, jump,
     auto fov = Luma::API::CameraApi::GetFieldOfView(api, camRes.Value());
     REQUIRE(fov.Ok());
     REQUIRE(fov.Value() == Catch::Approx(75.0f));
+}
+
+TEST_CASE("XGraph third-person movement drives the CRXSH character controller", "[xgraph][thirdperson][crxsh]") {
+    Luma::Scene scene;
+    Luma::API::ApiContext api(scene, Luma::API::Environment::PlayInEditor);
+    const Luma::Entity character = scene.CreateEntity("PhysicsCharacter");
+    auto& physics = scene.Registry().emplace<Luma::PhysicsCharacterControllerComponent>(character);
+    physics.walkSpeed = 3.5f;
+
+    const auto& registry = NodeRegistry::Default();
+    Graph graph(1, "PhysicsThirdPersonController");
+    auto* move = graph.AddNode(registry, "xg.character_movement_and_control.add_movement_input");
+    auto* speed = graph.AddNode(registry, "xg.character_movement_and_control.set_max_walk_speed");
+    REQUIRE(move != nullptr);
+    REQUIRE(speed != nullptr);
+    move->FindPinByName("Direction", PinDirection::Input)->defaultValue =
+        Luma::SerialTraits<Luma::Math::Vec3>::Write(Luma::Math::Vec3{2.0f, 5.0f, 0.0f});
+    move->FindPinByName("Scale", PinDirection::Input)->defaultValue = Luma::SerialValue(1.0);
+    speed->FindPinByName("Speed", PinDirection::Input)->defaultValue = Luma::SerialValue(6.5);
+
+    GraphRuntimeState state;
+    ExecutionContext context(graph, state, &api);
+    context.SetOwnerEntity(api.Handle(character));
+    REQUIRE(context.ExecuteFromNode(move->nodeId));
+    REQUIRE(physics.moveInput.x == Catch::Approx(1.0f));
+    REQUIRE(physics.moveInput.y == Catch::Approx(0.0f));
+    REQUIRE(physics.moveInput.z == Catch::Approx(0.0f));
+
+    REQUIRE(context.ExecuteFromNode(speed->nodeId));
+    REQUIRE(physics.walkSpeed == Catch::Approx(6.5f));
 }
 
 TEST_CASE("Landscape project: generate and validate 3rd-person controller assets (ABP, XGraph, Prefab)", "[xgraph][landscape]") {

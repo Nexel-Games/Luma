@@ -35,7 +35,11 @@ add_library(LumaInput ${LUMA_LIBRARY_TYPE}
     src/Runtime/InputContextStack.cpp
     src/Runtime/PlayerManager.cpp
     src/Rebinding/RebindingOperation.cpp
-    src/Rebinding/BindingOverrides.cpp)
+    src/Rebinding/BindingOverrides.cpp
+    # Polled play-mode state + default key bindings read by built-in gameplay
+    # (Scene's ControllerSystem, the editor's Play input feed).
+    src/Runtime/InputState.cpp
+    src/Runtime/KeyActionMap.cpp)
 
 add_library(Luma::Input ALIAS LumaInput)
 

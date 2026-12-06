@@ -15,13 +15,14 @@ layout(push_constant) uniform BinParams {
     vec4 boundsMin;   // xyz = world min, w = invCellSize
     vec4 boundsMax;   // xyz = world max, w = cellSize
     uvec4 gridDims;   // xyz = volumeRes, w = particleCount
+    uvec4 range;      // x = first particle of this volume (one volume per particle cluster)
 } pc;
 
 void main() {
     uint idx = gl_GlobalInvocationID.x;
     if (idx >= pc.gridDims.w) return;
 
-    VolGpuParticle p = particles[idx];
+    VolGpuParticle p = particles[pc.range.x + idx];
     float r = max(0.01, p.posRadius.w);
     vec3 ext = max(vec3(0.05), p.anisoDensity.xyz) * r;
     vec3 pMin = p.posRadius.xyz - ext;

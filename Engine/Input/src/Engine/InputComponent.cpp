@@ -40,7 +40,7 @@ Luma::RegistrationToken RegisterInputComponent(Luma::ComponentRegistry& registry
     d.id = "Input";
     d.displayName = "Input";
     d.category = "Input";
-    d.icon = "Asset";
+    d.icon = "Input";
     d.tooltip = "Drives this entity from an Input Action Asset (spec Task 011).";
     d.owner = "Engine";
     return registry.Register<InputComponent>(std::move(d));

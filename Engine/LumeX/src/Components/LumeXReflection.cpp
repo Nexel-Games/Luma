@@ -1,8 +1,23 @@
 #include "Luma/LumeX/Components/LumeXReflection.h"
 
+#include "Luma/LumeX/Assets/LumeXParameterBindings.h"
 #include "Luma/Scene/ComponentReflection.h"
 
 namespace Luma {
+
+SerialValue SerialTraits<LumeX::LumeXParameterOverrides>::Write(const LumeX::LumeXParameterOverrides& v) {
+    SerialValue obj = SerialValue::MakeObject();
+    for (const auto& [name, value] : v.values) obj[name] = LumeX::LumeXParameterValueToSerial(value);
+    return obj;
+}
+
+void SerialTraits<LumeX::LumeXParameterOverrides>::Read(const SerialValue& s,
+                                                        LumeX::LumeXParameterOverrides& v) {
+    if (!s.IsObject()) return;
+    v.values.clear();
+    for (const auto& [name, value] : s.Members())
+        if (value.IsObject()) v.values[name] = LumeX::LumeXParameterValueFromSerial(value);
+}
 
 template <>
 const TypeInfo<LumeX::LumeXComponent>& GetTypeInfo<LumeX::LumeXComponent>() {
@@ -26,6 +41,7 @@ const TypeInfo<LumeX::LumeXComponent>& GetTypeInfo<LumeX::LumeXComponent>() {
         b.Property("maxCullDistance", &LumeX::LumeXComponent::maxCullDistance).Category("Scalability").Range(1.0, 2000.0);
         b.Property("enablePooling", &LumeX::LumeXComponent::enablePooling).Category("Pooling");
         b.Property("visible", &LumeX::LumeXComponent::visible).Category("Rendering");
+        b.Property("userParameters", &LumeX::LumeXComponent::userParameters).Category("User Parameters");
         b.Property("activeParticles", &LumeX::LumeXComponent::activeParticles).Category("Debugging");
         b.Property("activeEmitters", &LumeX::LumeXComponent::activeEmitters).Category("Debugging");
         return b.Build();

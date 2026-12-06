@@ -57,7 +57,8 @@ add_library(LumaCRXSHEngine ${LUMA_LIBRARY_TYPE}
     integration/src/NavigationBridge.cpp
     integration/src/PhysicsApi.cpp
     integration/src/DeformableRenderBridge.cpp
-    integration/src/PhysicsDebugDraw.cpp)
+    integration/src/PhysicsDebugDraw.cpp
+    integration/src/PhysicsFluidColliders.cpp)
 
 add_library(Luma::CRXSHEngine ALIAS LumaCRXSHEngine)
 

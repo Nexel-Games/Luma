@@ -61,7 +61,8 @@ std::filesystem::path DetectEngineRoot() {
     // always present at the repo root.
     try {
         auto cwd = std::filesystem::current_path(ec);
-        auto found = WalkUpFor(cwd, "CMakeLists.txt", 6);
+        auto found = WalkUpFor(cwd, "LumaRuntime.layout", 6);
+        if (found.empty()) found = WalkUpFor(cwd, "CMakeLists.txt", 6);
         if (!found.empty()) return found;
     } catch (...) {
     }

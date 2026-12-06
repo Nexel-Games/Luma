@@ -8,6 +8,8 @@
 #include "Luma/API/Entity.h"
 #include "Luma/API/Transform.h"
 #include "Luma/CRXSH/Engine/PhysicsApi.h"
+#include "Luma/CRXSH/Engine/PhysicsComponents.h"
+#include "Luma/CRXSH/Engine/PhysicsSceneSystem.h"
 #include "Luma/Math/MathUtils.h"
 #include "Luma/Math/Quat.h"
 #include "Luma/Scene/Components.h"
@@ -143,16 +145,21 @@ void RegisterThirdPersonBindings(NodeRegistry& reg) {
     bind("xg.character_movement_and_control.jump", [](ExecutionContext& ctx, const NodeInstance& node, const Inputs& in, Outputs& out) {
         if (!ctx.Api()) return ctx.Fail(node, "Jump requires an ApiContext.", "XG_NO_SCENE");
         auto target = ResolveTarget(ctx, in, "Character");
-        // Apply upward impulse via CRXSH if physics body exists, else record vertical jump velocity in state
-        auto res = API::PhysicsApi::ApplyImpulse(*ctx.Api(), target, Math::Vec3{0.0f, 6.0f, 0.0f});
-        ctx.State().variables["__char_jumping_" + std::to_string(target.entity)] = RuntimeValue(true);
-        if (!res.Ok()) {
-            // Fallback for kinematic CharacterControllerComponent without RigidBody
-            if (auto pos = API::TransformApi::GetWorldPosition(*ctx.Api(), target); pos.Ok()) {
-                API::TransformApi::SetWorldPosition(*ctx.Api(), target, pos.Value() + Math::Vec3{0.0f, 0.5f, 0.0f});
+        Scene* scene = ctx.GetScene();
+        const Entity entity = static_cast<Entity>(target.entity);
+        if (scene && scene->Registry().valid(entity)) {
+            if (auto* character = scene->Registry().try_get<PhysicsCharacterControllerComponent>(entity)) {
+                PhysicsSceneSystem* physics = ActivePhysicsSystem(*scene);
+                const bool canJump = physics && physics->IsCharacterGrounded(*scene, entity);
+                character->jumpRequested = canJump;
+                ctx.State().variables["__char_jumping_" + std::to_string(target.entity)] = RuntimeValue(canJump);
+                out["Started"] = RuntimeValue(canJump);
+                return Ok("Then");
             }
         }
-        out["Started"] = RuntimeValue(true);
+        auto res = API::PhysicsApi::ApplyImpulse(*ctx.Api(), target, Math::Vec3{0.0f, 6.0f, 0.0f});
+        ctx.State().variables["__char_jumping_" + std::to_string(target.entity)] = RuntimeValue(res.Ok());
+        out["Started"] = RuntimeValue(res.Ok());
         return Ok("Then");
     });
     bind("xg.character_movement_and_control.stop_jumping", [](ExecutionContext& ctx, const NodeInstance&, const Inputs& in, Outputs& out) {
@@ -190,6 +197,11 @@ void RegisterThirdPersonBindings(NodeRegistry& reg) {
         }
         if (auto* scene = ctx.GetScene()) {
             Entity ent = static_cast<Entity>(target.entity);
+            if (scene->Registry().valid(ent) && scene->Registry().all_of<PhysicsCharacterControllerComponent>(ent)) {
+                const auto& cc = scene->Registry().get<PhysicsCharacterControllerComponent>(ent);
+                out["Velocity"] = RuntimeValue(cc.moveInput * cc.walkSpeed);
+                return Ok("");
+            }
             if (scene->Registry().valid(ent) && scene->Registry().all_of<CharacterControllerComponent>(ent)) {
                 const auto& cc = scene->Registry().get<CharacterControllerComponent>(ent);
                 out["Velocity"] = RuntimeValue(Math::Vec3{cc.inputRight * cc.moveSpeed, 0.0f, cc.inputForward * cc.moveSpeed});
@@ -206,8 +218,11 @@ void RegisterThirdPersonBindings(NodeRegistry& reg) {
         Entity e = static_cast<Entity>(target.entity);
         bool applied = false;
         if (ctx.GetScene()->Registry().valid(e)) {
-            auto& cc = ctx.GetScene()->Registry().get_or_emplace<CharacterControllerComponent>(e);
-            cc.moveSpeed = speed;
+            auto& registry = ctx.GetScene()->Registry();
+            if (auto* physical = registry.try_get<PhysicsCharacterControllerComponent>(e))
+                physical->walkSpeed = std::max(0.0f, speed);
+            auto& cc = registry.get_or_emplace<CharacterControllerComponent>(e);
+            cc.moveSpeed = std::max(0.0f, speed);
             applied = true;
         }
         out["Applied"] = RuntimeValue(applied);
@@ -217,6 +232,17 @@ void RegisterThirdPersonBindings(NodeRegistry& reg) {
         bool grounded = true;
         if (ctx.Api()) {
             auto target = ResolveTarget(ctx, in, "Character");
+            if (auto* scene = ctx.GetScene()) {
+                const Entity entity = static_cast<Entity>(target.entity);
+                if (scene->Registry().valid(entity) && scene->Registry().all_of<PhysicsCharacterControllerComponent>(entity)) {
+                    if (PhysicsSceneSystem* physics = ActivePhysicsSystem(*scene))
+                        grounded = physics->IsCharacterGrounded(*scene, entity);
+                    else
+                        grounded = false;
+                    out["Grounded"] = RuntimeValue(grounded);
+                    return Ok("");
+                }
+            }
             if (auto vel = API::PhysicsApi::GetLinearVelocity(*ctx.Api(), target); vel.Ok()) {
                 grounded = std::abs(vel.Value().y) < 0.05f;
             } else {

@@ -10,6 +10,7 @@
 #include "Luma/Asset/AssetId.h"
 #include "Luma/Asset/AssetRegistry.h"
 #include "Luma/Editor/MaterialSceneBridge.h"
+#include "LumeXSpriteMaterials.h"
 #include "Luma/LumeX/Runtime/LumeXService.h"
 #include "Luma/Material/MaterialLibrary.h"
 #include "Luma/RHI/Renderer.h"
@@ -164,6 +165,7 @@ private:
     std::vector<SceneInstance> m_instances;
     std::vector<LineVertex> m_skeletonLines;
     std::vector<LumeXSpriteParticle> m_lumexSprites;
+    Editor::LumeXSpriteMaterialTable m_lumexSpriteMaterials;
     std::vector<LumeXMeshParticle> m_lumexMeshes;
     std::vector<LumeXSegmentParticle> m_lumexSegments;
     std::vector<LumeXVolumetricParticle> m_lumexVolumetric;

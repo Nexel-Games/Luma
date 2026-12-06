@@ -9,6 +9,7 @@
 #include <variant>
 
 #include "LumeXEditorInternal.h"
+#include "Luma/LumeX/Assets/LumeXParameterBindings.h"
 #include "Luma/LumeX/Settings/LumeXProjectSettings.h"
 #include "Luma/Slate/Icons.h"
 
@@ -163,11 +164,11 @@ void LumeXEditor::DrawToolbar(Slate::Context& ui, const Rect& rect) {
     x += 64.0f;
     {
         const Rect r{x, y, 70.0f, h};
-        const std::vector<std::string> speeds{"0.1x", "0.25x", "0.5x", "1.0x", "2.0x", "4.0x"};
+        const std::vector<std::string> speeds{"0.1x", "0.25x", "0.5x", "1.0x", "2.0x", "4.0x", "8.0x"};
         int index = 3;
-        const f32 known[6] = {0.1f, 0.25f, 0.5f, 1.0f, 2.0f, 4.0f};
+        const f32 known[7] = {0.1f, 0.25f, 0.5f, 1.0f, 2.0f, 4.0f, 8.0f};
         int best = 0;
-        for (int i = 0; i < 6; ++i) {
+        for (int i = 0; i < 7; ++i) {
             if (std::fabs(m_simSpeed - known[i]) < std::fabs(m_simSpeed - known[best])) best = i;
         }
         index = best;
@@ -591,8 +592,15 @@ void LumeXEditor::DrawParameters(Slate::Context& ui, const Rect& rect) {
                     case 4: m_asset.userParameters[name] = Math::Vec3{0.0f, 0.0f, 0.0f}; break;
                     case 5: m_asset.userParameters[name] = Math::Vec4{1.0f, 1.0f, 1.0f, 1.0f}; break;
                     case 6: m_asset.userParameters[name] = std::string{}; break;
-                    default: m_asset.userParameters[name] = 0.0f; break;
+                    default: m_asset.userParameters[name] = 1.0f; break;  // neutral for Multiply links
                 }
+                // Expose it on the component Details panel (User Parameters).
+                LumeX::LumeXUserParameterInfo info;
+                info.name = name;
+                info.displayName = name;
+                info.uiMin = 0.0f;
+                info.uiMax = m_newParameterType == 0 ? 4.0f : 1.0f;
+                m_asset.userParameterInfo.push_back(std::move(info));
                 m_newParameterName.clear();
                 m_dirty = true;
                 m_statusMessage = "Added parameter '" + name + "'";
@@ -653,8 +661,9 @@ void LumeXEditor::DrawParameters(Slate::Context& ui, const Rect& rect) {
         }
         const f32 typeW = 46.0f;
         const f32 removeW = 20.0f;
+        const f32 linkW = standard ? 0.0f : 40.0f;
         const f32 fieldX = row.x + 116.0f;
-        const f32 fieldW = std::max(50.0f, row.Right() - fieldX - typeW - removeW - 12.0f);
+        const f32 fieldW = std::max(50.0f, row.Right() - fieldX - typeW - removeW - linkW - 12.0f);
         ui.LabelIn({row.Right() - typeW - removeW - 6.0f, row.y, typeW, row.h},
                    ParameterTypeName(value), t.textDisabled, Slate::Align::Right);
         const bool changed = DrawParameterValue(
@@ -669,6 +678,51 @@ void LumeXEditor::DrawParameters(Slate::Context& ui, const Rect& rect) {
             m_statusTime = 3.0f;
         }
         if (!standard) {
+            // Niagara "Link Inputs": bind this user parameter to emitter
+            // properties. Each entry toggles one link; linked ones are checked.
+            const Rect link{row.Right() - removeW - typeW - linkW - 8.0f, row.y + 5.0f, linkW, 18.0f};
+            usize linkCount = 0;
+            std::string linkList;
+            for (const auto& b : m_asset.parameterBindings) {
+                if (b.parameter != name) continue;
+                ++linkCount;
+                linkList += (b.emitterId.empty() ? std::string("All") : b.emitterId) + "." + b.property + "\n";
+            }
+            const u64 linkId = Slate::Context::ID("lumex.params.link." + name);
+            const std::string linkLabel = linkCount ? "Link " + std::to_string(linkCount) : "Link";
+            if (ui.Button(linkId, link, linkLabel) && !ui.IsMenuOpen(linkId)) {
+                Slate::MenuBuilder menu;
+                auto addSection = [&](const std::string& emitterId, const std::string& title) {
+                    menu.BeginSection(title);
+                    for (const auto& prop : LumeX::LumeXBindableProperties()) {
+                        const std::string property(prop.name);
+                        const bool linked = std::any_of(
+                            m_asset.parameterBindings.begin(), m_asset.parameterBindings.end(),
+                            [&](const LumeX::LumeXParameterBinding& b) {
+                                return b.parameter == name && b.emitterId == emitterId && b.property == property;
+                            });
+                        Slate::MenuEntryOptions opt;
+                        opt.checked = linked;
+                        opt.tooltip = std::string(prop.category) + ": " + std::string(prop.displayName);
+                        menu.AddEntry(std::string(prop.displayName), Slate::Icon::Dot,
+                                      [this, name, emitterId, property] {
+                                          ToggleParameterBinding(name, emitterId, property);
+                                      },
+                                      opt);
+                    }
+                    menu.EndSection();
+                };
+                addSection({}, "All Emitters");
+                for (const auto& em : m_asset.emitters) addSection(em.id, em.name);
+                Slate::MenuOptions options;
+                options.searchable = true;
+                options.searchHint = "Search properties";
+                options.maxHeight = ui.displayHeight() * 0.5f;
+                ui.OpenMenuBelow(linkId, link, menu.Build(), options);
+            }
+            ui.Tooltip(linkId ^ 0x11ull, link,
+                       linkCount ? "Linked to:\n" + linkList
+                                 : std::string("Link this parameter to emitter properties"));
             const Rect remove{row.Right() - removeW - 4.0f, row.y + 5.0f, removeW - 2.0f, 18.0f};
             if (ui.Button(Slate::Context::ID("lumex.params.remove." + name), remove, "x"))
                 removeName = name;
@@ -680,6 +734,10 @@ void LumeXEditor::DrawParameters(Slate::Context& ui, const Rect& rect) {
     if (!removeName.empty()) {
         PushUndo("remove parameter");
         m_asset.userParameters.erase(removeName);
+        std::erase_if(m_asset.parameterBindings,
+                      [&](const LumeX::LumeXParameterBinding& b) { return b.parameter == removeName; });
+        std::erase_if(m_asset.userParameterInfo,
+                      [&](const LumeX::LumeXUserParameterInfo& i) { return i.name == removeName; });
         m_dirty = true;
         m_statusMessage = "Removed parameter '" + removeName + "'";
         m_statusTime = 3.0f;
@@ -873,6 +931,16 @@ void LumeXEditor::DrawModuleParamRows(Slate::Context& ui, const Rect& rect,
 }
 
 void LumeXEditor::DrawDetails(Slate::Context& ui, const Rect& rect) {
+    const u64 revision = m_editRevision;
+    const SelectionKind kind = m_selection.kind;
+    const int emitter = m_selection.emitter;
+    DrawDetailsPanel(ui, rect);
+    // Module selection shows the same emitter fields, so sync for both.
+    if (m_editRevision != revision && (kind == SelectionKind::Emitter || kind == SelectionKind::Module))
+        SyncModulesFromEmitter(emitter);
+}
+
+void LumeXEditor::DrawDetailsPanel(Slate::Context& ui, const Rect& rect) {
     const Slate::Theme& t = ui.theme();
     ui.Panel(rect, t.surface1);
 
@@ -911,12 +979,17 @@ void LumeXEditor::DrawDetails(Slate::Context& ui, const Rect& rect) {
             MarkDirty();
         }
     };
-    auto materialPicker = [&](std::string_view id, const std::string& path,
-                              const std::function<void(const std::string&)>& assign) {
+    // Asset slot (engine asset picker: thumbnail + searchable dropdown + drop
+    // target). `kind` selects the asset list, drag type and wording.
+    enum class SlotKind { Material, Texture };
+    auto assetPicker = [&](SlotKind kind, std::string_view label, std::string_view id,
+                           const std::string& path, std::string_view noneTooltip,
+                           const std::function<void(const std::string&)>& assign) {
+        const bool isMaterial = kind == SlotKind::Material;
         constexpr f32 thumbSize = 44.0f;
         const Rect row{body.x + 4.0f, y, body.w - 8.0f, thumbSize};
         const f32 valueX = row.x + labelWidth + 4.0f;
-        ui.LabelIn({row.x + 4.0f, row.y, labelWidth, row.h}, "Material", t.textDim);
+        ui.LabelIn({row.x + 4.0f, row.y, labelWidth, row.h}, label, t.textDim);
 
         const Rect thumb{valueX, row.y, thumbSize, thumbSize};
         const bool thumbHover = thumb.Contains(ui.mouse());
@@ -947,12 +1020,13 @@ void LumeXEditor::DrawDetails(Slate::Context& ui, const Rect& rect) {
             Slate::MenuBuilder menu;
             menu.BeginSection("Current");
             menu.AddEntry("None", Slate::Icon::Reset, [assign] { assign({}); },
-                          {.tooltip = "Use the default particle material."});
+                          {.tooltip = std::string(noneTooltip)});
             menu.EndSection();
-            menu.BeginSection("Materials");
-            if (m_services.listMaterials) {
+            menu.BeginSection(isMaterial ? "Materials" : "Textures");
+            const auto& lister = isMaterial ? m_services.listMaterials : m_services.listTextures;
+            if (lister) {
                 const auto thumbnail = m_services.assetThumbnail;
-                for (const std::string& candidate : m_services.listMaterials()) {
+                for (const std::string& candidate : lister()) {
                     if (candidate.empty()) continue;
                     std::string candidateName = candidate;
                     if (const usize slash = candidateName.find_last_of('/');
@@ -964,24 +1038,29 @@ void LumeXEditor::DrawDetails(Slate::Context& ui, const Rect& rect) {
                             [thumbnail, candidate] {
                                 return thumbnail ? thumbnail(candidate) : TextureHandle{0};
                             },
-                            Slate::Icon::Sphere),
+                            isMaterial ? Slate::Icon::Sphere : Slate::Icon::Image),
                         [assign, candidate] { assign(candidate); }, {.tooltip = candidate});
                 }
             }
             menu.EndSection();
             Slate::MenuOptions options;
             options.searchable = true;
-            options.searchHint = "Search materials";
+            options.searchHint = isMaterial ? "Search materials" : "Search textures";
             options.iconSize = 32.0f;
             options.maxHeight = ui.displayHeight() * 0.45f;
             ui.OpenMenuBelow(pickId, pick, menu.Build(), options);
         }
-        ui.Tooltip(pickId ^ 0x7177ull, pick, path.empty() ? "Default particle material" : path);
+        ui.Tooltip(pickId ^ 0x7177ull, pick, path.empty() ? std::string(noneTooltip) : path);
 
-        if (const Slate::DragPayload* drop = ui.AcceptDrop(row, "asset/material")) {
+        if (const Slate::DragPayload* drop =
+                ui.AcceptDrop(row, isMaterial ? "asset/material" : "asset/texture")) {
             if (!drop->data.empty() && drop->data != path) assign(drop->data);
         }
         y += thumbSize + 6.0f;
+    };
+    auto materialPicker = [&](std::string_view id, const std::string& path,
+                              const std::function<void(const std::string&)>& assign) {
+        assetPicker(SlotKind::Material, "Material", id, path, "Use the default particle material.", assign);
     };
 
     if (m_selection.kind == SelectionKind::System) {
@@ -1030,6 +1109,20 @@ void LumeXEditor::DrawDetails(Slate::Context& ui, const Rect& rect) {
                 PushUndo("warmup");
                 MarkDirty();
             }
+        }
+        {
+            Rect r = rowRect("Simulation Speed");
+            if (ui.SpinBox(Slate::Context::ID("lumex.details.system.speed"), r, m_asset.playbackRate,
+                           {.min = 0.0, .max = 10.0, .speed = 0.01, .enableWheel = true})
+                    .changed) {
+                PushUndo("simulation speed");
+                m_asset.playbackRate = std::clamp(m_asset.playbackRate, 0.0f, 10.0f);
+                MarkDirty();
+            }
+            ui.Tooltip(Slate::Context::ID("lumex.details.system.speed.tip"), r,
+                       "How fast the effect itself simulates (saved with the asset): "
+                       "2 = twice as fast, 0.5 = slow motion, 0 = frozen. "
+                       "Multiplies each actor's Playback Speed.");
         }
         {
             Rect r = rowRect("Fixed Timestep");
@@ -1312,6 +1405,28 @@ void LumeXEditor::DrawDetails(Slate::Context& ui, const Rect& rect) {
             }
         }
         {
+            Rect r = rowRect("Sprite Size Min");
+            f32 values[2] = {em->spriteSizeMin.x, em->spriteSizeMin.y};
+            if (ui.VectorField(Slate::Context::ID("lumex.details.em.smin"), r, values, 2,
+                               {.min = 0.01, .speed = 0.01})
+                    .changed) {
+                PushUndo("sprite size min");
+                m_asset.emitters[static_cast<usize>(m_selection.emitter)].spriteSizeMin = {values[0], values[1]};
+                MarkDirty();
+            }
+        }
+        {
+            Rect r = rowRect("Sprite Size Max");
+            f32 values[2] = {em->spriteSizeMax.x, em->spriteSizeMax.y};
+            if (ui.VectorField(Slate::Context::ID("lumex.details.em.smax"), r, values, 2,
+                               {.min = 0.01, .speed = 0.01})
+                    .changed) {
+                PushUndo("sprite size max");
+                m_asset.emitters[static_cast<usize>(m_selection.emitter)].spriteSizeMax = {values[0], values[1]};
+                MarkDirty();
+            }
+        }
+        {
             Rect r = rowRect("Color Start");
             f32 values[4] = {em->colorStart.x, em->colorStart.y, em->colorStart.z, em->colorStart.w};
             if (ui.VectorField(Slate::Context::ID("lumex.details.em.cstart"), r, values, 4,
@@ -1387,6 +1502,20 @@ void LumeXEditor::DrawDetails(Slate::Context& ui, const Rect& rect) {
                 PushUndo("curl frequency");
                 MarkDirty();
             }
+        }
+        {
+            Rect r = rowRect("Curl Speed");
+            if (ui.SpinBox(Slate::Context::ID("lumex.details.em.curls"), r, em->curlNoiseSpeed,
+                           {.min = 0.0, .max = 20.0, .speed = 0.01})
+                    .changed) {
+                PushUndo("curl speed");
+                em->curlNoiseSpeed = std::max(0.0f, em->curlNoiseSpeed);
+                MarkDirty();
+            }
+            ui.Tooltip(Slate::Context::ID("lumex.details.em.curls.tip"), r,
+                       "How fast the turbulence evolves. 0 freezes the noise field, so "
+                       "the effect always bends the same way; raise it to make swirls "
+                       "form, drift and re-form over time.");
         }
         {
             Rect r = rowRect("Vortex");
@@ -1473,6 +1602,129 @@ void LumeXEditor::DrawDetails(Slate::Context& ui, const Rect& rect) {
                     materialPath = path;
                     MarkDirty();
                 });
+        }
+        if (em->renderer == LumeX::RendererKind::Sprite || em->renderer == LumeX::RendererKind::Flipbook) {
+            const int emitter = m_selection.emitter;
+            auto& target = m_asset.emitters[static_cast<usize>(emitter)];
+            section("Sprite Material");
+            assetPicker(SlotKind::Texture, "Texture", "lumex.sprite.tex", em->spriteTexturePath,
+                        "No texture: the material's first texture, else a soft round dot.",
+                        [this, emitter](const std::string& path) {
+                            auto& em = m_asset.emitters[static_cast<usize>(emitter)];
+                            if (em.spriteTexturePath == path) return;
+                            PushUndo("sprite texture");
+                            em.spriteTexturePath = path;
+                            // Flipbook sheets named "..._8x8" set their grid, so the
+                            // sprite shows one frame instead of the whole sheet.
+                            u32 cols = 0, rows = 0;
+                            if (LumeX::ParseFlipbookGrid(path, cols, rows)) {
+                                em.flipbookCols = cols;
+                                em.flipbookRows = rows;
+                                SyncModulesFromEmitter(emitter);
+                            }
+                            MarkDirty();
+                        });
+            assetPicker(SlotKind::Texture, "Normal Map", "lumex.sprite.normal", em->spriteNormalPath,
+                        "No normal map: a rounded billboard normal (Lit only).",
+                        [this, emitter](const std::string& path) {
+                            auto& dst = m_asset.emitters[static_cast<usize>(emitter)].spriteNormalPath;
+                            if (dst == path) return;
+                            PushUndo("sprite normal map");
+                            dst = path;
+                            MarkDirty();
+                        });
+            auto spriteSpin = [&](const char* label, const char* id, f32& dst, f32 cur, f64 minV, f64 maxV,
+                                  f64 spd, const char* tip) {
+                Rect r = rowRect(label);
+                f32 v = cur;
+                if (ui.SpinBox(Slate::Context::ID(id), r, v,
+                               {.min = minV, .max = maxV, .speed = spd, .enableWheel = true})
+                        .changed) {
+                    PushUndo(label);
+                    dst = v;
+                    MarkDirty();
+                }
+                ui.Tooltip(Slate::Context::ID(std::string(id) + ".tip"), r, tip);
+            };
+            {
+                Rect r = rowRect("Blend Mode");
+                const std::vector<std::string> items{"Alpha", "Additive"};
+                const int index = em->spriteBlend == LumeX::SpriteBlend::Additive ? 1 : 0;
+                const int picked = ui.Combo(Slate::Context::ID("lumex.sprite.blend"), r, items, index);
+                if (picked != index) {
+                    PushUndo("sprite blend");
+                    target.spriteBlend = picked == 1 ? LumeX::SpriteBlend::Additive : LumeX::SpriteBlend::Alpha;
+                    MarkDirty();
+                }
+                ui.Tooltip(Slate::Context::ID("lumex.sprite.blend.tip"), r,
+                           "Alpha: covers what is behind (smoke, dust, debris). Additive: adds light, so "
+                           "overlapping sprites build a hot bright core (fire, sparks, glows).");
+            }
+            {
+                Rect r = rowRect("Lighting");
+                const std::vector<std::string> items{"Unlit", "Lit"};
+                const int index = em->spriteLighting == LumeX::SpriteLighting::Lit ? 1 : 0;
+                const int picked = ui.Combo(Slate::Context::ID("lumex.sprite.lighting"), r, items, index);
+                if (picked != index) {
+                    PushUndo("sprite lighting");
+                    target.spriteLighting = picked == 1 ? LumeX::SpriteLighting::Lit : LumeX::SpriteLighting::Unlit;
+                    MarkDirty();
+                }
+                ui.Tooltip(Slate::Context::ID("lumex.sprite.lighting.tip"), r,
+                           "Unlit: colour x texture (fire, sparks, glows). Lit: shaded by the sun and sky "
+                           "through the normal map (smoke, dust, debris).");
+            }
+            if (em->spriteLighting == LumeX::SpriteLighting::Lit) {
+                spriteSpin("Normal Strength", "lumex.sprite.nstr", target.spriteNormalStrength,
+                           em->spriteNormalStrength, 0.0, 2.0, 0.01,
+                           "How strongly the normal map (or rounded normal) bends the lighting. 0 = flat card.");
+                spriteSpin("Translucency", "lumex.sprite.transl", target.spriteTranslucency,
+                           em->spriteTranslucency, 0.0, 1.0, 0.01,
+                           "Sunlight scattered through the sprite when the sun is behind it (thin smoke glows).");
+                spriteSpin("Self-Lit", "lumex.sprite.emis", target.spriteEmissiveStrength,
+                           em->spriteEmissiveStrength, 0.0, 1.0, 0.01,
+                           "Share of the colour kept unshaded (embers, hot smoke cores).");
+            }
+            spriteSpin("Heat Haze", "lumex.sprite.haze", target.heatHazeStrength, em->heatHazeStrength, 0.0, 5.0,
+                       0.01, "Turns these sprites into a heat-haze field: the scene behind them shimmers like "
+                             "air above a fire instead of drawing colour. Sprite opacity masks it; 0 = off.");
+            if (em->heatHazeStrength > 0.0f) {
+                spriteSpin("Haze Speed", "lumex.sprite.hazespeed", target.heatHazeSpeed, em->heatHazeSpeed, 0.0,
+                           20.0, 0.05, "How fast the shimmer rises and churns.");
+            }
+            spriteSpin("Rotation Range", "lumex.sprite.rotrange", target.spriteRotationRangeDeg,
+                       em->spriteRotationRangeDeg, 0.0, 360.0, 1.0,
+                       "Spawn rotation spread in degrees around upright. 360 = any angle (smoke, "
+                       "sparks); small values keep flames and directional sheets upright.");
+            spriteSpin("Soft Fade", "lumex.sprite.soft", target.spriteSoftFade, em->spriteSoftFade, 0.0, 10.0,
+                       0.01, "Metres over which sprites fade out where they meet geometry (no hard edges "
+                             "where smoke touches the ground). 0 = off.");
+            spriteSpin("Erosion", "lumex.sprite.erosion", target.spriteErosion, em->spriteErosion, 0.0, 1.0,
+                       0.01, "Dissolves the texture's thin parts first as the particle ages, like smoke "
+                             "breaking up, instead of a uniform fade.");
+            {
+                Rect r = rowRect("Random Start");
+                bool v = em->flipbookRandomStart;
+                if (ui.Toggle(Slate::Context::ID("lumex.sprite.randstart"), {r.x, r.y, 38.0f, r.h}, v)) {
+                    PushUndo("random start frame");
+                    target.flipbookRandomStart = v;
+                    MarkDirty();
+                }
+                ui.Tooltip(Slate::Context::ID("lumex.sprite.randstart.tip"), r,
+                           "Each particle starts its flipbook at a random frame, so neighbouring flames "
+                           "and puffs do not animate in lockstep.");
+            }
+            {
+                Rect r = rowRect("Frame Blend");
+                bool v = em->spriteFrameBlend;
+                if (ui.Toggle(Slate::Context::ID("lumex.sprite.fblend"), {r.x, r.y, 38.0f, r.h}, v)) {
+                    PushUndo("frame blend");
+                    target.spriteFrameBlend = v;
+                    MarkDirty();
+                }
+                ui.Tooltip(Slate::Context::ID("lumex.sprite.fblend.tip"), r,
+                           "Cross-fade between flipbook frames for smooth motion at low frame counts.");
+            }
         }
         if (em->renderer == LumeX::RendererKind::Mesh) {
             auto& target = m_asset.emitters[static_cast<usize>(m_selection.emitter)];

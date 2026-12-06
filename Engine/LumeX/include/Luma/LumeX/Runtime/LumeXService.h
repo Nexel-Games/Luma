@@ -18,17 +18,27 @@ namespace Luma::LumeX {
 //   fps <= 0 -> play the whole sheet exactly once across the particle's life
 // A single-frame sheet (cols*rows <= 1) always returns 0. Returned value is
 // clamped below cols*rows so the final frame holds instead of wrapping to 0.
-inline f32 FlipbookSubImageIndex(f32 age, f32 life, u32 cols, u32 rows, f32 fps) {
+// Uniform effect scale from an actor's scale (mean of |x|,|y|,|z|).
+f32 LumeXUniformScale(const Math::Vec3& scale);
+// Scales an emitter's lengths, speeds, accelerations, sprite sizes and noise
+// scale by `s` (actor scale); lifetimes and rates are unchanged.
+void ScaleLumeXEmitter(LumeXEmitterAsset& emitter, f32 s);
+
+inline f32 FlipbookSubImageIndex(f32 age, f32 life, u32 cols, u32 rows, f32 fps, f32 phase = 0.0f) {
     const f32 totalFrames = static_cast<f32>((cols == 0 ? 1u : cols) * (rows == 0 ? 1u : rows));
     if (totalFrames <= 1.0f) return 0.0f;
     const f32 eps = 1e-4f;
+    // `phase` (0..1) offsets the sequence per particle so neighbours do not
+    // flicker in lockstep; the index wraps around the sheet.
+    const f32 offset = phase * totalFrames;
     if (fps > 0.0f) {
-        f32 idx = std::fmod(age * fps, totalFrames);
+        f32 idx = std::fmod(age * fps + offset, totalFrames);
         if (idx < 0.0f) idx += totalFrames;
         return idx;
     }
     const f32 nt = (life > 0.0f) ? (age / life) : 0.0f;
     const f32 clamped = nt < 0.0f ? 0.0f : (nt > 1.0f ? 1.0f : nt);
+    if (offset > 0.0f) return std::min(std::fmod(clamped * totalFrames + offset, totalFrames), totalFrames - eps);
     return std::min(clamped * totalFrames, totalFrames - eps);
 }
 
@@ -106,6 +116,12 @@ public:
     bool SetVisibility(InstanceHandle handle, bool visible);
 
     bool SetParameter(InstanceHandle handle, const std::string& name, const ParameterValue& value);
+    // Make the instance's user parameters match `overrides` on top of the system
+    // asset's defaults (a parameter missing from `overrides` reverts to its
+    // default). Bound emitter configs are re-resolved once if anything changed.
+    // Cheap when nothing changed, so hosts may call it every frame.
+    bool SyncParameterOverrides(InstanceHandle handle,
+                                const std::unordered_map<std::string, ParameterValue>& overrides);
     bool TryGetParameter(InstanceHandle handle, const std::string& name, ParameterValue& out) const;
 
     bool SendEvent(InstanceHandle handle, const LumeXEvent& event);
@@ -153,6 +169,7 @@ private:
         u32 attrDensity = 0;
         u32 attrEmission = 0;
         u32 attrTemperature = 0;
+        u32 attrFlipbookPhase = 0;  // 0..1 flipbook start offset (Random Start Frame)
     };
 
     struct SystemInstance {
@@ -184,6 +201,8 @@ private:
     SystemInstance* Resolve(InstanceHandle handle);
     const SystemInstance* Resolve(InstanceHandle handle) const;
     static void InitEmitterRuntime(EmitterRuntime& em, const LumeXEmitterAsset& cfg, u32 seed);
+    // Re-derive every emitter config from the asset + current user parameters.
+    static void ReapplyParameterBindings(SystemInstance& inst);
     // Spawn one particle into `em`. When `posOverride` is set the particle is
     // placed at that world position (plus optional jitter) instead of sampling
     // the emitter shape; when `velSeed` is set it is added to the randomized

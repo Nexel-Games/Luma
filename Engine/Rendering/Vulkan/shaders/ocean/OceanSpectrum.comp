@@ -1,0 +1,68 @@
+#version 450
+// Time evolution of the ocean spectrum: h(k,t) = h0(k) e^{i w t} + conj(h0(-k)) e^{-i w t}
+// (w^2 = g|k| tanh(|k| depth); deep water when depth = 0), and the spectra of the displacement and its
+// derivatives. Two real fields are packed per complex value (A + iB, both
+// Hermitian), so one inverse FFT yields both:
+//   layer 2c   : (Dx + i Dz, Dy + i dDy/dx)
+//   layer 2c+1 : (dDy/dz + i dDx/dx, dDz/dz + i dDx/dz)
+// Row/column n holds wave number (n - N/2) * 2pi / L.
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer InitialSpectrum { vec4 h0[]; };  // h0(k).xy, conj(h0(-k)).zw
+layout(set = 0, binding = 1, rgba32f) uniform image2DArray spectrum;
+
+layout(push_constant) uniform Push {
+    vec4 lengths;  // patch sizes
+    float time;
+    float dt;
+    float choppiness;
+    float foamAmount;
+    int vertical;
+    float depth;          // m, 0 = deep water
+    float foamThreshold;  // Jacobian below which crests break
+    float foamLifetime;   // s
+} pc;
+
+const float kG = 9.81;
+const float kPi = 3.14159265358979;
+const int N = 256;
+
+vec2 cmul(vec2 a, vec2 b) { return vec2(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x); }
+
+void main() {
+    ivec3 id = ivec3(gl_GlobalInvocationID);
+    if (id.x >= N || id.y >= N) return;
+    int c = id.z;
+    float L = pc.lengths[c];
+    vec2 k = vec2(id.xy - N / 2) * (2.0 * kPi / L);
+    float kLen = length(k);
+    if (kLen < 1e-6) {
+        imageStore(spectrum, ivec3(id.xy, 2 * c), vec4(0.0));
+        imageStore(spectrum, ivec3(id.xy, 2 * c + 1), vec4(0.0));
+        return;
+    }
+    vec4 initial = h0[(c * N + id.y) * N + id.x];
+    float omega = pc.depth > 0.0 ? sqrt(kG * kLen * tanh(min(kLen * pc.depth, 20.0)))
+                                 : sqrt(kG * kLen);
+    float phase = omega * pc.time;
+    vec2 e = vec2(cos(phase), sin(phase));
+    vec2 h = cmul(initial.xy, e) + cmul(initial.zw, vec2(e.x, -e.y));
+    vec2 ih = vec2(-h.y, h.x);  // i * h
+
+    vec2 Dx = -ih * (k.x / kLen);        // -i kx/|k| h
+    vec2 Dz = -ih * (k.y / kLen);
+    vec2 Dy = h;
+    vec2 dDy_dx = ih * k.x;              // i kx h
+    vec2 dDy_dz = ih * k.y;
+    vec2 dDx_dx = h * (k.x * k.x / kLen);  // d/dx of Dx: (i kx)(-i kx/|k|) h
+    vec2 dDz_dz = h * (k.y * k.y / kLen);
+    vec2 dDx_dz = h * (k.x * k.y / kLen);
+
+    // A + iB for real fields A, B.
+    vec2 c0 = vec2(Dx.x - Dz.y, Dx.y + Dz.x);
+    vec2 c1 = vec2(Dy.x - dDy_dx.y, Dy.y + dDy_dx.x);
+    vec2 c2 = vec2(dDy_dz.x - dDx_dx.y, dDy_dz.y + dDx_dx.x);
+    vec2 c3 = vec2(dDz_dz.x - dDx_dz.y, dDz_dz.y + dDx_dz.x);
+    imageStore(spectrum, ivec3(id.xy, 2 * c), vec4(c0, c1));
+    imageStore(spectrum, ivec3(id.xy, 2 * c + 1), vec4(c2, c3));
+}

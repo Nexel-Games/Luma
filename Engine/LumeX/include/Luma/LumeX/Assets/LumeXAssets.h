@@ -1,6 +1,7 @@
 #pragma once
 
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "Luma/Core/Types.h"
@@ -84,6 +85,11 @@ struct LumeXEventHandlerBinding {
     bool enabled = true;
 };
 
+// Reads a flipbook grid from a texture name token "_<cols>x<rows>"
+// (e.g. "/Engine/Textures/Particles/T_Smoke_8x8" -> 8, 8). Returns false when
+// the name carries no grid.
+bool ParseFlipbookGrid(std::string_view texturePath, u32& cols, u32& rows);
+
 struct LumeXEmitterAsset {
     u32 version = 1;
     std::string id = "Emitter_0";
@@ -127,6 +133,9 @@ struct LumeXEmitterAsset {
     f32 curlNoiseAmplitude = 0.0f;
     f32 curlNoiseFrequency = 1.0f;
     u32 curlNoiseOctaves = 1;  // fractal turbulence detail (>=1), divergence-free
+    // How fast the turbulence field evolves (noise-space units per second of
+    // system age). 0 = a frozen field: every particle bends the same way.
+    f32 curlNoiseSpeed = 0.0f;
     f32 vortexStrength = 0.0f;
     f32 radialForceStrength = 0.0f;
 
@@ -153,6 +162,26 @@ struct LumeXEmitterAsset {
     u32 flipbookCols = 1;
     u32 flipbookRows = 1;
     f32 flipbookFps = 12.0f;
+    bool flipbookRandomStart = false;  // each particle starts at a random frame
+
+    // Sprite material. Empty texture = the material's first texture, else the
+    // built-in soft dot. Defaults reproduce the pre-material look exactly.
+    std::string spriteTexturePath;  // colour (rgb) + opacity (a), flipbook sheet
+    std::string spriteNormalPath;   // tangent-space normal map, same layout
+    SpriteLighting spriteLighting = SpriteLighting::Unlit;
+    SpriteBlend spriteBlend = SpriteBlend::Alpha;
+    f32 spriteNormalStrength = 1.0f;   // 0 = flat billboard, 1 = full normal map
+    f32 spriteTranslucency = 0.5f;     // Lit: light scattered through from behind
+    f32 spriteSoftFade = 0.0f;         // metres of fade where sprites meet geometry
+    bool spriteFrameBlend = false;     // cross-fade flipbook frames (smooth motion)
+    f32 spriteErosion = 0.0f;          // 0..1: alpha dissolves over life instead of fading
+    f32 spriteEmissiveStrength = 0.0f; // Lit: colour kept self-lit (embers, hot cores)
+    f32 spriteRotationRangeDeg = 360.0f; // spawn rotation spread around upright (360 = any)
+    // Heat haze: > 0 turns this emitter's sprites into a refraction field
+    // (the scene behind shimmers, as above a fire) instead of drawing colour.
+    // Sprite alpha (texture x colour) masks the distortion.
+    f32 heatHazeStrength = 0.0f;  // 0 = off; ~1 = strong campfire shimmer
+    f32 heatHazeSpeed = 1.5f;     // how fast the shimmer rises
 
     // 3D Orientation & Mesh Renderer
     Math::Vec3 rotation3DMinDeg{0.0f, 0.0f, 0.0f};
@@ -203,16 +232,59 @@ struct LumeXEmitterAsset {
     LumeXCurve temperatureCurve;
 };
 
+// --- User parameters (Niagara "User." namespace model) ----------------------
+// A system exposes a handful of artist-facing knobs (userParameters holds the
+// defaults). Each knob carries UI metadata so the Details panel can present it
+// as a labelled, ranged control, and is LINKED to any number of emitter
+// properties through bindings — the equivalent of linking a module input to
+// User.X through a Multiply/Add dynamic input. One knob ("Size") can therefore
+// drive shape radius, sprite size and velocity across several emitters at once,
+// which is what collapses dozens of low-level values into a few controls.
+struct LumeXUserParameterInfo {
+    std::string name;          // key into userParameters
+    std::string displayName;   // UI label; empty = name
+    std::string category = "User Parameters";
+    std::string tooltip;
+    f32 uiMin = 0.0f;
+    f32 uiMax = 1.0f;
+    bool isColor = false;      // Vec3/Vec4 shown as a color
+};
+
+enum class LumeXBindingOp : u8 {
+    Multiply = 0,  // property = base * (value * scale + offset)
+    Add = 1,       // property = base + (value * scale + offset)
+    Set = 2,       // property = value * scale + offset
+};
+
+// Links a user parameter to a bindable emitter property (see
+// LumeXParameterBindings.h for the property catalogue). Scalar parameters
+// apply uniformly to vector properties; Vec3/Vec4 parameters apply per
+// component. Bindings to the same property compose in declaration order.
+struct LumeXParameterBinding {
+    std::string parameter;     // user parameter name
+    std::string emitterId;     // empty = every emitter
+    std::string property;      // e.g. "spawnRate", "spriteSize", "volumetric.emission"
+    LumeXBindingOp op = LumeXBindingOp::Multiply;
+    f32 scale = 1.0f;
+    f32 offset = 0.0f;
+};
+
 struct LumeXSystemAsset {
     u32 version = 1;
     std::string name = "LumeXSystem";
     f32 warmupTime = 0.0f;
+    // Simulation speed of the effect itself (time dilation): 2 runs twice as
+    // fast, 0.5 in slow motion, 0 freezes it. Multiplies the component's
+    // Playback Speed; the simulation substeps so fast playback stays stable.
+    f32 playbackRate = 1.0f;
     f32 fixedTimestep = 1.0f / 60.0f;
     u32 maxSubsteps = 4;
     bool deterministic = false;
     u32 randomSeed = 1337;
     std::vector<LumeXEmitterAsset> emitters;
     std::unordered_map<std::string, ParameterValue> userParameters;
+    std::vector<LumeXUserParameterInfo> userParameterInfo;  // display order
+    std::vector<LumeXParameterBinding> parameterBindings;
 
     SerialValue Serialize() const;
     static bool Deserialize(const SerialValue& root, LumeXSystemAsset& out);

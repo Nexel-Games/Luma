@@ -114,6 +114,14 @@ bool InspectorRows::Vec3(std::string_view label, std::string_view key, Math::Vec
     return r.changed;
 }
 
+bool InspectorRows::Vec2(std::string_view label, std::string_view key, Math::Vec2& v) {
+    LUMA_ROW_BEGIN(label);
+    const Slate::NumericResult r = ui.VectorField(Id(key), value, &v.x, 2);
+    ReportNumeric(r);
+    LUMA_ROW_END();
+    return r.changed;
+}
+
 bool InspectorRows::Check(std::string_view label, std::string_view key, bool& v, f32 indent) {
     LUMA_ROW_BEGIN(label);
     const bool changed =
@@ -243,6 +251,14 @@ InspectorDrawerRegistry& InspectorDrawers() {
 
 namespace {
 
+bool IsNumberPair(const SerialValue& v) {
+    if (!v.IsArray() || v.Size() != 2) return false;
+    for (const SerialValue& e : v.Elements()) {
+        if (!e.IsNumber()) return false;
+    }
+    return true;
+}
+
 bool IsNumberTriple(const SerialValue& v) {
     if (!v.IsArray() || v.Size() != 3) return false;
     for (const SerialValue& e : v.Elements()) {
@@ -315,6 +331,8 @@ std::vector<ReflectedRow> BuildReflectedRows(const ComponentDesc& desc,
             row.kind = ReflectedRow::Kind::Float;
         } else if (value->IsString()) {
             row.kind = ReflectedRow::Kind::String;
+        } else if (IsNumberPair(*value)) {
+            row.kind = ReflectedRow::Kind::Vec2;
         } else if (IsNumberTriple(*value)) {
             row.kind = meta.color ? ReflectedRow::Kind::Color : ReflectedRow::Kind::Vec3;
         } else if (IsStringList(*value)) {
@@ -410,6 +428,17 @@ void DrawReflectedComponent(InspectorRows& rows, const ComponentDesc& desc,
                     std::string v = value.AsString();
                     if (rows.Text(row.label, key, v)) {
                         value = SerialValue(v);
+                        dirty = true;
+                    }
+                    break;
+                }
+                case ReflectedRow::Kind::Vec2: {
+                    Math::Vec2 v{static_cast<f32>(value.At(0).AsFloat(0.0)), static_cast<f32>(value.At(1).AsFloat(0.0))};
+                    if (rows.Vec2(row.label, key, v)) {
+                        SerialValue a = SerialValue::MakeArray();
+                        a.PushBack(static_cast<f64>(v.x));
+                        a.PushBack(static_cast<f64>(v.y));
+                        value = a;
                         dirty = true;
                     }
                     break;

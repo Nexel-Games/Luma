@@ -65,4 +65,19 @@ struct VulkanTestFixture {
         }
         return errors;
     }
+
+    // Vulkan validation warnings containing `needle` since fixture creation
+    // (some spec violations, e.g. storage-image format mismatches, are
+    // reported at warning level).
+    std::vector<std::string> ValidationWarnings(const std::string& needle) const {
+        std::vector<Luma::LogEntry> entries;
+        Log()->Fetch(logStart, entries);
+        std::vector<std::string> warnings;
+        for (const auto& e : entries) {
+            if (e.category == "Vulkan" && e.level == Luma::LogLevel::Warning &&
+                e.message.find(needle) != std::string::npos)
+                warnings.push_back(e.message);
+        }
+        return warnings;
+    }
 };

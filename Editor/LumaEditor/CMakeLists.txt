@@ -16,7 +16,8 @@ add_executable(LumaEditor
     AnimationBlueprintGraphModel.cpp
     XGraphGraphModel.cpp
     XGraphEditor.cpp
-    MaterialPreview.cpp)
+    MaterialPreview.cpp
+    LumeXSpriteMaterials.cpp)
 
 # EditorScreen.cpp is very large and reached the COFF per-object section limit
 # (MSVC C1128); /bigobj raises it. Scoped to this one translation unit.

@@ -17,13 +17,16 @@ layout(std430, set = 0, binding = 1) buffer CellHeads { uint heads[]; };
 layout(std430, set = 0, binding = 2) buffer CellNext { uint nextParticle[]; };
 layout(std430, set = 0, binding = 3) buffer CellKeys { uvec2 keys[]; };
 layout(std430, set = 0, binding = 4) buffer Corrections { vec4 corrections[]; };
+// FluidCollider (RHI/Renderer.h): 5 vec4 per solid. Two frame slots; the slot
+// base and count come from the push constants (boundsMax.w, counts.w).
+layout(std430, set = 0, binding = 5) readonly buffer Colliders { vec4 colliderData[]; };
 
 layout(push_constant) uniform FluidParams {
-    vec4 boundsMin;
-    vec4 boundsMax;
+    vec4 boundsMin;  // w particle radius
+    vec4 boundsMax;  // w first collider index (frame slot base)
     vec4 gravityDt;  // xyz gravity; w dt
     vec4 params;     // x h, y spacing, z mass/rho0, w rho0
-    uvec4 counts;    // x activeCount, y tableSize, z maxNeighbors, w unused
+    uvec4 counts;    // x activeCount, y tableSize, z maxNeighbors, w colliders
 } fluid;
 
 const float FLUID_PI = 3.14159265358979323846;
@@ -47,5 +50,39 @@ uvec2 cellKey(ivec3 c) {
 uint cellBucket(uvec2 key) {
     uint h = (key.x ^ (key.y * 0x9e3779b9u)) * 0x85ebca6bu;
     return (h ^ (h >> 16)) % fluid.counts.y;
+}
+// Projects p out of every collider by the particle radius (positions inside a
+// solid move to its surface along the shortest way out).
+vec3 resolveColliders(vec3 p) {
+    float r = fluid.boundsMin.w;
+    uint base = uint(fluid.boundsMax.w);
+    for (uint c = 0u; c < fluid.counts.w; ++c) {
+        uint o = (base + c) * 5u;
+        vec4 ck = colliderData[o];
+        vec4 ax = colliderData[o + 1u], ay = colliderData[o + 2u], az = colliderData[o + 3u];
+        float shapeRadius = colliderData[o + 4u].w;
+        vec3 d = p - ck.xyz;
+        uint kind = uint(ck.w + 0.5);
+        if (kind >= 3u) continue;  // inlet / drain flow regions are not solids
+        if (kind == 0u) {  // oriented box
+            vec3 local = vec3(dot(d, ax.xyz), dot(d, ay.xyz), dot(d, az.xyz));
+            vec3 hext = vec3(ax.w, ay.w, az.w) + r;
+            vec3 pen = hext - abs(local);
+            if (all(greaterThan(pen, vec3(0.0)))) {
+                // Leave through the face of least penetration.
+                if (pen.x <= pen.y && pen.x <= pen.z) local.x = sign(local.x + 1e-7) * hext.x;
+                else if (pen.y <= pen.z)               local.y = sign(local.y + 1e-7) * hext.y;
+                else                                   local.z = sign(local.z + 1e-7) * hext.z;
+                p = ck.xyz + ax.xyz * local.x + ay.xyz * local.y + az.xyz * local.z;
+            }
+        } else {  // sphere, or capsule (segment along axisY, half height ay.w)
+            vec3 closest = ck.xyz;
+            if (kind == 2u) closest += ay.xyz * clamp(dot(d, ay.xyz), -ay.w, ay.w);
+            vec3 n = p - closest;
+            float dist = length(n), reach = shapeRadius + r;
+            if (dist < reach) p = closest + (dist > 1e-6 ? n / dist : vec3(0.0, 1.0, 0.0)) * reach;
+        }
+    }
+    return p;
 }
 #endif

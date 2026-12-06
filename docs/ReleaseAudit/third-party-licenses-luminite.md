@@ -18,3 +18,10 @@ with attribution; retain the license files in any shipped package.
 
 **Build gate:** all gated behind the CMake option `LUMA_ENABLE_RT_SDKS` (default
 ON). Turning it OFF produces a fallback-only engine with no NVIDIA RT SDK link.
+
+**Local modifications:**
+- `ThirdParty/NRD/CMakeLists.txt`: the SPIR-V ShaderMake command passes
+  `-X "-fspv-use-unknown-image-format"` so NRD storage images are typeless
+  (DXC otherwise declares them `Rgba32f`, mismatching NRD's pool formats).
+  Requires `shaderStorageImageReadWithoutFormat` / `WriteWithoutFormat`, which
+  Luma enables on hardware-RT devices.

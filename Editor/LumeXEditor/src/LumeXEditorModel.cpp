@@ -71,7 +71,9 @@ std::vector<ModuleDef> BuildModuleCatalog() {
                             {"endA", "End A", 0.0f, 1.0f, 0.0f, false}}));
     c.push_back(MakeModule("SizeOverLife", "Size over Life", "Size",
                            {{"sizeX", "Base X", 0.0f, 200.0f, 0.3f, false},
-                            {"sizeY", "Base Y", 0.0f, 200.0f, 0.3f, false}}));
+                            {"sizeY", "Base Y", 0.0f, 200.0f, 0.3f, false},
+                            {"maxX", "Max X", 0.0f, 200.0f, 0.3f, false},
+                            {"maxY", "Max Y", 0.0f, 200.0f, 0.3f, false}}));
     c.push_back(MakeModule("Gravity", "Gravity Force", "Forces",
                            {{"x", "X", -200.0f, 200.0f, 0.0f, false},
                             {"y", "Y", -200.0f, 200.0f, -9.81f, false},
@@ -84,7 +86,8 @@ std::vector<ModuleDef> BuildModuleCatalog() {
                            {{"drag", "Drag", 0.0f, 50.0f, 0.1f, false}}));
     c.push_back(MakeModule("CurlNoise", "Curl Noise Force", "Forces",
                            {{"amplitude", "Amplitude", 0.0f, 200.0f, 0.0f, false},
-                            {"frequency", "Frequency", 0.0f, 100.0f, 1.0f, false}}));
+                            {"frequency", "Frequency", 0.0f, 100.0f, 1.0f, false},
+                            {"speed", "Evolution Speed", 0.0f, 20.0f, 0.0f, false}}));
     c.push_back(MakeModule("Vortex", "Vortex Force", "Forces",
                            {{"strength", "Strength", -200.0f, 200.0f, 0.0f, false}}));
     c.push_back(MakeModule("RadialForce", "Radial Force", "Forces",
@@ -252,18 +255,23 @@ LumeXEditor::LumeXEditor(LumeXEditorServices services) : m_services(std::move(se
         DrawDetails(ui, r);
     });
 
-    m_dock.DockRoot("preview");
-    m_dock.DockWith("hierarchy", "preview", Slate::DockDir::Left, 0.20f);
-    m_dock.DockWith("details", "preview", Slate::DockDir::Right, 0.28f);
-    m_dock.DockWith("graph", "preview", Slate::DockDir::Down, 0.42f);
-    m_dock.DockWith("timeline", "graph", Slate::DockDir::Right, 0.62f);
-    m_dock.DockWith("parameters", "timeline", Slate::DockDir::Right, 0.32f);
-    m_dock.DockWith("modules", "graph", Slate::DockDir::Center, 0.5f);
-    m_dock.DockWith("assets", "graph", Slate::DockDir::Center, 0.5f);
-    m_dock.DockWith("curves", "timeline", Slate::DockDir::Center, 0.5f);
+    // Niagara-style layout: the Graph owns the large centre; Preview sits top-
+    // left with the System Overview (emitter list) beneath it; Details on the
+    // right; module stack / curves / parameters share a strip under the graph.
+    m_dock.DockRoot("graph");
+    m_dock.DockWith("details", "graph", Slate::DockDir::Right, 0.24f);
+    m_dock.DockWith("preview", "graph", Slate::DockDir::Left, 0.30f);
+    m_dock.DockWith("hierarchy", "preview", Slate::DockDir::Down, 0.45f);
+    m_dock.DockWith("modules", "graph", Slate::DockDir::Down, 0.34f);
+    m_dock.DockWith("curves", "modules", Slate::DockDir::Right, 0.62f);
+    m_dock.DockWith("parameters", "curves", Slate::DockDir::Right, 0.40f);
+    m_dock.DockWith("assets", "modules", Slate::DockDir::Center, 0.5f);
+    m_dock.DockWith("timeline", "curves", Slate::DockDir::Center, 0.5f);
     m_dock.DockWith("performance", "parameters", Slate::DockDir::Center, 0.5f);
-    m_dock.FocusPanel("preview");
     m_dock.FocusPanel("graph");
+    m_dock.FocusPanel("modules");
+    m_dock.FocusPanel("curves");
+    m_dock.FocusPanel("parameters");
 
     m_defaultLayout = m_dock.SaveLayout();
     m_hasDefaultLayout = true;
@@ -517,6 +525,7 @@ void LumeXEditor::MarkDirty() {
 }
 
 void LumeXEditor::MarkCompileDirty() {
+    ++m_editRevision;
     if (m_compileState != CompileState::Compiling) m_compileState = CompileState::Dirty;
     m_lastEditTime = m_lastUiTime;
 }
@@ -664,8 +673,8 @@ std::string LumeXEditor::UniqueEmitterName(std::string_view base) const {
 
 void LumeXEditor::AddEmitter() {
     PushUndo("add emitter");
-    LumeX::LumeXSystemAsset temp = LumeX::LumeXSystemAsset::MakeTemplate("FX_Fire");
-    LumeX::LumeXEmitterAsset em = temp.emitters.front();
+    // Niagara "Empty" emitter: engine defaults only, nothing pre-authored.
+    LumeX::LumeXEmitterAsset em;
     em.name = UniqueEmitterName("Emitter");
     em.id = "Emitter_" + std::to_string(m_asset.emitters.size());
     m_asset.emitters.push_back(std::move(em));
@@ -780,6 +789,8 @@ void LumeXEditor::EnsureModules(int emitterIndex) {
         auto& m = add("SizeOverLife");
         SetModuleValue(m, "sizeX", em.spriteSizeMin.x);
         SetModuleValue(m, "sizeY", em.spriteSizeMin.y);
+        SetModuleValue(m, "maxX", em.spriteSizeMax.x);
+        SetModuleValue(m, "maxY", em.spriteSizeMax.y);
     }
     if (em.gravity.x != 0.0f || em.gravity.y != 0.0f || em.gravity.z != 0.0f) {
         auto& m = add("Gravity");
@@ -801,6 +812,7 @@ void LumeXEditor::EnsureModules(int emitterIndex) {
         auto& m = add("CurlNoise");
         SetModuleValue(m, "amplitude", em.curlNoiseAmplitude);
         SetModuleValue(m, "frequency", em.curlNoiseFrequency);
+        SetModuleValue(m, "speed", em.curlNoiseSpeed);
     }
     if (em.vortexStrength != 0.0f) {
         auto& m = add("Vortex");
@@ -843,6 +855,34 @@ void LumeXEditor::EnsureGraph(int emitterIndex) {
         }
     }
     if (g.moduleConnected.size() != moduleCount) g.moduleConnected.resize(moduleCount, true);
+}
+
+void LumeXEditor::ToggleParameterBinding(const std::string& parameter, const std::string& emitterId,
+                                         const std::string& property) {
+    PushUndo("link parameter");
+    auto& bindings = m_asset.parameterBindings;
+    const auto it = std::find_if(bindings.begin(), bindings.end(), [&](const LumeX::LumeXParameterBinding& b) {
+        return b.parameter == parameter && b.emitterId == emitterId && b.property == property;
+    });
+    if (it != bindings.end()) {
+        bindings.erase(it);
+        m_statusMessage = "Unlinked " + parameter + " from " + property;
+    } else {
+        LumeX::LumeXParameterBinding b;
+        b.parameter = parameter;
+        b.emitterId = emitterId;
+        b.property = property;
+        const auto value = m_asset.userParameters.find(parameter);
+        const bool vector = value != m_asset.userParameters.end() &&
+                            (std::holds_alternative<Math::Vec3>(value->second) ||
+                             std::holds_alternative<Math::Vec2>(value->second));
+        b.op = vector ? LumeX::LumeXBindingOp::Add : LumeX::LumeXBindingOp::Multiply;
+        bindings.push_back(std::move(b));
+        m_statusMessage = "Linked " + parameter + " -> " + property;
+    }
+    m_statusTime = 3.0f;
+    MarkDirty();
+    Compile();
 }
 
 void LumeXEditor::EnsureStandardParameters() {
@@ -1006,7 +1046,10 @@ void LumeXEditor::ApplyModules(LumeX::LumeXEmitterAsset& em) const {
         } else if (m.type == "SizeOverLife") {
             em.spriteSizeMin = {std::max(0.01f, ModuleValue(m, "sizeX", 0.3f)),
                                 std::max(0.01f, ModuleValue(m, "sizeY", 0.3f))};
-            em.spriteSizeMax = em.spriteSizeMin;
+            // Max falls back to the base size (modules saved before the
+            // random size range existed keep min == max).
+            em.spriteSizeMax = {std::max(em.spriteSizeMin.x, ModuleValue(m, "maxX", em.spriteSizeMin.x)),
+                                std::max(em.spriteSizeMin.y, ModuleValue(m, "maxY", em.spriteSizeMin.y))};
         } else if (m.type == "Gravity") {
             em.gravity = {ModuleValue(m, "x", 0.0f), ModuleValue(m, "y", -9.81f),
                           ModuleValue(m, "z", 0.0f)};
@@ -1018,6 +1061,7 @@ void LumeXEditor::ApplyModules(LumeX::LumeXEmitterAsset& em) const {
         } else if (m.type == "CurlNoise") {
             em.curlNoiseAmplitude = ModuleValue(m, "amplitude", 0.0f);
             em.curlNoiseFrequency = std::max(0.0f, ModuleValue(m, "frequency", 1.0f));
+            em.curlNoiseSpeed = std::max(0.0f, ModuleValue(m, "speed", 0.0f));
         } else if (m.type == "Vortex") {
             em.vortexStrength = ModuleValue(m, "strength", 0.0f);
         } else if (m.type == "RadialForce") {
@@ -1034,6 +1078,114 @@ void LumeXEditor::ApplyModules(LumeX::LumeXEmitterAsset& em) const {
             em.flipbookCols = static_cast<u32>(std::max(1.0f, ModuleValue(m, "flipbookCols", 1.0f)));
             em.flipbookRows = static_cast<u32>(std::max(1.0f, ModuleValue(m, "flipbookRows", 1.0f)));
             em.flipbookFps = std::max(1.0f, ModuleValue(m, "flipbookFps", 12.0f));
+        }
+    }
+}
+
+void LumeXEditor::SyncModulesFromEmitter(int emitterIndex) {
+    if (emitterIndex < 0 || emitterIndex >= static_cast<int>(m_asset.emitters.size())) return;
+    auto& em = m_asset.emitters[static_cast<usize>(emitterIndex)];
+    auto find = [&](std::string_view type) -> LumeX::LumeXModuleBinding* {
+        for (auto& m : em.modules)
+            if (m.type == type) return &m;
+        return nullptr;
+    };
+    bool added = false;
+    auto ensure = [&](std::string_view type, bool needed) -> LumeX::LumeXModuleBinding* {
+        if (auto* m = find(type)) return m;
+        if (!needed) return nullptr;
+        LumeX::LumeXModuleBinding m;
+        m.type = std::string(type);
+        m.enabled = true;
+        if (const ModuleDef* def = FindModuleDef(type))
+            for (const auto& p : def->params) m.values[p.key] = p.def;
+        em.modules.push_back(std::move(m));
+        added = true;
+        return &em.modules.back();
+    };
+    auto nonZero = [](const Math::Vec3& v) { return v.x != 0.0f || v.y != 0.0f || v.z != 0.0f; };
+
+    if (auto* m = ensure("SpawnRate", true)) {
+        SetModuleValue(*m, "rate", em.spawnRate);
+        SetModuleValue(*m, "probability", em.spawnProbability);
+    }
+    if (auto* m = ensure("Lifetime", true)) {
+        SetModuleValue(*m, "min", em.lifetimeMin);
+        SetModuleValue(*m, "max", em.lifetimeMax);
+    }
+    if (auto* m = ensure("ShapeLocation", true)) {
+        SetModuleValue(*m, "shape", static_cast<f32>(em.shape));
+        SetModuleValue(*m, "radius", em.shapeRadius);
+        SetModuleValue(*m, "innerRadius", em.shapeInnerRadius);
+        SetModuleValue(*m, "extentX", em.shapeExtents.x);
+        SetModuleValue(*m, "extentY", em.shapeExtents.y);
+        SetModuleValue(*m, "extentZ", em.shapeExtents.z);
+        SetModuleValue(*m, "coneAngle", em.coneAngleDeg);
+        SetModuleValue(*m, "surface", em.surfaceOnly ? 1.0f : 0.0f);
+    }
+    if (auto* m = ensure("InitialVelocity", true)) {
+        SetModuleValue(*m, "minX", em.velocityMin.x);
+        SetModuleValue(*m, "minY", em.velocityMin.y);
+        SetModuleValue(*m, "minZ", em.velocityMin.z);
+        SetModuleValue(*m, "maxX", em.velocityMax.x);
+        SetModuleValue(*m, "maxY", em.velocityMax.y);
+        SetModuleValue(*m, "maxZ", em.velocityMax.z);
+    }
+    if (auto* m = find("ColorOverLife")) {
+        SetModuleValue(*m, "startR", em.colorStart.x);
+        SetModuleValue(*m, "startG", em.colorStart.y);
+        SetModuleValue(*m, "startB", em.colorStart.z);
+        SetModuleValue(*m, "startA", em.colorStart.w);
+        SetModuleValue(*m, "endR", em.colorEnd.x);
+        SetModuleValue(*m, "endG", em.colorEnd.y);
+        SetModuleValue(*m, "endB", em.colorEnd.z);
+        SetModuleValue(*m, "endA", em.colorEnd.w);
+    }
+    if (auto* m = find("SizeOverLife")) {
+        SetModuleValue(*m, "sizeX", em.spriteSizeMin.x);
+        SetModuleValue(*m, "sizeY", em.spriteSizeMin.y);
+        SetModuleValue(*m, "maxX", em.spriteSizeMax.x);
+        SetModuleValue(*m, "maxY", em.spriteSizeMax.y);
+    }
+    if (auto* m = ensure("Gravity", nonZero(em.gravity))) {
+        SetModuleValue(*m, "x", em.gravity.x);
+        SetModuleValue(*m, "y", em.gravity.y);
+        SetModuleValue(*m, "z", em.gravity.z);
+    }
+    if (auto* m = ensure("Wind", nonZero(em.wind))) {
+        SetModuleValue(*m, "x", em.wind.x);
+        SetModuleValue(*m, "y", em.wind.y);
+        SetModuleValue(*m, "z", em.wind.z);
+    }
+    if (auto* m = ensure("Drag", em.drag != 0.0f)) SetModuleValue(*m, "drag", em.drag);
+    if (auto* m = ensure("CurlNoise", em.curlNoiseAmplitude != 0.0f)) {
+        SetModuleValue(*m, "amplitude", em.curlNoiseAmplitude);
+        SetModuleValue(*m, "frequency", em.curlNoiseFrequency);
+        SetModuleValue(*m, "speed", em.curlNoiseSpeed);
+    }
+    if (auto* m = ensure("Vortex", em.vortexStrength != 0.0f)) SetModuleValue(*m, "strength", em.vortexStrength);
+    if (auto* m = ensure("RadialForce", em.radialForceStrength != 0.0f))
+        SetModuleValue(*m, "strength", em.radialForceStrength);
+    if (auto* m = ensure("PlaneCollision", em.enablePlaneCollision)) {
+        m->enabled = em.enablePlaneCollision;
+        SetModuleValue(*m, "planeY", em.collisionPlaneY);
+        SetModuleValue(*m, "restitution", em.collisionRestitution);
+        SetModuleValue(*m, "friction", em.collisionFriction);
+        SetModuleValue(*m, "kill", em.killOnCollision ? 1.0f : 0.0f);
+    }
+    if (auto* m = ensure("Renderer", true)) {
+        SetModuleValue(*m, "kind", static_cast<f32>(em.renderer));
+        SetModuleValue(*m, "flipbookCols", static_cast<f32>(em.flipbookCols));
+        SetModuleValue(*m, "flipbookRows", static_cast<f32>(em.flipbookRows));
+        SetModuleValue(*m, "flipbookFps", em.flipbookFps);
+    }
+    if (added) {
+        // New modules join the emitter's graph connected, like AddModule.
+        EnsureGraph(emitterIndex);
+        auto& g = m_graphs[static_cast<usize>(emitterIndex)];
+        for (usize i = 0; i < em.modules.size() && i < g.moduleConnected.size(); ++i) {
+            if (g.modulePositions[i].x == 0.0f && g.modulePositions[i].y == 0.0f)
+                g.modulePositions[i] = {260.0f, static_cast<f32>(i) * 88.0f};
         }
     }
 }

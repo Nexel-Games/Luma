@@ -7,10 +7,10 @@ ComponentDesc MakeWaterDesc(std::string id, std::string display, std::string too
     ComponentDesc d;
     d.id = std::move(id);
     d.displayName = std::move(display);
-    d.category = "Waterscape";
+    d.category = "Water System";
     d.tooltip = std::move(tooltip);
     d.icon = "Water";
-    d.owner = "Engine.Waterscape";
+    d.owner = "Engine.WaterSystem";
     return d;
 }
 }  // namespace

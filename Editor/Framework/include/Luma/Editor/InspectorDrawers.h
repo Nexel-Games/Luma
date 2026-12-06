@@ -91,6 +91,7 @@ public:
     bool Int(std::string_view label, std::string_view key, i32& value,
              const Slate::SpinBoxOptions& options = {});
     bool Vec3(std::string_view label, std::string_view key, Math::Vec3& value);
+    bool Vec2(std::string_view label, std::string_view key, Math::Vec2& value);
     bool Check(std::string_view label, std::string_view key, bool& value, f32 indent = 0.0f);
     bool Combo(std::string_view label, std::string_view key,
                const std::vector<std::string>& items, int& current);
@@ -148,7 +149,7 @@ InspectorDrawerRegistry& InspectorDrawers();
 // --- Default (reflection) drawer --------------------------------------------------
 
 struct ReflectedRow {
-    enum class Kind { Bool, Int, Float, String, Vec3, Color, Enum, StringList, Other };
+    enum class Kind { Bool, Int, Float, String, Vec2, Vec3, Color, Enum, StringList, Other };
     usize property = 0;     // index into the component's TypeInfoBase
     std::string name;       // serialized property name
     std::string label;      // display label

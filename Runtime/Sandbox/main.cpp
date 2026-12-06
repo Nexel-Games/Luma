@@ -21,7 +21,9 @@
 #include "Luma/Plugins/ModuleManager.h"
 #include "Luma/Plugins/PluginManager.h"
 #include "Luma/Scene/ComponentRegistry.h"
+#include "Luma/Scene/SceneSerializer.h"
 #include "Luma/Scene/SceneSystems.h"
+#include "Luma/Project/Project.h"
 #include "Luma/VFS/Path.h"
 #include "Luma/VFS/VFS.h"
 
@@ -73,13 +75,20 @@ int main(int argc, char** argv) {
     LUMA_LOG_INFO("Boot", "starting {}", EngineVersionString());
 
     Graphics::GraphicsSettings graphics;
+    std::optional<Project> project;
     if (argc > 1) {
         if (argc != 3 || std::string_view(argv[1]) != "--project" ||
             !std::filesystem::is_regular_file(argv[2])) {
             LUMA_LOG_ERROR("Boot", "Expected --project <existing project file>");
             return 2;
         }
-        const auto root = VFS::ProjectRootFromFile(std::filesystem::absolute(argv[2]));
+        std::string projectError;
+        project = Project::Load(std::filesystem::absolute(argv[2]), &projectError);
+        if (!project) {
+            LUMA_LOG_ERROR("Boot", "Could not load project '{}': {}", argv[2], projectError);
+            return 3;
+        }
+        const auto root = project->RootDir();
         vfs.Mount(VFS::Root::Project, root);
         std::string error;
         if (!Graphics::LoadFromConfigDir(root / "Config", graphics, &error))
@@ -118,6 +127,21 @@ int main(int argc, char** argv) {
         plugins.ApplyModuleStatuses(modules);
     }
 
+    // Components must be registered by runtime plugins before deserializing;
+    // otherwise the serializer correctly preserves them as unresolved data but
+    // the game cannot execute their systems.
+    Scene authoringScene;
+    if (project) {
+        const auto startupScene = project->StartupScenePath();
+        std::string sceneError;
+        if (!std::filesystem::is_regular_file(startupScene) ||
+            !SceneSerializer::LoadFromFile(authoringScene, startupScene, &sceneError)) {
+            LUMA_LOG_ERROR("Boot", "Could not load startup scene '{}': {}", startupScene.string(), sceneError);
+            return 4;
+        }
+        LUMA_LOG_INFO("Boot", "loaded startup scene '{}'", startupScene.string());
+    }
+
     Config cfg = LoadEngineConfig();
 
     ApplicationSpec spec;
@@ -154,6 +178,14 @@ int main(int argc, char** argv) {
         });
     });
 
+    SceneRunner sceneRunner;
+    if (project) {
+        std::string sceneError;
+        if (!sceneRunner.Begin(authoringScene, {}, &sceneError)) {
+            LUMA_LOG_ERROR("Boot", "Could not start scene '{}': {}", project->StartupScene(), sceneError);
+            return 5;
+        }
+    }
     app.PushLayer(std::make_unique<SandboxLayer>());
 
     LUMA_LOG_INFO("Boot", "entering main loop");
@@ -166,6 +198,7 @@ int main(int argc, char** argv) {
 
         Timestep dt = clock.Tick();
         app.RunOneFrame(dt);
+        sceneRunner.Tick(dt.Seconds());
 
         if (renderer->BeginFrame()) {
             // The runtime renders no UI itself yet; the editor/browser drive

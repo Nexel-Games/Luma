@@ -43,6 +43,20 @@ public:
     void FixedUpdate(Scene& scene, f64 seconds) override;
     void Update(Scene& scene, f64 seconds) override;
 
+    // Edit-mode (authoring scene) driver. Lazily creates the live shallow-water
+    // ripple session, advances it, and injects interaction wakes from moving
+    // objects so the water surface is genuinely dynamic and reacts in real time
+    // in the editor viewport, not only during Play. Mirrors
+    // FluidSceneSystem::StepAuthoring / LumeXSceneSystem::StepAuthoring. Safe to
+    // call every editor frame; registers this instance so SampleWaterHeight/
+    // Normal pick up the live ripples for `scene`.
+    void StepAuthoring(Scene& scene, f64 seconds);
+
+    // Live dynamic ripple simulator for `scene` (edit or play session), or null
+    // when no session exists. Lets the render bridge build its Gerstner field
+    // once per body and add the simulated ripple heightfield cheaply.
+    const CRXSH::Water::ShallowWaterSimulator* ActiveRipples(const Scene& scene) const;
+
     // --- Queries ---
     static bool IsPointExcluded(const Scene& scene, const Math::Vec3& point);
     static Entity FindWaterBody(const Scene& scene, const Math::Vec3& point,
@@ -83,6 +97,16 @@ private:
         std::unique_ptr<CRXSH::Water::ShallowWaterSimulator> ripples;
         std::unordered_map<u32, Math::Vec3> prevInteractionPositions;
     };
+
+    // Lazily builds a Session (ripple simulator centered on scene activity) for
+    // `scene` if one does not already exist.
+    Session& EnsureSession(Scene& scene);
+
+    // Advances the live ripple field and injects interaction wakes for moving
+    // entities. `usePhysics` chooses velocity source: rigid-body velocity in
+    // play, position-delta in the editor (no physics world).
+    void StepDynamics(Scene& scene, Session& session, f64 seconds, bool usePhysics);
+
     std::unordered_map<const Scene*, Session> m_sessions;
 };
 

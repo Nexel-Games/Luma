@@ -637,6 +637,14 @@ GpuTextureHandle MaterialSceneBridge::SetRuntimeTexture(const std::string& path,
     return entry.handle;
 }
 
+GpuTextureHandle MaterialSceneBridge::EnsureTexture(const std::string& path, SceneRenderer& renderer,
+                                                    const AssetPathResolver& paths, bool* srgb) {
+    if (path.empty()) return kInvalidHandle;
+    const TextureEntry& entry = SyncTexture(path, renderer, paths);
+    if (srgb) *srgb = entry.srgb;
+    return entry.failed ? kInvalidHandle : entry.handle;
+}
+
 const MaterialSceneBridge::TextureEntry& MaterialSceneBridge::SyncTexture(
     const std::string& path, SceneRenderer& renderer, const AssetPathResolver& paths) {
     auto [it, inserted] = m_textures.try_emplace(path);

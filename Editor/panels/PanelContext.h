@@ -280,6 +280,10 @@ struct PanelContext {
     std::function<void(const Math::Vec3& origin, const Math::Vec3& dir, const std::string& mesh)>
         onDropMesh;
     std::function<void()> onMeshDragEnd;
+    // A LumeX Effect dropped on the viewport along a world ray: assigned to the
+    // effect actor under the cursor, else placed as a new LumeX actor.
+    std::function<void(const Math::Vec3& origin, const Math::Vec3& dir, const std::string& effect)>
+        onDropLumeX;
     // A material dropped on the viewport along a world ray.
     std::function<void(const Math::Vec3& origin, const Math::Vec3& dir,
                        const std::string& materialPath)>
