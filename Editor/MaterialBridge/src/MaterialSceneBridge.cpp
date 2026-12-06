@@ -485,7 +485,20 @@ void MaterialSceneBridge::SyncMaterial(const std::string& path, SceneRenderer& r
         entry.preshader = std::move(build.preshader);
         entry.layout = std::move(build.layout);
         const CompiledMaterialGpu& g = build.gpu;
-        if (texturesChanged || g.rayAlbedo.x != entry.gpu.rayAlbedo.x || g.rayAlbedo.y != entry.gpu.rayAlbedo.y || g.rayAlbedo.z != entry.gpu.rayAlbedo.z || g.opacityMaskClip != entry.gpu.opacityMaskClip || g.twoSided != entry.gpu.twoSided) {
+        // Per-material state derived from parameters (ray-tracing albedo,
+        // particle shading) lives outside the parameter block: it travels via
+        // UpdateMaterial's same-shaders path (no pipelines).
+        const auto vec4Differs = [](const Math::Vec4& a, const Math::Vec4& b) {
+            return a.x != b.x || a.y != b.y || a.z != b.z || a.w != b.w;
+        };
+        const GpuParticleMaterialParams& pa = g.particleParams;
+        const GpuParticleMaterialParams& pb = entry.gpu.particleParams;
+        const bool particleChanged = vec4Differs(pa.baseColor, pb.baseColor) || vec4Differs(pa.emissive, pb.emissive) ||
+                                     pa.roughness != pb.roughness || pa.metallic != pb.metallic ||
+                                     pa.density != pb.density || pa.absorption != pb.absorption ||
+                                     pa.scattering != pb.scattering || pa.anisotropy != pb.anisotropy ||
+                                     pa.isVolumeDomain != pb.isVolumeDomain;
+        if (texturesChanged || particleChanged || g.rayAlbedo.x != entry.gpu.rayAlbedo.x || g.rayAlbedo.y != entry.gpu.rayAlbedo.y || g.rayAlbedo.z != entry.gpu.rayAlbedo.z || g.opacityMaskClip != entry.gpu.opacityMaskClip || g.twoSided != entry.gpu.twoSided) {
             build.gpu.passes = entry.gpu.passes;
             build.gpu.shaderKey = entry.gpu.shaderKey;
             entry.gpu = build.gpu;
