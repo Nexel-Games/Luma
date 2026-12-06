@@ -1,6 +1,8 @@
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include "Luma/Graphics/GraphicsSettings.h"
 #include "Luma/Profiling/FrameLimiter.h"
 #include <string>
@@ -18,8 +20,11 @@
 #include "Luma/RHI/Renderer.h"
 #include "Luma/RHI/VulkanRenderer.h"
 #include "Luma/Asset/AssetPath.h"
+#include "Luma/Packaging/BootConfig.h"
+#include "Luma/Platform/Process.h"
 #include "Luma/Plugins/ModuleManager.h"
 #include "Luma/Plugins/PluginManager.h"
+#include "Luma/Project/Project.h"
 #include "Luma/Scene/ComponentRegistry.h"
 #include "Luma/Scene/SceneSystems.h"
 #include "Luma/VFS/Path.h"
@@ -57,6 +62,31 @@ Config LoadEngineConfig() {
 int main(int argc, char** argv) {
     Log::Init(LogLevel::Trace);
 
+    // Packaged build: when launched with no --project, a cooked boot manifest
+    // (LumaBoot.json) next to the exe makes this a standalone game. Pin the
+    // engine root to the exe directory BEFORE the VFS bootstraps, so Engine/,
+    // Config/ and Content/ mount from the package instead of a source tree.
+    std::optional<Packaging::BootConfig> bootConfig;
+    std::filesystem::path bootProjectFile;
+    if (argc == 1) {
+        const std::filesystem::path exeDir = Luma::ExecutablePath().parent_path();
+        const std::filesystem::path manifest = exeDir / Packaging::kBootManifestName;
+        if (std::filesystem::is_regular_file(manifest)) {
+            std::string bootErr;
+            bootConfig = Packaging::ReadBootConfigFile(manifest, &bootErr);
+            if (bootConfig) {
+                bootProjectFile = exeDir / bootConfig->project;
+#if defined(_WIN32)
+                _putenv_s("LUMA_ENGINE_ROOT", exeDir.string().c_str());
+#else
+                setenv("LUMA_ENGINE_ROOT", exeDir.string().c_str(), 1);
+#endif
+            } else {
+                LUMA_LOG_ERROR("Boot", "invalid boot manifest ({}); ignoring", bootErr);
+            }
+        }
+    }
+
     // Touch the VFS first so it mounts Engine/ before anything else needs it.
     auto& vfs = Luma::VFS::VFS::Global();
     LUMA_LOG_INFO("Boot", "engine root: {}",
@@ -84,6 +114,22 @@ int main(int argc, char** argv) {
         std::string error;
         if (!Graphics::LoadFromConfigDir(root / "Config", graphics, &error))
             LUMA_LOG_WARN("Graphics", "{}", error);
+    } else if (bootConfig && !bootProjectFile.empty()) {
+        // Standalone game: mount the cooked project and load its graphics config.
+        const auto root =
+            VFS::ProjectRootFromFile(std::filesystem::absolute(bootProjectFile));
+        vfs.Mount(VFS::Root::Project, root);
+        std::string gfxError;
+        if (!Graphics::LoadFromConfigDir(root / "Config", graphics, &gfxError))
+            LUMA_LOG_WARN("Graphics", "{}", gfxError);
+        std::string projError;
+        if (auto proj = Project::Load(bootProjectFile, &projError)) {
+            LUMA_LOG_INFO("Boot", "packaged project '{}'; startup scene: {}", proj->Name(),
+                          proj->StartupScenePath().string());
+        } else {
+            LUMA_LOG_ERROR("Boot", "cannot load packaged project {}: {}",
+                           bootProjectFile.string(), projError);
+        }
     }
 
     Plugins::PluginManager plugins(Plugins::CompiledPluginTable::Global());
@@ -136,7 +182,7 @@ int main(int argc, char** argv) {
 
     RendererConfig rendererConfig;
     rendererConfig.appName = spec.name;
-    if (argc == 1) graphics.display.vsync = cfg.GetBool("Window.vsync", true);
+    if (argc == 1 && !bootConfig) graphics.display.vsync = cfg.GetBool("Window.vsync", true);
     rendererConfig.presentMode = Graphics::EffectivePresentMode(graphics.display);
     rendererConfig.maxAnisotropy = graphics.rendering.maxAnisotropy;
     rendererConfig.textureMipBias = graphics.rendering.textureMipBias;

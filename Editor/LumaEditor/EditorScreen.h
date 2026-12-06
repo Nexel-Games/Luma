@@ -240,6 +240,13 @@ private:
     void OnAssetFileChanged(const std::filesystem::path& file);
     void DrawClosePrompt(Slate::Context& ui);
 
+    // File ▸ Package Project — cook the project into a standalone build.
+    void DrawPackagePrompt(Slate::Context& ui);
+    void PackageProjectNow();
+    // Loads packaging defaults from the project's Config/Packaging.json (written
+    // by the Project Settings "Packaging" page) into the dialog state.
+    void LoadPackagingDefaults();
+
     // Material Editor tabs (one per open asset).
     void OpenMaterialEditor(const std::string& assetPath);
     // Node-graph Material Editor / Material Instance Editor (graph assets).
@@ -466,6 +473,15 @@ private:
     bool m_closeRequested = false;
     bool m_closeConfirmed = false;
     bool m_relaunch = false;
+
+    // Package Project dialog state.
+    bool m_packageRequested = false;
+    std::string m_packageOutputDir;
+    std::string m_packageConfig = "Development";
+    std::string m_packageStatus;
+    bool m_packageOk = false;
+    bool m_packageCookAllScenes = true;
+    std::vector<std::string> m_packageIncludedScenes;
 
 
     TextureHandle m_iconPlay = 0;
