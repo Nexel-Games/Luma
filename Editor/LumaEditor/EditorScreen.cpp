@@ -55,6 +55,7 @@
 #include "Luma/Scene/SceneSystems.h"
 #include "Luma/Scene/EntityTemplates.h"
 #include "Luma/VFS/VFS.h"
+#include "Luma/Packaging/Packaging.h"
 #include "Luma/Renderer/DeferredSceneView.h"
 #include "Luma/Rendering/Vulkan/VulkanDeferredRenderer.h"
 #pragma push_macro("RGB")
@@ -397,6 +398,127 @@ void EditorScreen::DrawClosePrompt(Slate::Context& ui) {
     } else if (ui.Button(id ^ 0xCA9Cull, cancelRect, "Cancel") || ui.ModalDismissed(id)) {
         m_closeRequested = false;
         m_relaunch = false;
+        ui.CloseModal();
+    }
+    ui.EndModal();
+}
+
+void EditorScreen::LoadPackagingDefaults() {
+    // Defaults; overlaid by Config/Packaging.json -> "Project.Packaging" when the
+    // Project Settings "Packaging" page has written it. Best-effort.
+    m_packageConfig = "Development";
+    m_packageCookAllScenes = true;
+    m_packageIncludedScenes.clear();
+    if (!m_project) return;
+
+    const std::filesystem::path file = m_project->ConfigDir() / "Packaging.json";
+    std::ifstream in(file, std::ios::binary);
+    if (!in) return;
+    std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    auto doc = ParseJson(text);
+    if (!doc) return;
+    const SerialValue* section = doc->Find("Project.Packaging");
+    if (!section) return;
+    if (const SerialValue* v = section->Find("outputDir")) {
+        std::string dir = v->AsString();
+        if (!dir.empty()) m_packageOutputDir = dir;
+    }
+    if (const SerialValue* v = section->Find("configName")) {
+        std::string cfg = v->AsString();
+        if (!cfg.empty()) m_packageConfig = cfg;
+    }
+    if (const SerialValue* v = section->Find("cookAllScenes")) m_packageCookAllScenes = v->AsBool(true);
+    if (const SerialValue* v = section->Find("includedScenes"); v && v->IsArray()) {
+        for (const SerialValue& s : v->Elements())
+            if (s.IsString()) m_packageIncludedScenes.push_back(s.AsString());
+    }
+}
+
+void EditorScreen::PackageProjectNow() {
+    if (!m_project) {
+        m_packageStatus = "No project is open.";
+        m_packageOk = false;
+        return;
+    }
+    if (m_packageOutputDir.empty()) {
+        m_packageStatus = "Choose an output folder first.";
+        m_packageOk = false;
+        return;
+    }
+
+    Packaging::PackageOptions opts;
+    opts.projectFile = m_project->ProjectFile();
+    opts.outputDir = std::filesystem::path(m_packageOutputDir);
+    opts.configName = m_packageConfig;
+    opts.cookAllScenes = m_packageCookAllScenes;
+    opts.includedScenes = m_packageIncludedScenes;
+    opts.runtimeExe = Luma::ExecutablePath().parent_path() / "LumaEngine.exe";
+    opts.engineRoot = VFS::DetectEngineRoot();
+    opts.enabledPlugins = m_plugins.LoadableDescriptors();
+
+    std::string err;
+    Packaging::PackageResult result;
+    if (Packaging::PackageProject(*m_project, opts, &result, &err)) {
+        m_packageOk = true;
+        m_packageStatus = "Packaged " + std::to_string(result.fileCount) + " files (" +
+                          std::to_string(result.totalBytes / 1024) + " KiB) to " +
+                          result.outputDir.string();
+        LUMA_USER_INFO("Package", "{}", m_packageStatus);
+    } else {
+        m_packageOk = false;
+        m_packageStatus = "Failed: " + err;
+        LUMA_USER_ERROR("Package", "packaging failed: {}", err);
+    }
+}
+
+void EditorScreen::DrawPackagePrompt(Slate::Context& ui) {
+    if (!m_packageRequested) return;
+    const u64 id = Slate::Context::ID("editor.package");
+    Slate::Theme& t = ui.theme();
+    const Rect content = ui.BeginModal(id, "Package Project", {600.0f, 240.0f});
+
+    f32 y = content.y;
+    ui.Label({content.x, y},
+             "Cook \"" + (m_project ? m_project->Name() : std::string("project")) +
+                 "\" into a standalone, runnable build.",
+             Color::RGBA(255, 255, 255, 255));
+    y += 30.0f;
+
+    ui.Label({content.x, y + 4.0f}, "Output folder", t.textDim);
+    y += 24.0f;
+    const Rect dirRect{content.x, y, content.Right() - content.x, 26.0f};
+    ui.TextField(id ^ 0x0D15ull, dirRect, m_packageOutputDir);
+    y += 40.0f;
+
+    ui.Label({content.x, y + 4.0f}, "Configuration", t.textDim);
+    const f32 cbw = 130.0f, cbh = 26.0f, cgap = 8.0f;
+    const Rect devRect{content.x + 120.0f, y, cbw, cbh};
+    const Rect shipRect{devRect.Right() + cgap, y, cbw, cbh};
+    const bool devSel = m_packageConfig != "Shipping";
+    if (devSel ? ui.PrimaryButton(id ^ 0xDE11ull, devRect, "Development")
+               : ui.Button(id ^ 0xDE11ull, devRect, "Development")) {
+        m_packageConfig = "Development";
+    }
+    if (!devSel ? ui.PrimaryButton(id ^ 0x5417ull, shipRect, "Shipping")
+                : ui.Button(id ^ 0x5417ull, shipRect, "Shipping")) {
+        m_packageConfig = "Shipping";
+    }
+    y += 40.0f;
+
+    if (!m_packageStatus.empty()) {
+        ui.Label({content.x, y}, m_packageStatus,
+                 m_packageOk ? t.textDim : Color::RGBA(230, 120, 120, 255));
+    }
+
+    const f32 bw = 120.0f, bh = Slate::Context::kModalButtonH, gap = 8.0f;
+    const f32 by = content.Bottom() + t.space.lg + (Slate::Context::kModalFooterH - bh) * 0.5f;
+    const Rect packRect{content.Right() - bw, by, bw, bh};
+    const Rect closeRect{packRect.x - bw - gap, by, bw, bh};
+    if (ui.PrimaryButton(id ^ 0x9AC5ull, packRect, m_packageOk ? "Package Again" : "Package")) {
+        PackageProjectNow();
+    } else if (ui.Button(id ^ 0xC105ull, closeRect, m_packageOk ? "Done" : "Cancel") ||
+               ui.ModalDismissed(id)) {
+        m_packageRequested = false;
         ui.CloseModal();
     }
     ui.EndModal();
@@ -1854,6 +1976,25 @@ void EditorScreen::RegisterEditorUi() {
         e.isEnabled = hasProject;
         reg.Add(menus.RegisterEntry(std::move(e)));
     }
+    {
+        MenuEntryDesc e = entry("File.PackageProject", "File", "Project", "Package Project...",
+                                "Browse", 110, [this] {
+                                    if (!m_project) return;
+                                    m_packageStatus.clear();
+                                    m_packageOk = false;
+                                    LoadPackagingDefaults();
+                                    if (m_packageOutputDir.empty()) {
+                                        m_packageOutputDir =
+                                            (m_project->RootDir().parent_path() /
+                                             (m_project->Name() + "_Package"))
+                                                .string();
+                                    }
+                                    m_packageRequested = true;
+                                });
+        e.tooltip = "Cook this project into a standalone, runnable build.";
+        e.isEnabled = [this] { return m_project.has_value() && !m_runner.PlayScene(); };
+        reg.Add(menus.RegisterEntry(std::move(e)));
+    }
     // Cut / Copy keep one-per-scene holders (e.g. the Environment) in the scene.
     auto canCopySelection = [this] {
         return ActiveScene().IsValid(m_selected) && !OnePerSceneComponentOf(ActiveScene(), m_selected);
@@ -2757,6 +2898,7 @@ void EditorScreen::Draw(Slate::Context& ui, f32 width, f32 height) {
     if (m_tasks) m_backgroundTasks.DrawPanel(ui, *m_tasks);
     DrawMaterialEditorClosePrompt(ui);
     DrawClosePrompt(ui);
+    DrawPackagePrompt(ui);
     if (m_importDialog.IsOpen()) {
         OnImportDialog(m_importDialog.Draw(ui, width, height));
     }
