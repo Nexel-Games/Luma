@@ -244,4 +244,75 @@ const TypeInfo<PostProcessComponent>& GetTypeInfo<PostProcessComponent>() {
     return info;
 }
 
+template <>
+const TypeInfo<RigidBodyComponent>& GetTypeInfo<RigidBodyComponent>() {
+    static const TypeInfo<RigidBodyComponent> info = [] {
+        TypeBuilder<RigidBodyComponent> b("RigidBody");
+        b.Property("bodyType", &RigidBodyComponent::bodyType)
+            .Category("Body")
+            .DisplayName("Body Type")
+            .Enum({"Static", "Dynamic", "Kinematic"});
+        b.Property("mass", &RigidBodyComponent::mass).Category("Body").Range(0.0, 10000.0);
+        b.Property("useGravity", &RigidBodyComponent::useGravity).Category("Body");
+        b.Property("gravityScale", &RigidBodyComponent::gravityScale)
+            .Category("Body")
+            .Range(0.0, 10.0);
+        b.Property("linearDamping", &RigidBodyComponent::linearDamping)
+            .Category("Damping")
+            .Range(0.0, 10.0);
+        b.Property("angularDamping", &RigidBodyComponent::angularDamping)
+            .Category("Damping")
+            .Range(0.0, 10.0);
+        b.Property("initialLinearVelocity", &RigidBodyComponent::initialLinearVelocity)
+            .Category("Initial Velocity");
+        b.Property("initialAngularVelocity", &RigidBodyComponent::initialAngularVelocity)
+            .Category("Initial Velocity");
+        b.Property("freezePositionX", &RigidBodyComponent::freezePositionX).Category("Constraints");
+        b.Property("freezePositionY", &RigidBodyComponent::freezePositionY).Category("Constraints");
+        b.Property("freezePositionZ", &RigidBodyComponent::freezePositionZ).Category("Constraints");
+        b.Property("freezeRotationX", &RigidBodyComponent::freezeRotationX).Category("Constraints");
+        b.Property("freezeRotationY", &RigidBodyComponent::freezeRotationY).Category("Constraints");
+        b.Property("freezeRotationZ", &RigidBodyComponent::freezeRotationZ).Category("Constraints");
+        return b.Build();
+    }();
+    return info;
+}
+
+template <>
+const TypeInfo<ColliderComponent>& GetTypeInfo<ColliderComponent>() {
+    static const TypeInfo<ColliderComponent> info = [] {
+        TypeBuilder<ColliderComponent> b("Collider");
+        b.Property("shape", &ColliderComponent::shape)
+            .Category("Shape")
+            .Enum({"Box", "Sphere", "Capsule", "Convex"});
+        b.Property("halfExtents", &ColliderComponent::halfExtents)
+            .Category("Shape")
+            .Tooltip("Box half extents on each local axis.");
+        b.Property("radius", &ColliderComponent::radius)
+            .Category("Shape")
+            .Range(0.0, 1000.0)
+            .Tooltip("Sphere/Capsule radius.");
+        b.Property("halfHeight", &ColliderComponent::halfHeight)
+            .Category("Shape")
+            .Range(0.0, 1000.0)
+            .Tooltip("Capsule segment half length along local Y.");
+        b.Property("offset", &ColliderComponent::offset)
+            .Category("Shape")
+            .Tooltip("Shape offset from the entity origin.");
+        b.Property("convexPoints", &ColliderComponent::convexPoints)
+            .Category("Shape")
+            .Tooltip("Convex hull vertices (local space). Empty uses the box corners.");
+        b.Property("friction", &ColliderComponent::friction)
+            .Category("Material")
+            .Range(0.0, 2.0);
+        b.Property("restitution", &ColliderComponent::restitution)
+            .Category("Material")
+            .Range(0.0, 1.0)
+            .Tooltip("Bounciness: 0 = inelastic, 1 = fully elastic.");
+        b.Property("isTrigger", &ColliderComponent::isTrigger).Category("Material");
+        return b.Build();
+    }();
+    return info;
+}
+
 }  // namespace Luma

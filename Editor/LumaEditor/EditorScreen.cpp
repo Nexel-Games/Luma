@@ -53,6 +53,7 @@
 #include "Luma/Scene/SceneSerializer.h"
 #include "Luma/Scene/ComponentRegistry.h"
 #include "Luma/Scene/SceneSystems.h"
+#include "Luma/CRXSH/PhysicsSystem.h"
 #include "Luma/Scene/EntityTemplates.h"
 #include "Luma/VFS/VFS.h"
 #include "Luma/Renderer/DeferredSceneView.h"
@@ -149,6 +150,7 @@ EditorScreen::EditorScreen(const std::filesystem::path& projectFile)
             pluginRoots.push_back(vfs.RootPath(VFS::Root::Engine).parent_path() / "Plugins");
         }
         if (m_project) pluginRoots.push_back(m_project->RootDir() / "Plugins");
+        Luma::EnsureCrxshPhysics();  // register the CRXSH physics scene system
         Plugins::PluginHostServices host;
         host.components = &Components();
         host.sceneSystems = &SceneSystems();

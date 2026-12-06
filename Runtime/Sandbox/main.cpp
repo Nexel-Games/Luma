@@ -22,6 +22,7 @@
 #include "Luma/Plugins/PluginManager.h"
 #include "Luma/Scene/ComponentRegistry.h"
 #include "Luma/Scene/SceneSystems.h"
+#include "Luma/CRXSH/PhysicsSystem.h"
 #include "Luma/VFS/Path.h"
 #include "Luma/VFS/VFS.h"
 
@@ -105,6 +106,7 @@ int main(int argc, char** argv) {
                 assetPaths.SetEngineRoot(*real);
             }
         }
+        Luma::EnsureCrxshPhysics();  // register the CRXSH physics scene system
         Plugins::PluginHostServices host;
         host.components = &Components();
         host.sceneSystems = &SceneSystems();
