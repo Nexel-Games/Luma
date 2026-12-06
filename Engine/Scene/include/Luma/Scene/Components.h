@@ -247,4 +247,59 @@ struct PostProcessComponent {
     f32 lensFlaresThreshold = 5.0f; // brightness threshold
 };
 
+// --- Physics -------------------------------------------------------------------
+// Authoring data for the CRXSH physics runtime. These are plain data: the
+// physics scene system (Engine/CRXSH) reads them at play start, builds a world,
+// steps it, and writes poses back to the Transform. Keeping them here (rather
+// than in the physics module) lets them register like any other built-in
+// component without the Scene module depending on the physics engine.
+
+enum class PhysicsBodyType : u8 {
+    Static,     // never moves (infinite mass) — the world geometry
+    Dynamic,    // fully simulated: gravity, collisions, forces
+    Kinematic,  // moved only by its transform/velocity; pushes dynamics
+};
+
+// A rigid body. Requires a Collider on the same entity to take part in
+// collisions. Without a RigidBody, a Collider acts as a static body.
+struct RigidBodyComponent {
+    PhysicsBodyType bodyType = PhysicsBodyType::Dynamic;
+    f32 mass = 1.0f;                 // kg (used for Dynamic bodies)
+    f32 linearDamping = 0.01f;       // velocity decay per second
+    f32 angularDamping = 0.05f;
+    f32 gravityScale = 1.0f;         // multiplies world gravity
+    bool useGravity = true;
+
+    // Initial velocities applied when play begins (world space).
+    Math::Vec3 initialLinearVelocity{0.0f, 0.0f, 0.0f};
+    Math::Vec3 initialAngularVelocity{0.0f, 0.0f, 0.0f};
+
+    // Degrees of freedom to lock (world axes).
+    bool freezePositionX = false, freezePositionY = false, freezePositionZ = false;
+    bool freezeRotationX = false, freezeRotationY = false, freezeRotationZ = false;
+};
+
+enum class ColliderShape : u8 { Box, Sphere, Capsule, Convex };
+
+// A collision shape attached to an entity. Shape dimensions are in local space
+// and scaled by the entity's Transform scale at play start.
+struct ColliderComponent {
+    ColliderShape shape = ColliderShape::Box;
+
+    Math::Vec3 halfExtents{0.5f, 0.5f, 0.5f};  // Box
+    f32 radius = 0.5f;                          // Sphere / Capsule
+    f32 halfHeight = 0.5f;                      // Capsule (segment half length, +/-Y)
+    Math::Vec3 offset{0.0f, 0.0f, 0.0f};        // shape offset from the entity origin
+
+    // Convex hull vertices in local space (Convex shape). Empty => the physics
+    // system falls back to the halfExtents box corners.
+    std::vector<Math::Vec3> convexPoints;
+
+    // Contact material.
+    f32 friction = 0.5f;      // 0 = frictionless
+    f32 restitution = 0.0f;   // 0 = inelastic, 1 = fully elastic bounce
+
+    bool isTrigger = false;   // reports overlaps without solving contacts
+};
+
 }  // namespace Luma

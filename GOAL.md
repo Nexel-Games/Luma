@@ -425,15 +425,26 @@ Event-based input exists (`Event.h`/`Events.h`, Slate consumes it). No action ma
   input contexts don't collide.
 - **Log:** _raw events done; action-mapping layer pending._
 
-### 3.4 Physics (abstraction + backend)  ·  🔲 TODO
-- [ ] Physics abstraction (don't couple gameplay to one library)
-- [ ] Integrate a backend (e.g. Jolt) behind the abstraction
-- [ ] Rigid/static/dynamic bodies, colliders, character controller
-- [ ] Raycasts, overlap queries, triggers, constraints
-- [ ] Integrate with scene/entities; debug draw in viewport
-- **DoD:** a dynamic body falls onto static geometry; raycast hits report; character
-  controller moves; all visible via physics debug draw.
-- **Log:** _(pending)_
+### 3.4 Physics (CRXSH engine)  ·  🟡 PARTIAL  *(rigid-body core + ECS integration)*
+- [x] `Engine/CRXSH` — custom rigid-body engine (`Luma::CRXSH`), engine-agnostic
+      core (depends only on `Luma::Math`): static/dynamic/kinematic bodies,
+      box/sphere/capsule/convex colliders, sort-and-sweep broadphase, analytic +
+      GJK/EPA narrowphase, sequential-impulse contact solver (friction,
+      restitution, Baumgarte, warm starting), gravity, sleeping, DOF constraints.
+- [x] `RigidBodyComponent` + `ColliderComponent` (reflected, serialized,
+      Inspector, registered under "Physics").
+- [x] Physics scene system (`ISceneSystem::FixedUpdate`), isolated per play
+      session, steps the world and writes poses back to `Transform`. Bound to a
+      `Luma::PhysicsSettings` config (gravity/iterations/sleeping).
+- [x] Tests under `Tests/CRXSH` for collision, GJK/EPA, inertia and the solver
+      (falling box rests on static ground; restitution bounce).
+- [ ] Raycasts, overlap queries, triggers (flagged, not yet solved), constraints
+      (joints), character controller.
+- [ ] Mesh-derived convex hulls from mesh assets; physics debug draw in viewport.
+- **DoD (met for core):** a dynamic body falls onto static geometry and rests,
+  observable in the editor viewport on Play.
+- **Log:** CRXSH rigid-body engine + ECS physics integration landed (box/sphere/
+  capsule/convex, SI solver, per-session worlds).
 
 ### 3.5 Audio  ·  🟡 PARTIAL  *(decode + editor preview only)*
 - [x] `Engine/Audio` (`Luma::Audio`, miniaudio): WAV/MP3 decode, waveform peaks, one-shot

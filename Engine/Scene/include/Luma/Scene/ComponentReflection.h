@@ -72,6 +72,25 @@ struct SerialTraits<std::vector<PostProcessMaterial>> {
     }
 };
 
+// std::vector<Math::Vec3> <-> JSON array of [x, y, z] arrays (convex points).
+template <>
+struct SerialTraits<std::vector<Math::Vec3>> {
+    static SerialValue Write(const std::vector<Math::Vec3>& v) {
+        SerialValue a = SerialValue::MakeArray();
+        for (const Math::Vec3& p : v) a.PushBack(SerialTraits<Math::Vec3>::Write(p));
+        return a;
+    }
+    static void Read(const SerialValue& s, std::vector<Math::Vec3>& v) {
+        if (!s.IsArray()) return;
+        v.clear();
+        for (const SerialValue& e : s.Elements()) {
+            Math::Vec3 p;
+            SerialTraits<Math::Vec3>::Read(e, p);
+            v.push_back(p);
+        }
+    }
+};
+
 // Per-component descriptors (defined in ComponentReflection.cpp).
 template <>
 const TypeInfo<NameComponent>& GetTypeInfo<NameComponent>();
@@ -87,5 +106,9 @@ template <>
 const TypeInfo<EnvironmentComponent>& GetTypeInfo<EnvironmentComponent>();
 template <>
 const TypeInfo<PostProcessComponent>& GetTypeInfo<PostProcessComponent>();
+template <>
+const TypeInfo<RigidBodyComponent>& GetTypeInfo<RigidBodyComponent>();
+template <>
+const TypeInfo<ColliderComponent>& GetTypeInfo<ColliderComponent>();
 
 }  // namespace Luma
