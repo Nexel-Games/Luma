@@ -5500,12 +5500,43 @@ void EditorScreen::BuildProMeshOverlays() {
                          index) != m_proMeshSelection.vertices.end();
     };
 
+    // Front-face culling for the wireframe and vertex handles: an edge or vertex
+    // is drawn only when it touches a face that faces the camera, so the far
+    // side's edges and points do not show through the solid object. (These are
+    // overlay lines, always on top, so depth-testing them against the surface
+    // they lie on would z-fight -- culling by facing avoids that entirely.)
+    const Math::Mat4 invViewCull = Math::Inverse(m_view);
+    const Math::Vec3 eye{invViewCull.m[12], invViewCull.m[13], invViewCull.m[14]};
+    auto worldDir = [&](const Math::Vec3& n) {
+        return Math::Vec3{model.m[0] * n.x + model.m[4] * n.y + model.m[8] * n.z,
+                          model.m[1] * n.x + model.m[5] * n.y + model.m[9] * n.z,
+                          model.m[2] * n.x + model.m[6] * n.y + model.m[10] * n.z};
+    };
+    auto frontFace = [&](u32 f) -> bool {
+        if (f >= mesh.faces.size() || mesh.faces[f].vertices.empty()) return false;
+        const Math::Vec3 n = worldDir(mesh.FaceNormal(f));
+        const Math::Vec3 p = ProMeshTransformPoint(model, mesh.positions[mesh.faces[f].vertices[0]]);
+        return Math::Dot(n, eye - p) > 0.0f;
+    };
+    auto edgeVisible = [&](const auto& e) -> bool {
+        for (u32 f : e.faces)
+            if (frontFace(f)) return true;
+        return e.faces.empty();  // orphan edge: no face to judge by, so show it
+    };
+    auto vertexVisible = [&](u32 i) -> bool {
+        if (i >= adjacency.vertexFaces.size()) return true;
+        for (u32 f : adjacency.vertexFaces[i])
+            if (frontFace(f)) return true;
+        return false;
+    };
+
     if (comp->showWireframe) {
         for (u32 i = 0; i < adjacency.edges.size(); ++i) {
             const auto& edge = adjacency.edges[i];
+            const bool on = selectedEdge(i);
+            if (!on && !edgeVisible(edge)) continue;  // hide far-side edges
             const Math::Vec3 a = ProMeshTransformPoint(model, mesh.positions[edge.key.a]);
             const Math::Vec3 b = ProMeshTransformPoint(model, mesh.positions[edge.key.b]);
-            const bool on = selectedEdge(i);
             m_overlayLines.push_back({a, on ? selectedColor : edgeColor});
             m_overlayLines.push_back({b, on ? selectedColor : edgeColor});
         }
@@ -5534,26 +5565,36 @@ void EditorScreen::BuildProMeshOverlays() {
             Math::Normalize(Vec3{invView.m[0], invView.m[1], invView.m[2]});
         const Math::Vec3 camUp =
             Math::Normalize(Vec3{invView.m[4], invView.m[5], invView.m[6]});
-        const f32 s = std::max(m_gizmoScale * 0.05f, 0.004f);
+        // Small dots: a vertex marker should mark the point, not swamp the mesh.
+        const f32 s = std::max(m_gizmoScale * 0.012f, 0.0015f);
         const Math::Vec3 vtxColor{0.96f, 0.60f, 0.16f};    // orange handle
         const Math::Vec3 vtxSelected{1.0f, 0.94f, 0.55f};  // bright highlight
         for (u32 i = 0; i < mesh.VertexCount(); ++i) {
+            if (!selectedVertex(i) && !vertexVisible(i)) continue;  // hide far-side points
             const Math::Vec3 p = ProMeshTransformPoint(model, mesh.positions[i]);
             const Math::Vec3 c = selectedVertex(i) ? vtxSelected : vtxColor;
             const Math::Vec3 r = camRight * s;
             const Math::Vec3 u = camUp * s;
             const Math::Vec3 q[4] = {p - r - u, p + r - u, p + r + u, p - r + u};
+            // Square outline plus both diagonals so the tiny marker reads as a
+            // filled dot rather than a hollow box.
             for (int e = 0; e < 4; ++e) {
                 m_overlayLines.push_back({q[e], c});
                 m_overlayLines.push_back({q[(e + 1) % 4], c});
             }
+            m_overlayLines.push_back({q[0], c});
+            m_overlayLines.push_back({q[2], c});
+            m_overlayLines.push_back({q[1], c});
+            m_overlayLines.push_back({q[3], c});
         }
     }
 
-    // Geometry transform gizmo at the selection pivot.
+    // Geometry transform gizmo at the selection pivot. Hidden while an
+    // interactive tool (e.g. Extrude) is live: that flow is pick-faces then
+    // Done, with no transform gizmo to confuse it.
     const auto mode = m_proMeshPanel.SelectionMode();
     const bool hasSelection = mode == ProMesh::SelectionMode::Object || !m_proMeshSelection.Empty();
-    if (hasSelection && !m_proMeshDragging) {
+    if (hasSelection && !m_proMeshDragging && !m_pmToolMode) {
         std::vector<u32> vertices;
         ProMeshSelectionVertices(mesh, adjacency, mode, m_proMeshSelection, vertices);
         const Math::Vec3 localPivot = ProMesh::SelectionPivot(mesh, vertices);
