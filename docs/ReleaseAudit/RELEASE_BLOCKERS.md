@@ -1,5 +1,7 @@
 # Luma Engine — Beta Release Blockers
 
+> **⚠️ SUPERSEDED / HISTORICAL — reconciled 2026-12-06.** Frozen snapshot of revision `bee080c4` (`feature/lighting-foundation`, audited 2026-11-30). It predates XGraph gameplay scripting, the standalone-runtime scene-load path, and the `Engine/Packaging` cook/stage pipeline; claims such as "XGraph absent", "no gameplay scripting", and packaging "deferred/blocked" are no longer true on `main`. **Current source of truth:** [`PUBLIC_BETA_ROADMAP.md`](PUBLIC_BETA_ROADMAP.md) for beta status and [`Task-Dos/GOAL.md`](../../Task-Dos/GOAL.md) for per-subsystem progress. Kept for historical reference only — do not plan against it.
+
 Only **verified or clearly-evidenced** items that block an approved 1.0 Beta. Revision `bee080c4`. Note: this branch is mid-feature; evaluate blockers against `main` for the actual release cut.
 
 ## Confirmed blockers (evidence in-hand)

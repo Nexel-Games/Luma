@@ -86,6 +86,8 @@ Config/, Content/, Scripts/, cmake/, docs/
 > shadows/sky) plus early **M4/M5/M6** (ECS, Slate docking, editor panels, project
 > browser) already exist. This tracker supersedes the old M0–M7 roadmap.
 
+> **Status reconciliation (2026-12-06, source audit).** Several markers below are stale — the code is ahead of them. Implemented-in-code since last update (treat as 🟡 PARTIAL pending build/runtime verification, not ✅): **3.6 Animation** (skeletal import, retargeting, LABG state machines, blend spaces, root motion), **5.8 Play/Simulation** (`SceneRunner` begin/tick/pause/step with authoring-scene isolation), **5.4 Content Browser** (folder tree + asset grid, thumbnails, drag-drop, import), **2.7 Camera** (play renders through the primary `CameraComponent`), **3.3 Input** (action maps + rebinding authored; keyboard/mouse wired into PIE), **3.4 Physics** (raycasts, triggers, kinematic character controller, joints), and **AI & Navigation** (uniform grid + A\* with obstacles/links/agents — not a navmesh). Still genuinely missing/weak: a runtime **audio** engine, **gamepad / `InputInstance` dispatch in play**, arbitrary **mesh/convex physics colliders** (CRXSH terrain-heightfield collision is implemented but uncommitted), and a **world-rendering standalone runtime** (8.1). The three clearest section markers (3.6, 5.4, 5.8) are updated below; the rest are listed here rather than re-editing every box. Beta-gating source of truth: `docs/ReleaseAudit/PUBLIC_BETA_ROADMAP.md`.
+
 ---
 ---
 
@@ -455,7 +457,7 @@ Event-based input exists (`Event.h`/`Events.h`, Slate consumes it). No action ma
 - **DoD:** a positioned sound attenuates/pans with the listener; a music bus controls volume.
 - **Log:** _(pending)_
 
-### 3.6 Animation  ·  🔲 TODO
+### 3.6 Animation  ·  🟡 PARTIAL  *(implemented in code 2026-12; runtime/packaged parity unverified)*
 - [ ] Skeletal animation (skinning path in the renderer 2.5)
 - [ ] Animation clips, graphs, state machines, blend trees
 - [ ] Retargeting + animation events architecture
@@ -602,7 +604,7 @@ Shows selected entity's components; colored X/Y/Z transform fields.
       slots (thumbnail, searchable combo, Use Selected / Browse / Reset, double-click opens)
 - **Log:** _transform editing done; spin boxes + material slots 2026-11-20; reflection-driven UI pending (needs 1.9)._
 
-### 5.4 Content Browser  ·  🔲 TODO
+### 5.4 Content Browser  ·  🟡 PARTIAL  *(implemented in code; see 5.6 import pipeline)*
 - [ ] Folder tree + asset grid/list; thumbnails; search/filter/sort
 - [ ] Drag-and-drop into scene/inspector; import; rename/delete/duplicate; asset preview
 - [ ] Backed by the Asset Registry (5.6)
@@ -657,7 +659,7 @@ Editor references a console; core Log exists.
 - **DoD:** move/rotate/scale with axis locks and snapping in world or local space.
 - **Log:** _translate done; rotate/scale/snapping pending._
 
-### 5.8 Play / Simulation System  ·  🔲 TODO
+### 5.8 Play / Simulation System  ·  🟡 PARTIAL  *(SceneRunner play/pause/stop/step + scene isolation in code)*
 - [ ] Edit / Play / Simulate modes; Play/Pause/Stop/Step controls
 - [ ] Runtime state isolated from authoring scene (3.1 tie-in)
 - **DoD:** press Play → game ticks (physics/input/anim); Stop → authored scene restored.
