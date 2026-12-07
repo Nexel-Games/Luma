@@ -4969,7 +4969,11 @@ void EditorScreen::ProMeshPlaceDrop(const Math::Vec3& origin, const Math::Vec3& 
     if (comp.mesh.materials.empty()) comp.mesh.materials.push_back("");
     comp.mesh.Touch();
     // CreateEntity already adds a TransformComponent; re-emplacing would assert.
-    scene.Registry().get<TransformComponent>(e).position = m_pmPlaceHover;
+    // Rest the primitive's base on the hit surface instead of burying its centre.
+    Math::Vec3 pos = m_pmPlaceHover;
+    const ProMesh::MeshBounds pb = ProMesh::PrimitiveBounds(kind, params);
+    if (pb.valid) pos.y -= pb.min.y;
+    scene.Registry().get<TransformComponent>(e).position = pos;
     SelectOnly(e);
     m_proMeshTarget = e;
     m_pmPlacePending = e;
@@ -5373,7 +5377,8 @@ void EditorScreen::BuildProMeshOverlays() {
     if (m_pmPlaceArmed && m_pmPlaceHoverValid) {
         const ProMesh::MeshBounds b =
             ProMesh::PrimitiveBounds(m_pmPlaceKind, ProMesh::DefaultPrimitiveParams(m_pmPlaceKind));
-        const Vec3 o = m_pmPlaceHover;
+        Vec3 o = m_pmPlaceHover;
+        o.y -= b.min.y;  // rest the base on the surface, matching the drop
         const Vec3 mn = o + b.min;
         const Vec3 mx = o + b.max;
         const Vec3 ghost{0.98f, 0.78f, 0.22f};
@@ -5399,7 +5404,6 @@ void EditorScreen::BuildProMeshOverlays() {
     const ProMesh::MeshAdjacency adjacency = ProMesh::BuildAdjacency(mesh);
 
     const Math::Vec3 edgeColor{0.72f, 0.75f, 0.78f};
-    const Math::Vec3 vertexColor{0.35f, 0.78f, 1.0f};
     const Math::Vec3 selectedColor{1.0f, 0.55f, 0.1f};
 
     auto selectedEdge = [&](u32 index) {
@@ -5433,18 +5437,27 @@ void EditorScreen::BuildProMeshOverlays() {
         }
     }
     if (comp->showVertices) {
-        // A small screen-independent cross per vertex; keep it modest so large
-        // meshes stay readable.
-        const f32 s = std::max(m_gizmoScale * 0.06f, 0.005f);
+        // Camera-facing square handles (not 3D crosses): orange so they read as
+        // editable vertices, brighter when selected. Billboarded to the view so
+        // each stays a clean dot from any angle.
+        const Math::Mat4 invView = Math::Inverse(m_view);
+        const Math::Vec4 rr = invView * Math::Vec4{1.0f, 0.0f, 0.0f, 0.0f};
+        const Math::Vec4 uu = invView * Math::Vec4{0.0f, 1.0f, 0.0f, 0.0f};
+        const Math::Vec3 camRight = Math::Normalize(Vec3{rr.x, rr.y, rr.z});
+        const Math::Vec3 camUp = Math::Normalize(Vec3{uu.x, uu.y, uu.z});
+        const f32 s = std::max(m_gizmoScale * 0.05f, 0.004f);
+        const Math::Vec3 vtxColor{0.96f, 0.60f, 0.16f};    // orange handle
+        const Math::Vec3 vtxSelected{1.0f, 0.94f, 0.55f};  // bright highlight
         for (u32 i = 0; i < mesh.VertexCount(); ++i) {
             const Math::Vec3 p = ProMeshTransformPoint(model, mesh.positions[i]);
-            const Math::Vec3 c = selectedVertex(i) ? selectedColor : vertexColor;
-            m_overlayLines.push_back({p - Vec3{s, 0.0f, 0.0f}, c});
-            m_overlayLines.push_back({p + Vec3{s, 0.0f, 0.0f}, c});
-            m_overlayLines.push_back({p - Vec3{0.0f, s, 0.0f}, c});
-            m_overlayLines.push_back({p + Vec3{0.0f, s, 0.0f}, c});
-            m_overlayLines.push_back({p - Vec3{0.0f, 0.0f, s}, c});
-            m_overlayLines.push_back({p + Vec3{0.0f, 0.0f, s}, c});
+            const Math::Vec3 c = selectedVertex(i) ? vtxSelected : vtxColor;
+            const Math::Vec3 r = camRight * s;
+            const Math::Vec3 u = camUp * s;
+            const Math::Vec3 q[4] = {p - r - u, p + r - u, p + r + u, p - r + u};
+            for (int e = 0; e < 4; ++e) {
+                m_overlayLines.push_back({q[e], c});
+                m_overlayLines.push_back({q[(e + 1) % 4], c});
+            }
         }
     }
 
