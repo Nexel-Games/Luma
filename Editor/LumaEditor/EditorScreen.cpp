@@ -5525,11 +5525,15 @@ void EditorScreen::BuildProMeshOverlays() {
         // Camera-facing square handles (not 3D crosses): orange so they read as
         // editable vertices, brighter when selected. Billboarded to the view so
         // each stays a clean dot from any angle.
+        // Camera basis in world space = the first two columns of the inverse
+        // view (camera-to-world). The matrix is column-major flat storage, so
+        // column 0 is m[0..2] and column 1 is m[4..6]; translation lives in
+        // m[12..14] and is irrelevant for these direction vectors.
         const Math::Mat4 invView = Math::Inverse(m_view);
-        const Math::Vec4 rr = invView * Math::Vec4{1.0f, 0.0f, 0.0f, 0.0f};
-        const Math::Vec4 uu = invView * Math::Vec4{0.0f, 1.0f, 0.0f, 0.0f};
-        const Math::Vec3 camRight = Math::Normalize(Vec3{rr.x, rr.y, rr.z});
-        const Math::Vec3 camUp = Math::Normalize(Vec3{uu.x, uu.y, uu.z});
+        const Math::Vec3 camRight =
+            Math::Normalize(Vec3{invView.m[0], invView.m[1], invView.m[2]});
+        const Math::Vec3 camUp =
+            Math::Normalize(Vec3{invView.m[4], invView.m[5], invView.m[6]});
         const f32 s = std::max(m_gizmoScale * 0.05f, 0.004f);
         const Math::Vec3 vtxColor{0.96f, 0.60f, 0.16f};    // orange handle
         const Math::Vec3 vtxSelected{1.0f, 0.94f, 0.55f};  // bright highlight
