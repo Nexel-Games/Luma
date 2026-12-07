@@ -373,6 +373,18 @@ private:
     // Runs the panel's active tool on the target; one undoable step. `selection`
     // is converted to the operation's expected element kind.
     void ApplyProMeshTool();
+    // ProMesh interactive tool modes (Extrude, ...): enter the mode, pick the
+    // elements to act on, then confirm. Done applies as one undo step; Cancel /
+    // Esc exits without changes. Mirrors the Create placement confirm flow.
+    void EnterProMeshToolMode(Editor::Panels::ProMeshTool tool);
+    void ApplyProMeshToolMode();  // Done
+    void ExitProMeshToolMode();   // Cancel / exit
+    void DrawProMeshToolOverlay(Slate::Context& ui, const Slate::Rect& viewport);
+    // True while a ProMesh operation is awaiting confirmation (placement dropped
+    // but not accepted, or a tool mode is active). The standard selection /
+    // transform gizmo is suppressed in this state so only the operation's own
+    // gizmo is used.
+    bool ProMeshOperationPending() const;
     void ProMeshSelectAll();
     void ProMeshClearSelection();
     // Viewport click: picks the nearest vertex / edge / face (additive = Shift).
@@ -866,6 +878,12 @@ private:
     Math::Vec3 m_pmPlaceHover{0.0f, 0.0f, 0.0f};
     Entity m_pmPlacePending = kNullEntity;  // dropped actor awaiting accept/cancel
     bool m_pmPlaceGizmoDragging = false;    // a gizmo drag on the pending actor
+    // ProMesh interactive tool mode: click a tool (e.g. Extrude) to enter the
+    // mode, pick what to operate on in the viewport, then a confirm bar applies
+    // (Done) or discards (Cancel) as one undo step. While a mode or a pending
+    // create is live the standard Inspector transform gizmo is suppressed.
+    bool m_pmToolMode = false;
+    Editor::Panels::ProMeshTool m_pmToolModeTool = Editor::Panels::ProMeshTool::Extrude;
     Editor::LandscapeSystem m_landscapeSystem;
     Editor::EditorHistory m_history;  // global undo / redo
     // Transforms captured at the start of a viewport gizmo drag (one undo step).
