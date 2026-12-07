@@ -98,6 +98,23 @@ struct PanelContext {
     std::function<void(const Math::Vec3& origin, const Math::Vec3& direction, bool invert)> onLandscapeStroke;
     std::function<void()> onLandscapeStrokeEnd;
 
+    // ProMesh mode: the viewport drives the transform gizmo against the
+    // editable geometry selection (independent of the actor transform), and
+    // clicks pick vertices / edges / faces instead of actors.
+    bool proMeshMode = false;
+    bool proMeshHasTarget = false;          // a ProMesh actor is being edited
+    bool proMeshHasSelection = false;       // geometry selection is non-empty
+    Math::Vec3 proMeshPivot{0.0f, 0.0f, 0.0f};  // world-space pivot of the selection
+    // Gizmo manipulation of the geometry selection: `mode` 0 = translate,
+    // 1 = rotate, 2 = scale (matches GizmoMode).
+    std::function<void(const Math::Vec3& position, const Math::Vec3& rotationEuler,
+                       const Math::Vec3& scale, int mode)>
+        onProMeshGizmoDrag;
+    std::function<void()> onProMeshGizmoBegin;
+    std::function<void(bool committed)> onProMeshGizmoEnd;
+    std::function<void(const Math::Vec3& origin, const Math::Vec3& direction, bool additive)>
+        onProMeshPickRay;
+
     // Content Browser right-click menu "GET > Import to Current Folder":
     // opens a native file picker and imports the chosen files into `folder`
     // (empty = content root), then rescans the registry. Implemented by

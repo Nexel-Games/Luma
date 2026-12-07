@@ -4,6 +4,7 @@
 #include <vector>
 
 #include "Luma/Math/Math.h"
+#include "Luma/ProMesh/EditableMesh.h"
 #include "Luma/RHI/Renderer.h"
 #include "Luma/Asset/AssetId.h"
 
@@ -115,6 +116,27 @@ struct LandscapeComponent {
     u32 VertsY() const { return componentsY * sectionSize + 1; }
     f32 ExtentX() const { return static_cast<f32>(componentsX * sectionSize) * quadSize; }
     f32 ExtentY() const { return static_cast<f32>(componentsY * sectionSize) * quadSize; }
+};
+
+// A native, editable polygon mesh authored with ProMesh. The editable topology
+// is the source of truth; the render mesh (triangles, split normals, material
+// sections) is derived and rebuilt whenever `mesh.revision` changes. Material
+// slots are virtual asset paths ("" = the Default Material).
+struct ProMeshComponent {
+    ProMesh::EditableMesh mesh;
+
+    // Editor display settings (persisted with the actor).
+    bool showWireframe = true;
+    bool showVertices = true;
+    bool showFaces = false;
+    bool castShadow = true;
+
+    // Lumenite GI participation.
+    bool affectGI = true;
+    f32 emissiveGIBoost = 1.0f;
+
+    // Optional source asset this mesh was converted from (virtual path).
+    std::string sourceAsset;
 };
 
 // How a clip's root (hips) locomotion is handled:

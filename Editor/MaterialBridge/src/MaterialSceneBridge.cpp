@@ -14,6 +14,7 @@
 #include <cstring>
 #include <optional>
 #include <thread>
+#include <unordered_set>
 
 #if defined(_MSC_VER)
 #pragma warning(push)
@@ -32,6 +33,7 @@
 #include "Luma/Editor/MaterialGpuCompile.h"
 #include "Luma/MaterialCompiler/Preshader.h"
 #include "Luma/Mesh/MeshConversion.h"
+#include "Luma/ProMesh/RenderMesh.h"
 #include "Luma/Rig/Migration.h"
 #include "Luma/Rig/Retarget.h"
 #include "Luma/Scene/AnimationSystem.h"
@@ -65,6 +67,11 @@ u64 MaterialKey(const std::string& slotKey) {
 u64 TextureKey(const std::string& path) { return Hash(path, 0x9e3779b97f4a7c15ull); }
 
 u64 MeshKey(std::string_view path) { return Hash(path, 0x6a09e667f3bcc909ull); }
+
+// Render-mesh cache key for a ProMesh actor (stable per entity).
+u64 ProMeshKey(Entity entity) {
+    return 0x50524f4d00000000ull | static_cast<u64>(static_cast<u32>(entity) + 1);
+}
 
 Material::AssetBlendSettings AssetBlendSettingsOf(const LandscapeAssetBlendComponent& ab) {
     return {ab.distance, ab.strength, ab.falloff, ab.baseColor, ab.roughness, ab.terrainColor};
@@ -269,6 +276,68 @@ void MaterialSceneBridge::Sync(const Scene& scene, SceneRenderer& renderer,
             SyncAnimation(player->clip, library.Paths(), assets);
         }
     }
+    // Native ProMesh actors: evaluate their editable topology into the renderer's
+    // vertex format and keep the uploaded copy in sync with the mesh revision.
+    {
+        std::unordered_set<u32> live;
+        auto proMeshes = scene.Registry().view<const ProMeshComponent>();
+        for (Entity e : proMeshes) {
+            const auto& pm = proMeshes.get<const ProMeshComponent>(e);
+            const u32 id = static_cast<u32>(e);
+            live.insert(id);
+            for (const std::string& slot : pm.mesh.materials) used.push_back(SlotKey(slot));
+            auto& entry = m_proMeshes[id];
+            if (pm.mesh.Empty()) {
+                if (entry.handle != kInvalidHandle) {
+                    renderer.ReleaseMesh(entry.handle);
+                    entry.handle = kInvalidHandle;
+                }
+                entry.revision = pm.mesh.revision;
+                entry.sectionCount = 0;
+                entry.materials.clear();
+                entry.failed = false;
+                continue;
+            }
+            if (entry.handle != kInvalidHandle && entry.revision == pm.mesh.revision && !entry.failed) {
+                continue;
+            }
+            const MeshData data = ProMesh::BuildRenderMesh(pm.mesh);
+            if (data.indices.empty()) {
+                if (entry.handle != kInvalidHandle) {
+                    renderer.ReleaseMesh(entry.handle);
+                    entry.handle = kInvalidHandle;
+                }
+                entry.revision = pm.mesh.revision;
+                entry.sectionCount = 0;
+                entry.materials.clear();
+                entry.failed = true;
+                continue;
+            }
+            bool updated = false;
+            if (entry.handle != kInvalidHandle) {
+                updated = renderer.UpdateDynamicMesh(entry.handle, data);
+                if (!updated) {
+                    renderer.ReleaseMesh(entry.handle);
+                    entry.handle = kInvalidHandle;
+                }
+            }
+            if (entry.handle == kInvalidHandle) entry.handle = renderer.UploadMesh(ProMeshKey(e), data);
+            entry.revision = pm.mesh.revision;
+            entry.failed = entry.handle == kInvalidHandle;
+            entry.sectionCount = static_cast<u32>(data.sections.size());
+            entry.materials.clear();
+            for (const MeshSection& section : data.sections) entry.materials.push_back(section.materialName);
+        }
+        for (auto it = m_proMeshes.begin(); it != m_proMeshes.end();) {
+            if (live.count(it->first)) {
+                ++it;
+                continue;
+            }
+            if (it->second.handle != kInvalidHandle) renderer.ReleaseMesh(it->second.handle);
+            it = m_proMeshes.erase(it);
+        }
+    }
+
     // Post-process volumes' material stacks.
     auto volumes = scene.Registry().view<const PostProcessComponent>();
     for (Entity e : volumes) {
@@ -1009,6 +1078,28 @@ void MaterialSceneBridge::BuildInstances(const Scene& scene, std::span<const Ent
             }
         }
     }
+    // Native ProMesh actors (editable topology evaluated by Sync).
+    auto proMeshes = scene.Registry().view<const TransformComponent, const ProMeshComponent>();
+    for (Entity e : proMeshes) {
+        if (scene.Registry().all_of<EditorHiddenComponent>(e)) continue;
+        const auto it = m_proMeshes.find(static_cast<u32>(e));
+        if (it == m_proMeshes.end() || it->second.failed || it->second.handle == kInvalidHandle ||
+            it->second.sectionCount == 0) {
+            continue;
+        }
+        SceneInstance inst;
+        inst.model = proMeshes.get<const TransformComponent>(e).Matrix();
+        inst.mesh = it->second.handle;
+        inst.selected = isSelected(e);
+        inst.sectionCount = it->second.sectionCount;
+        const u32 slots = std::min(inst.sectionCount, kMaxSectionMaterials);
+        for (u32 s = 0; s < slots; ++s) {
+            const std::string base =
+                s < it->second.materials.size() ? it->second.materials[s] : std::string{};
+            inst.sectionMaterials[s] = base.empty() ? kDefaultMaterialHandle : HandleFor(base);
+        }
+        out.push_back(std::move(inst));
+    }
     if (m_preview) {
         auto it = m_meshes.find(m_preview->first);
         if (it != m_meshes.end() && !it->second.failed) {
@@ -1374,6 +1465,9 @@ void MaterialSceneBridge::Clear(SceneRenderer& renderer) {
     for (auto& [id, mesh] : m_meshes) {
         if (mesh.handle != kInvalidHandle) renderer.ReleaseMesh(mesh.handle);
     }
+    for (auto& [id, mesh] : m_proMeshes) {
+        if (mesh.handle != kInvalidHandle) renderer.ReleaseMesh(mesh.handle);
+    }
     for (auto& [path, tex] : m_textures) {
         if (tex.handle != kInvalidHandle) renderer.ReleaseTexture(tex.handle);
     }
@@ -1397,6 +1491,7 @@ void MaterialSceneBridge::Clear(SceneRenderer& renderer) {
     m_waterscapeUnderwaterFailed = false;
     m_assetBlendMaterials.clear();
     m_meshes.clear();
+    m_proMeshes.clear();
     m_textures.clear();
     m_materials.clear();
     m_staleTextures.clear();

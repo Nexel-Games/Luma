@@ -1,0 +1,5 @@
+add_library(LumaPanelProMesh ${LUMA_LIBRARY_TYPE} src/ProMesh.cpp)
+add_library(Luma::PanelProMesh ALIAS LumaPanelProMesh)
+target_include_directories(LumaPanelProMesh PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/..)
+target_link_libraries(LumaPanelProMesh PUBLIC Luma::Core Luma::Scene Luma::Slate Luma::EditorFramework Luma::ProMesh)
+set_target_properties(LumaPanelProMesh PROPERTIES FOLDER "Editor/Panels")

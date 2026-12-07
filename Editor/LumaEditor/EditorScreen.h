@@ -46,6 +46,9 @@
 #include "Luma/Editor/Panels/MeshPlacement.h"
 #include "Luma/Editor/Panels/WorldOutliner.h"
 #include "Luma/Editor/Panels/Landscape.h"
+#include "Luma/Editor/Panels/ProMesh.h"
+#include "Luma/ProMesh/EditableMesh.h"
+#include "Luma/ProMesh/Operations.h"
 #include "Luma/Core/Registration.h"
 #include "Luma/InputEditor/InputMappingEditor.h"
 #include "EditorHistory.h"
@@ -269,6 +272,7 @@ public:
     }
 
 private:
+    enum class LevelMode;
     struct ContentBrowserIconSet {
         TextureHandle sortUp = 0, sortDown = 0, searchGlass = 0, folder = 0;
         TextureHandle reload = 0, importTex = 0, openFolder = 0;
@@ -335,6 +339,46 @@ private:
     void RemoveCurrentLandscape();
     // Before Create: the New Landscape layout drawn in the viewport.
     void DrawNewLandscapePreview();
+
+    // --- ProMesh mode -------------------------------------------------------
+    // Switches editor mode, opening / closing the ProMesh panel and restoring
+    // the previous layout as needed.
+    void SetLevelMode(LevelMode mode);
+    // Entering the mode opens the contextual ProMesh panel and targets the
+    // selected ProMesh actor (creating an empty one when nothing is selected).
+    void EnterProMeshMode();
+    void ExitProMeshMode();
+    // The actor currently edited by ProMesh mode (kNullEntity when none).
+    Entity ProMeshTarget() const;
+    // Recomputes the panel's stats from the target mesh + selection.
+    void RefreshProMeshPanel();
+    void CreateProMeshPrimitive(ProMesh::PrimitiveKind kind, const ProMesh::PrimitiveParams& params);
+    void CreateProMeshActor();
+    // Runs the panel's active tool on the target; one undoable step. `selection`
+    // is converted to the operation's expected element kind.
+    void ApplyProMeshTool();
+    void ProMeshSelectAll();
+    void ProMeshClearSelection();
+    // Viewport click: picks the nearest vertex / edge / face (additive = Shift).
+    void ProMeshPick(const Math::Vec3& origin, const Math::Vec3& dir, bool additive);
+    // Gizmo-driven geometry transform (one undo step per drag).
+    void ProMeshBeginGizmo();
+    void ProMeshGizmoDrag(const Math::Vec3& position, const Math::Vec3& rotationEuler,
+                          const Math::Vec3& scale, int mode);
+    void ProMeshEndGizmo(bool committed);
+    // Overlay lines for the editable topology + selection (BuildSceneView).
+    void BuildProMeshOverlays();
+    // Applies an operation and records it as one undo step. `mutate` edits the
+    // live component mesh; returns false (with a message) on failure.
+    bool ProMeshEdit(const std::string& label,
+                     const std::function<bool(ProMesh::EditableMesh&, std::string&)>& mutate);
+    // Assign / add / remove material slots with undo.
+    void ProMeshAddMaterialSlot();
+    void ProMeshRemoveMaterialSlot(int slot);
+    void ProMeshAssignMaterialSlot(int slot);
+    void ProMeshSetMaterialPath(int slot, const std::string& path);
+    // Bake the editable topology into a static mesh asset and swap the actor.
+    void ProMeshConvertToStaticMesh();
     // Writes every unsaved material asset; false if any failed.
     bool SaveMaterialAssets();
 
@@ -755,8 +799,16 @@ private:
     // ---- Panels (one per docked pane) ---------------------------------------
     Editor::Panels::WorldOutlinerPanel m_outlinerPanel;
     Editor::Panels::LandscapePanel m_landscapePanel;
-    enum class LevelMode { Selection, Landscape };
+    Editor::Panels::ProMeshPanel m_proMeshPanel;
+    enum class LevelMode { Selection, Landscape, ProMesh };
     LevelMode m_levelMode = LevelMode::Selection;
+    // ProMesh mode state. The editable topology lives in the target actor's
+    // ProMeshComponent; this is the editor-side selection + drag snapshot.
+    ProMesh::MeshSelection m_proMeshSelection;
+    Entity m_proMeshTarget = kNullEntity;
+    // Snapshot captured at the start of a geometry gizmo drag (undo restore).
+    ProMesh::EditableMesh m_proMeshDragStart;
+    bool m_proMeshDragging = false;
     Editor::LandscapeSystem m_landscapeSystem;
     Editor::EditorHistory m_history;  // global undo / redo
     // Transforms captured at the start of a viewport gizmo drag (one undo step).

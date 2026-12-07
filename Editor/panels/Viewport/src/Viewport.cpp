@@ -579,9 +579,54 @@ void ViewportPanel::Draw(Slate::Context& ui, const Slate::Rect& body, PanelConte
     TransformGizmo& gizmo = *ctx.gizmo;
     bool gizmoBusy = false;
     const Entity primary = *ctx.selected;
-    const bool canGizmo = !ctx.landscapeMode && ctx.scene->IsValid(primary) &&
+    const bool canGizmo = !ctx.landscapeMode && !ctx.proMeshMode && ctx.scene->IsValid(primary) &&
                           ctx.scene->Registry().all_of<TransformComponent>(primary);
 
+    if (ctx.proMeshMode) {
+        // ProMesh geometry transform: the gizmo sits at the selection pivot and
+        // the EditorScreen applies its delta to the selected vertices only.
+        if (m_gizmoDragging && ui.keyEscape()) {
+            gizmo.Cancel();
+            m_gizmoDragging = false;
+            if (ctx.onProMeshGizmoEnd) ctx.onProMeshGizmoEnd(false);
+        }
+        if (m_gizmoDragging && !ctx.proMeshHasSelection) {
+            gizmo.Cancel();
+            m_gizmoDragging = false;
+            if (ctx.onProMeshGizmoEnd) ctx.onProMeshGizmoEnd(false);
+        }
+        if (ctx.proMeshHasTarget && ctx.proMeshHasSelection) {
+            GizmoInput in;
+            in.view = *ctx.view;
+            in.proj = proj;
+            in.viewportX = body.x;
+            in.viewportY = body.y;
+            in.viewportW = body.w;
+            in.viewportH = body.h;
+            in.mouseX = ui.mouse().x;
+            in.mouseY = ui.mouse().y;
+            in.scale = *ctx.gizmoScale;
+            in.leftDown = (inView || gizmo.Dragging()) && ui.isMouseDown(0) && !m_altOrbit;
+            in.leftPressed = inView && !navigating && ui.mousePressed(0);
+            const GizmoTransform cur{ctx.proMeshPivot, Math::Vec3{0.0f, 0.0f, 0.0f},
+                                     Math::Vec3{1.0f, 1.0f, 1.0f}};
+            GizmoTransform next;
+            const bool changed = gizmo.Update(cur, in, next);
+            if (!m_gizmoDragging && gizmo.Dragging()) {
+                m_gizmoDragging = true;
+                if (ctx.onProMeshGizmoBegin) ctx.onProMeshGizmoBegin();
+            }
+            if (changed && ctx.onProMeshGizmoDrag) {
+                ctx.onProMeshGizmoDrag(next.position, next.rotationEuler, next.scale,
+                                       static_cast<int>(gizmo.Mode()));
+            }
+            gizmoBusy = gizmo.Dragging() || gizmo.Hovered() != GizmoHandle::None;
+        }
+        if (m_gizmoDragging && !gizmo.Dragging()) {
+            m_gizmoDragging = false;
+            if (ctx.onProMeshGizmoEnd) ctx.onProMeshGizmoEnd(true);
+        }
+    } else {
     // Escape cancels an active drag: restore every captured transform and close
     // the transaction without recording it.
     if (m_gizmoDragging && ui.keyEscape()) {
@@ -700,6 +745,7 @@ void ViewportPanel::Draw(Slate::Context& ui, const Slate::Rect& body, PanelConte
         m_groupStart.clear();
         if (ctx.onTransformEnd) ctx.onTransformEnd(true);
     }
+    }  // !ctx.proMeshMode
 
     // World ray through a viewport pixel.
     auto rayThrough = [&](Slate::Vec2 px, Math::Vec3& origin, Math::Vec3& dir) {
@@ -798,7 +844,9 @@ void ViewportPanel::Draw(Slate::Context& ui, const Slate::Rect& body, PanelConte
     if (m_pickArmed && ui.mouseReleased(0)) {
         m_pickArmed = false;
         const f32 dx = ui.mouse().x - m_pressPos.x, dy = ui.mouse().y - m_pressPos.y;
-        if (dx * dx + dy * dy < 16.0f && ctx.onPickRay && body.w > 0.0f && body.h > 0.0f) {
+        const bool canPick = ctx.proMeshMode ? static_cast<bool>(ctx.onProMeshPickRay)
+                                             : static_cast<bool>(ctx.onPickRay);
+        if (dx * dx + dy * dy < 16.0f && canPick && body.w > 0.0f && body.h > 0.0f) {
             const Math::Mat4 inv = Math::Inverse(proj * *ctx.view);
             const f32 nx = (ui.mouse().x - body.x) / body.w * 2.0f - 1.0f;
             const f32 ny = (ui.mouse().y - body.y) / body.h * 2.0f - 1.0f;
@@ -810,7 +858,12 @@ void ViewportPanel::Draw(Slate::Context& ui, const Slate::Rect& body, PanelConte
                 return Math::Vec3(x / w, y / w, zz / w);
             };
             const Math::Vec3 o = unproject(0.0f);
-            ctx.onPickRay(o, Math::Normalize(unproject(1.0f) - o));
+            const Math::Vec3 dir = Math::Normalize(unproject(1.0f) - o);
+            if (ctx.proMeshMode && ctx.onProMeshPickRay) {
+                ctx.onProMeshPickRay(o, dir, ui.shiftDown());
+            } else if (ctx.onPickRay) {
+                ctx.onPickRay(o, dir);
+            }
         }
     }
     if (!ui.isMouseDown(0) && !ui.mouseReleased(0)) m_pickArmed = false;

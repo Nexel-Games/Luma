@@ -44,7 +44,7 @@ target_link_libraries(LumaEditor
             Luma::Lumenite
             Luma::LumeX
             Luma::Gizmo Luma::VFS Luma::Asset Luma::Renderer Luma::Mesh
-            Luma::PanelWorldOutliner Luma::PanelLandscape Luma::PanelViewport Luma::PanelInspector
+            Luma::PanelWorldOutliner Luma::PanelLandscape Luma::PanelProMesh Luma::PanelViewport Luma::PanelInspector
             Luma::PanelConsole Luma::PanelContentBrowser Luma::PanelImportDialog
             Luma::Audio
             Luma::PanelFileSystemTree Luma::PanelBackgroundTasks Luma::Jobs Luma::Tasks

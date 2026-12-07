@@ -42,6 +42,9 @@
 #include "Luma/Tasks/TaskManager.h"
 #include "Luma/Asset/LumaMesh.h"
 #include "Luma/Asset/LumaMeshFormat.h"
+#include "Luma/ProMesh/Picking.h"
+#include "Luma/ProMesh/Primitives.h"
+#include "Luma/ProMesh/RenderMesh.h"
 #include "Luma/Asset/LumaAnimation.h"
 #include "Luma/Asset/LumaSkeletalMesh.h"
 #include "Luma/Rig/Retarget.h"
@@ -3648,6 +3651,80 @@ void EditorScreen::ReportMissingComponentPlugins() {
     }
 }
 
+// --- ProMesh mode helpers ------------------------------------------------------
+
+namespace {
+
+Math::Vec3 ProMeshTransformPoint(const Math::Mat4& m, const Math::Vec3& p) {
+    return {m.m[0] * p.x + m.m[4] * p.y + m.m[8] * p.z + m.m[12],
+            m.m[1] * p.x + m.m[5] * p.y + m.m[9] * p.z + m.m[13],
+            m.m[2] * p.x + m.m[6] * p.y + m.m[10] * p.z + m.m[14]};
+}
+
+// The vertices a transform / weld operates on. Empty means "the whole mesh"
+// (object mode), matching ProMesh::TransformVertices.
+void ProMeshSelectionVertices(const ProMesh::EditableMesh& mesh,
+                              const ProMesh::MeshAdjacency& adjacency,
+                              ProMesh::SelectionMode mode, const ProMesh::MeshSelection& selection,
+                              std::vector<u32>& out) {
+    out.clear();
+    switch (mode) {
+        case ProMesh::SelectionMode::Object:
+            break;
+        case ProMesh::SelectionMode::Vertex:
+            out = selection.vertices;
+            break;
+        case ProMesh::SelectionMode::Edge:
+            for (u32 e : selection.edges) {
+                if (e >= adjacency.edges.size()) continue;
+                out.push_back(adjacency.edges[e].key.a);
+                out.push_back(adjacency.edges[e].key.b);
+            }
+            std::sort(out.begin(), out.end());
+            out.erase(std::unique(out.begin(), out.end()), out.end());
+            break;
+        case ProMesh::SelectionMode::Face:
+            ProMesh::VerticesFromFaces(mesh, selection.faces, out);
+            break;
+    }
+}
+
+void ProMeshSelectionFaces(const ProMesh::EditableMesh& mesh,
+                           const ProMesh::MeshAdjacency& adjacency, ProMesh::SelectionMode mode,
+                           const ProMesh::MeshSelection& selection, std::vector<u32>& out) {
+    out.clear();
+    switch (mode) {
+        case ProMesh::SelectionMode::Object:
+            out.resize(mesh.faces.size());
+            for (u32 i = 0; i < out.size(); ++i) out[i] = i;
+            break;
+        case ProMesh::SelectionMode::Vertex:
+            ProMesh::FacesFromVertices(mesh, selection.vertices, out);
+            break;
+        case ProMesh::SelectionMode::Edge:
+            ProMesh::FacesFromEdges(mesh, adjacency, selection.edges, out);
+            break;
+        case ProMesh::SelectionMode::Face:
+            out = selection.faces;
+            break;
+    }
+}
+
+f32 DistancePointSegment(const Math::Vec3& p, const Math::Vec3& a, const Math::Vec3& b) {
+    const Math::Vec3 ab = b - a;
+    const f32 len2 = Math::Dot(ab, ab);
+    if (len2 < 1e-12f) {
+        const Math::Vec3 d = p - a;
+        return std::sqrt(Math::Dot(d, d));
+    }
+    f32 t = Math::Dot(p - a, ab) / len2;
+    t = std::clamp(t, 0.0f, 1.0f);
+    const Math::Vec3 d = p - (a + ab * t);
+    return std::sqrt(Math::Dot(d, d));
+}
+
+}  // namespace
+
 Editor::Panels::PanelContext EditorScreen::BuildPanelContext() {
     Editor::Panels::PanelContext ctx;
     ctx.renderer = m_renderer;
@@ -3746,6 +3823,36 @@ Editor::Panels::PanelContext EditorScreen::BuildPanelContext() {
     };
     ctx.onTransformBegin = [this] { BeginTransformEdit(); };
     ctx.onTransformEnd = [this](bool committed) { EndTransformEdit(committed); };
+
+    // ProMesh mode: the viewport picks geometry and drives the gizmo against
+    // the editable selection instead of the actor transform.
+    ctx.proMeshMode = m_levelMode == LevelMode::ProMesh && !m_runner.PlayScene();
+    {
+        const Entity target = ProMeshTarget();
+        ctx.proMeshHasTarget = target != kNullEntity;
+        if (target != kNullEntity) {
+            const auto& comp = ActiveScene().Registry().get<ProMeshComponent>(target);
+            const auto& tf = ActiveScene().Registry().get<TransformComponent>(target);
+            const ProMesh::MeshAdjacency adjacency = ProMesh::BuildAdjacency(comp.mesh);
+            std::vector<u32> vertices;
+            ProMeshSelectionVertices(comp.mesh, adjacency, m_proMeshPanel.SelectionMode(),
+                                     m_proMeshSelection, vertices);
+            const Math::Vec3 localPivot = ProMesh::SelectionPivot(comp.mesh, vertices);
+            ctx.proMeshPivot = ProMeshTransformPoint(tf.Matrix(), localPivot);
+            ctx.proMeshHasSelection =
+                m_proMeshPanel.SelectionMode() == ProMesh::SelectionMode::Object ||
+                !m_proMeshSelection.Empty();
+        }
+    }
+    ctx.onProMeshPickRay = [this](const Math::Vec3& origin, const Math::Vec3& dir, bool additive) {
+        ProMeshPick(origin, dir, additive);
+    };
+    ctx.onProMeshGizmoBegin = [this] { ProMeshBeginGizmo(); };
+    ctx.onProMeshGizmoDrag = [this](const Math::Vec3& position, const Math::Vec3& rotationEuler,
+                                    const Math::Vec3& scale, int mode) {
+        ProMeshGizmoDrag(position, rotationEuler, scale, mode);
+    };
+    ctx.onProMeshGizmoEnd = [this](bool committed) { ProMeshEndGizmo(committed); };
     ctx.materials = m_materials.get();
     ctx.jobs = m_jobs;
     ctx.tasks = m_tasks;
@@ -4280,6 +4387,684 @@ void EditorScreen::DrawNewLandscapePreview() {
             dd.Line(world(bx, bz + q * static_cast<f32>(i)), world(bx + comp, bz + q * static_cast<f32>(i)), quadColor);
         }
     }
+}
+
+// --- ProMesh mode --------------------------------------------------------------
+
+void EditorScreen::SetLevelMode(LevelMode mode) {
+    if (m_levelMode == mode) return;
+    if (m_levelMode == LevelMode::ProMesh) ExitProMeshMode();
+    m_levelMode = mode;
+    if (mode == LevelMode::ProMesh) EnterProMeshMode();
+}
+
+void EditorScreen::EnterProMeshMode() {
+    m_proMeshSelection.Clear();
+    m_proMeshDragging = false;
+    m_proMeshTarget = kNullEntity;
+    // Follow the selected ProMesh actor when there is one.
+    if (ActiveScene().IsValid(m_selected) &&
+        ActiveScene().Registry().all_of<ProMeshComponent>(m_selected)) {
+        m_proMeshTarget = m_selected;
+    }
+    if (m_panelHost) m_panelHost->Open("promesh");
+    RefreshProMeshPanel();
+}
+
+void EditorScreen::ExitProMeshMode() {
+    m_proMeshDragging = false;
+    m_proMeshSelection.Clear();
+    m_proMeshDragStart = {};
+    if (m_panelHost) m_panelHost->Close("promesh");
+}
+
+Entity EditorScreen::ProMeshTarget() const {
+    if (ActiveScene().IsValid(m_proMeshTarget) &&
+        ActiveScene().Registry().all_of<ProMeshComponent>(m_proMeshTarget)) {
+        return m_proMeshTarget;
+    }
+    if (ActiveScene().IsValid(m_selected) &&
+        ActiveScene().Registry().all_of<ProMeshComponent>(m_selected)) {
+        return m_selected;
+    }
+    return kNullEntity;
+}
+
+void EditorScreen::RefreshProMeshPanel() {
+    // Follow the outliner selection while in ProMesh mode.
+    if (ActiveScene().IsValid(m_selected) &&
+        ActiveScene().Registry().all_of<ProMeshComponent>(m_selected)) {
+        m_proMeshTarget = m_selected;
+    }
+    Editor::Panels::ProMeshPanelStats stats;
+    const Entity target = ProMeshTarget();
+    if (target != kNullEntity) {
+        const auto& mesh = ActiveScene().Registry().get<ProMeshComponent>(target).mesh;
+        stats.hasTarget = true;
+        stats.vertices = mesh.VertexCount();
+        stats.faces = mesh.FaceCount();
+        stats.triangles = ProMesh::TriangleCount(mesh);
+        stats.edges = static_cast<u32>(ProMesh::BuildAdjacency(mesh).edges.size());
+        stats.selVertices = static_cast<u32>(m_proMeshSelection.vertices.size());
+        stats.selEdges = static_cast<u32>(m_proMeshSelection.edges.size());
+        stats.selFaces = static_cast<u32>(m_proMeshSelection.faces.size());
+        stats.materials = mesh.materials;
+    }
+    m_proMeshPanel.SetStats(stats);
+}
+
+void EditorScreen::CreateProMeshActor() {
+    const Entity e = ActiveScene().CreateEntity(UniqueEntityName(ActiveScene(), "ProMesh"));
+    auto& comp = ActiveScene().Registry().emplace<ProMeshComponent>(e);
+    comp.mesh.materials.push_back("");
+    comp.mesh.Touch();
+    SelectOnly(e);
+    m_proMeshTarget = e;
+    RecordCreatedEntities({e}, "Create ProMesh");
+    RefreshProMeshPanel();
+}
+
+void EditorScreen::CreateProMeshPrimitive(ProMesh::PrimitiveKind kind,
+                                          const ProMesh::PrimitiveParams& params) {
+    Entity target = ProMeshTarget();
+    if (target == kNullEntity) {
+        CreateProMeshActor();
+        target = ProMeshTarget();
+        if (target == kNullEntity) return;
+    }
+    const std::string label = std::string("Create ") + ProMesh::PrimitiveName(kind);
+    if (ProMeshEdit(label, [&](ProMesh::EditableMesh& mesh, std::string& error) {
+            return ProMesh::BuildPrimitive(kind, params, mesh, &error);
+        })) {
+        m_proMeshSelection.Clear();
+        RefreshProMeshPanel();
+    }
+}
+
+bool EditorScreen::ProMeshEdit(
+    const std::string& label,
+    const std::function<bool(ProMesh::EditableMesh&, std::string&)>& mutate) {
+    const Entity target = ProMeshTarget();
+    if (target == kNullEntity) {
+        LUMA_USER_WARN("ProMesh", "Select a ProMesh actor first");
+        return false;
+    }
+    auto* comp = ActiveScene().Registry().try_get<ProMeshComponent>(target);
+    if (!comp) return false;
+    ProMesh::EditableMesh before = comp->mesh;
+    std::string error;
+    if (!mutate(comp->mesh, error)) {
+        comp->mesh = std::move(before);
+        if (!error.empty()) LUMA_USER_WARN("ProMesh", "{}", error);
+        return false;
+    }
+    comp->mesh.Touch();
+    ProMesh::EditableMesh after = comp->mesh;
+    auto previous = std::make_shared<ProMesh::EditableMesh>(std::move(before));
+    auto next = std::make_shared<ProMesh::EditableMesh>(std::move(after));
+    const Entity e = target;
+    m_history.Push(
+        label,
+        [this, e, previous] {
+            if (auto* c = ActiveScene().Registry().try_get<ProMeshComponent>(e)) {
+                c->mesh = *previous;
+                c->mesh.Touch();
+            }
+        },
+        [this, e, next] {
+            if (auto* c = ActiveScene().Registry().try_get<ProMeshComponent>(e)) {
+                c->mesh = *next;
+                c->mesh.Touch();
+            }
+        });
+    return true;
+}
+
+void EditorScreen::ApplyProMeshTool() {
+    using Tool = Editor::Panels::ProMeshTool;
+    const Tool tool = m_proMeshPanel.Tool();
+    if (tool == Tool::Select) return;
+    if (tool == Tool::Move || tool == Tool::Rotate || tool == Tool::Scale) {
+        m_gizmo.SetMode(tool == Tool::Move     ? GizmoMode::Translate
+                        : tool == Tool::Rotate ? GizmoMode::Rotate
+                                               : GizmoMode::Scale);
+        return;
+    }
+    const Entity target = ProMeshTarget();
+    if (target == kNullEntity) {
+        LUMA_USER_WARN("ProMesh", "Select a ProMesh actor first");
+        return;
+    }
+    auto* comp = ActiveScene().Registry().try_get<ProMeshComponent>(target);
+    if (!comp) return;
+    const ProMesh::MeshAdjacency adjacency = ProMesh::BuildAdjacency(comp->mesh);
+    const ProMesh::SelectionMode mode = m_proMeshPanel.SelectionMode();
+    std::vector<u32> faces;
+    std::vector<u32> vertices;
+    ProMeshSelectionFaces(comp->mesh, adjacency, mode, m_proMeshSelection, faces);
+    ProMeshSelectionVertices(comp->mesh, adjacency, mode, m_proMeshSelection, vertices);
+
+    bool ok = false;
+    const char* label = "Modify";
+    switch (tool) {
+        case Tool::Extrude:
+            label = "Extrude";
+            ok = ProMeshEdit(label, [&](ProMesh::EditableMesh& mesh, std::string& error) {
+                return ProMesh::ExtrudeFaces(mesh, faces, m_proMeshPanel.ExtrudeDistance(), &error);
+            });
+            break;
+        case Tool::Inset:
+            label = "Inset";
+            ok = ProMeshEdit(label, [&](ProMesh::EditableMesh& mesh, std::string& error) {
+                return ProMesh::InsetFaces(mesh, faces, m_proMeshPanel.InsetAmount(), &error);
+            });
+            break;
+        case Tool::Duplicate:
+            label = "Duplicate Faces";
+            ok = ProMeshEdit(label, [&](ProMesh::EditableMesh& mesh, std::string& error) {
+                return ProMesh::DuplicateFaces(mesh, faces, nullptr, &error);
+            });
+            break;
+        case Tool::DeleteFaces:
+            label = "Delete Faces";
+            ok = ProMeshEdit(label, [&](ProMesh::EditableMesh& mesh, std::string& error) {
+                return ProMesh::DeleteFaces(mesh, faces, &error);
+            });
+            break;
+        case Tool::Weld:
+            label = "Weld Vertices";
+            ok = ProMeshEdit(label, [&](ProMesh::EditableMesh& mesh, std::string& error) {
+                return ProMesh::MergeByDistance(mesh, vertices, m_proMeshPanel.WeldDistance(), &error);
+            });
+            break;
+        case Tool::Subdivide:
+            label = "Subdivide";
+            ok = ProMeshEdit(label, [&](ProMesh::EditableMesh& mesh, std::string& error) {
+                return ProMesh::Subdivide(mesh, &error);
+            });
+            break;
+        case Tool::Triangulate:
+            label = "Triangulate";
+            ok = ProMeshEdit(label, [&](ProMesh::EditableMesh& mesh, std::string& error) {
+                return ProMesh::Triangulate(mesh, &error);
+            });
+            break;
+        case Tool::FillHoles:
+            label = "Fill Holes";
+            ok = ProMeshEdit(label, [&](ProMesh::EditableMesh& mesh, std::string& error) {
+                return ProMesh::FillHoles(mesh, &error);
+            });
+            break;
+        case Tool::FlipNormals:
+            label = "Flip Normals";
+            ok = ProMeshEdit(label, [&](ProMesh::EditableMesh& mesh, std::string& error) {
+                return ProMesh::FlipNormals(mesh, faces, &error);
+            });
+            break;
+        case Tool::Recalculate:
+            label = "Recalculate Normals";
+            ok = ProMeshEdit(label, [&](ProMesh::EditableMesh& mesh, std::string& error) {
+                return ProMesh::RecalculateNormals(mesh, faces, &error);
+            });
+            break;
+        case Tool::Cleanup:
+            label = "Cleanup";
+            ok = ProMeshEdit(label, [&](ProMesh::EditableMesh& mesh, std::string& error) {
+                return ProMesh::CleanupMesh(mesh, nullptr, &error);
+            });
+            break;
+        case Tool::BoxUV:
+            label = "Box UV";
+            ok = ProMeshEdit(label, [&](ProMesh::EditableMesh& mesh, std::string&) {
+                ProMesh::UVOptions options;
+                options.scale = m_proMeshPanel.UVScale();
+                options.rotationDegrees = m_proMeshPanel.UVRotation();
+                ProMesh::BoxProjectUVs(mesh, faces, options);
+                return true;
+            });
+            break;
+        case Tool::Smooth:
+            label = "Smooth Shading";
+            ok = ProMeshEdit(label, [&](ProMesh::EditableMesh& mesh, std::string&) {
+                ProMesh::SetSmoothShading(mesh, faces, true);
+                return true;
+            });
+            break;
+        case Tool::Flat:
+            label = "Flat Shading";
+            ok = ProMeshEdit(label, [&](ProMesh::EditableMesh& mesh, std::string&) {
+                ProMesh::SetSmoothShading(mesh, faces, false);
+                return true;
+            });
+            break;
+        case Tool::Select:
+        case Tool::Move:
+        case Tool::Rotate:
+        case Tool::Scale:
+            return;
+    }
+    if (ok) {
+        // Topology / attribute edits invalidate the element indices.
+        m_proMeshSelection.Clear();
+        RefreshProMeshPanel();
+    }
+}
+
+void EditorScreen::ProMeshSelectAll() {
+    const Entity target = ProMeshTarget();
+    if (target == kNullEntity) return;
+    const auto& mesh = ActiveScene().Registry().get<ProMeshComponent>(target).mesh;
+    m_proMeshSelection.Clear();
+    switch (m_proMeshPanel.SelectionMode()) {
+        case ProMesh::SelectionMode::Object:
+            break;
+        case ProMesh::SelectionMode::Vertex:
+            for (u32 i = 0; i < mesh.VertexCount(); ++i) m_proMeshSelection.vertices.push_back(i);
+            break;
+        case ProMesh::SelectionMode::Edge: {
+            const ProMesh::MeshAdjacency adjacency = ProMesh::BuildAdjacency(mesh);
+            for (u32 i = 0; i < adjacency.edges.size(); ++i) m_proMeshSelection.edges.push_back(i);
+            break;
+        }
+        case ProMesh::SelectionMode::Face:
+            for (u32 i = 0; i < mesh.FaceCount(); ++i) m_proMeshSelection.faces.push_back(i);
+            break;
+    }
+    RefreshProMeshPanel();
+}
+
+void EditorScreen::ProMeshClearSelection() {
+    m_proMeshSelection.Clear();
+    RefreshProMeshPanel();
+}
+
+void EditorScreen::ProMeshPick(const Math::Vec3& origin, const Math::Vec3& dir, bool additive) {
+    const Entity target = ProMeshTarget();
+    if (target == kNullEntity) return;
+    const auto& comp = ActiveScene().Registry().get<ProMeshComponent>(target);
+    const Math::Mat4 model =
+        ActiveScene().Registry().get<TransformComponent>(target).Matrix();
+    ProMesh::MeshRayHit hit;
+    if (!ProMesh::RaycastMesh(comp.mesh, model, origin, dir, hit)) {
+        if (!additive) m_proMeshSelection.Clear();
+        RefreshProMeshPanel();
+        return;
+    }
+    auto toggle = [&](std::vector<u32>& list, u32 value) {
+        if (!additive) {
+            list.clear();
+            list.push_back(value);
+            return;
+        }
+        auto it = std::find(list.begin(), list.end(), value);
+        if (it != list.end())
+            list.erase(it);
+        else
+            list.push_back(value);
+    };
+    const auto mode = m_proMeshPanel.SelectionMode();
+    if (mode == ProMesh::SelectionMode::Object) {
+        if (!additive) m_proMeshSelection.Clear();
+    } else if (mode == ProMesh::SelectionMode::Face) {
+        toggle(m_proMeshSelection.faces, hit.face);
+    } else if (mode == ProMesh::SelectionMode::Vertex) {
+        const auto& face = comp.mesh.faces[hit.face];
+        u32 best = ProMesh::kInvalid;
+        f32 bestDist = std::numeric_limits<f32>::max();
+        for (u32 v : face.vertices) {
+            const Math::Vec3 world = ProMeshTransformPoint(model, comp.mesh.positions[v]);
+            const Math::Vec3 d = world - hit.point;
+            const f32 dist = Math::Dot(d, d);
+            if (dist < bestDist) {
+                bestDist = dist;
+                best = v;
+            }
+        }
+        if (best != ProMesh::kInvalid) toggle(m_proMeshSelection.vertices, best);
+    } else {
+        // Edge: nearest edge of the hit face to the hit point.
+        const ProMesh::MeshAdjacency adjacency = ProMesh::BuildAdjacency(comp.mesh);
+        const auto& face = comp.mesh.faces[hit.face];
+        u32 best = ProMesh::kInvalid;
+        f32 bestDist = std::numeric_limits<f32>::max();
+        for (usize i = 0; i < face.vertices.size(); ++i) {
+            const u32 v0 = face.vertices[i];
+            const u32 v1 = face.vertices[(i + 1) % face.vertices.size()];
+            const u32 edge = adjacency.FindEdge(ProMesh::EdgeKey::Make(v0, v1));
+            if (edge == ProMesh::kInvalid) continue;
+            const Math::Vec3 a = ProMeshTransformPoint(model, comp.mesh.positions[v0]);
+            const Math::Vec3 b = ProMeshTransformPoint(model, comp.mesh.positions[v1]);
+            const f32 dist = DistancePointSegment(hit.point, a, b);
+            if (dist < bestDist) {
+                bestDist = dist;
+                best = edge;
+            }
+        }
+        if (best != ProMesh::kInvalid) toggle(m_proMeshSelection.edges, best);
+    }
+    RefreshProMeshPanel();
+}
+
+void EditorScreen::ProMeshBeginGizmo() {
+    const Entity target = ProMeshTarget();
+    if (target == kNullEntity) return;
+    const auto* comp = ActiveScene().Registry().try_get<ProMeshComponent>(target);
+    if (!comp) return;
+    m_proMeshDragStart = comp->mesh;
+    m_proMeshDragging = true;
+}
+
+void EditorScreen::ProMeshGizmoDrag(const Math::Vec3& position, const Math::Vec3& rotationEuler,
+                                    const Math::Vec3& scale, int /*mode*/) {
+    using namespace Math;
+    const Entity target = ProMeshTarget();
+    if (!m_proMeshDragging || target == kNullEntity) return;
+    auto* comp = ActiveScene().Registry().try_get<ProMeshComponent>(target);
+    if (!comp) return;
+    // Restore the snapshot and re-apply the whole delta, so the drag is
+    // idempotent and no error accumulates.
+    comp->mesh = m_proMeshDragStart;
+    const ProMesh::MeshAdjacency adjacency = ProMesh::BuildAdjacency(comp->mesh);
+    std::vector<u32> vertices;
+    ProMeshSelectionVertices(comp->mesh, adjacency, m_proMeshPanel.SelectionMode(),
+                             m_proMeshSelection, vertices);
+    const Math::Vec3 localPivot = ProMesh::SelectionPivot(comp->mesh, vertices);
+    const Math::Mat4 model = ActiveScene().Registry().get<TransformComponent>(target).Matrix();
+    const Math::Vec3 pivotWorld = ProMeshTransformPoint(model, localPivot);
+    const Math::Vec3 translation = position - pivotWorld;
+    const Math::Mat4 rotation =
+        RotateY(Radians(rotationEuler.y)) * RotateX(Radians(rotationEuler.x)) *
+        RotateZ(Radians(rotationEuler.z));
+    const Math::Mat4 delta = Translate(translation) * Translate(pivotWorld) * rotation *
+                             Scale(scale) * Translate(pivotWorld * -1.0f);
+    const Math::Mat4 inverseModel = Inverse(model);
+    auto apply = [&](u32 i) {
+        const Math::Vec3 world = ProMeshTransformPoint(model, comp->mesh.positions[i]);
+        comp->mesh.positions[i] = ProMeshTransformPoint(inverseModel, ProMeshTransformPoint(delta, world));
+    };
+    if (vertices.empty()) {
+        for (u32 i = 0; i < comp->mesh.VertexCount(); ++i) apply(i);
+    } else {
+        for (u32 v : vertices) {
+            if (v < comp->mesh.VertexCount()) apply(v);
+        }
+    }
+    comp->mesh.Touch();
+}
+
+void EditorScreen::ProMeshEndGizmo(bool committed) {
+    const Entity target = ProMeshTarget();
+    auto* comp = target != kNullEntity ? ActiveScene().Registry().try_get<ProMeshComponent>(target)
+                                       : nullptr;
+    if (!m_proMeshDragging) return;
+    if (!committed || !comp) {
+        if (comp) comp->mesh = m_proMeshDragStart;
+        m_proMeshDragging = false;
+        m_proMeshDragStart = {};
+        RefreshProMeshPanel();
+        return;
+    }
+    ProMesh::EditableMesh before = std::move(m_proMeshDragStart);
+    ProMesh::EditableMesh after = comp->mesh;
+    m_proMeshDragging = false;
+    m_proMeshDragStart = {};
+    auto previous = std::make_shared<ProMesh::EditableMesh>(std::move(before));
+    auto next = std::make_shared<ProMesh::EditableMesh>(std::move(after));
+    const Entity e = target;
+    m_history.Push(
+        "Transform Geometry",
+        [this, e, previous] {
+            if (auto* c = ActiveScene().Registry().try_get<ProMeshComponent>(e)) {
+                c->mesh = *previous;
+                c->mesh.Touch();
+            }
+        },
+        [this, e, next] {
+            if (auto* c = ActiveScene().Registry().try_get<ProMeshComponent>(e)) {
+                c->mesh = *next;
+                c->mesh.Touch();
+            }
+        });
+    RefreshProMeshPanel();
+}
+
+void EditorScreen::BuildProMeshOverlays() {
+    using namespace Math;
+    const Entity target = ProMeshTarget();
+    if (target == kNullEntity) return;
+    const auto* comp = ActiveScene().Registry().try_get<ProMeshComponent>(target);
+    if (!comp) return;
+    const auto* transform = ActiveScene().Registry().try_get<TransformComponent>(target);
+    if (!transform) return;
+    const Math::Mat4 model = transform->Matrix();
+    const ProMesh::EditableMesh& mesh = comp->mesh;
+    const ProMesh::MeshAdjacency adjacency = ProMesh::BuildAdjacency(mesh);
+
+    const Math::Vec3 edgeColor{0.72f, 0.75f, 0.78f};
+    const Math::Vec3 vertexColor{0.35f, 0.78f, 1.0f};
+    const Math::Vec3 selectedColor{1.0f, 0.55f, 0.1f};
+
+    auto selectedEdge = [&](u32 index) {
+        return std::find(m_proMeshSelection.edges.begin(), m_proMeshSelection.edges.end(), index) !=
+               m_proMeshSelection.edges.end();
+    };
+    auto selectedVertex = [&](u32 index) {
+        return std::find(m_proMeshSelection.vertices.begin(), m_proMeshSelection.vertices.end(),
+                         index) != m_proMeshSelection.vertices.end();
+    };
+
+    if (comp->showWireframe) {
+        for (u32 i = 0; i < adjacency.edges.size(); ++i) {
+            const auto& edge = adjacency.edges[i];
+            const Math::Vec3 a = ProMeshTransformPoint(model, mesh.positions[edge.key.a]);
+            const Math::Vec3 b = ProMeshTransformPoint(model, mesh.positions[edge.key.b]);
+            const bool on = selectedEdge(i);
+            m_overlayLines.push_back({a, on ? selectedColor : edgeColor});
+            m_overlayLines.push_back({b, on ? selectedColor : edgeColor});
+        }
+    }
+    // Selected face boundary loops (the face "highlight").
+    for (u32 f : m_proMeshSelection.faces) {
+        if (f >= mesh.faces.size()) continue;
+        const auto& face = mesh.faces[f];
+        for (usize i = 0; i < face.vertices.size(); ++i) {
+            const u32 v0 = face.vertices[i];
+            const u32 v1 = face.vertices[(i + 1) % face.vertices.size()];
+            m_overlayLines.push_back({ProMeshTransformPoint(model, mesh.positions[v0]), selectedColor});
+            m_overlayLines.push_back({ProMeshTransformPoint(model, mesh.positions[v1]), selectedColor});
+        }
+    }
+    if (comp->showVertices) {
+        // A small screen-independent cross per vertex; keep it modest so large
+        // meshes stay readable.
+        const f32 s = std::max(m_gizmoScale * 0.06f, 0.005f);
+        for (u32 i = 0; i < mesh.VertexCount(); ++i) {
+            const Math::Vec3 p = ProMeshTransformPoint(model, mesh.positions[i]);
+            const Math::Vec3 c = selectedVertex(i) ? selectedColor : vertexColor;
+            m_overlayLines.push_back({p - Vec3{s, 0.0f, 0.0f}, c});
+            m_overlayLines.push_back({p + Vec3{s, 0.0f, 0.0f}, c});
+            m_overlayLines.push_back({p - Vec3{0.0f, s, 0.0f}, c});
+            m_overlayLines.push_back({p + Vec3{0.0f, s, 0.0f}, c});
+            m_overlayLines.push_back({p - Vec3{0.0f, 0.0f, s}, c});
+            m_overlayLines.push_back({p + Vec3{0.0f, 0.0f, s}, c});
+        }
+    }
+
+    // Geometry transform gizmo at the selection pivot.
+    const auto mode = m_proMeshPanel.SelectionMode();
+    const bool hasSelection = mode == ProMesh::SelectionMode::Object || !m_proMeshSelection.Empty();
+    if (hasSelection && !m_proMeshDragging) {
+        std::vector<u32> vertices;
+        ProMeshSelectionVertices(mesh, adjacency, mode, m_proMeshSelection, vertices);
+        const Math::Vec3 localPivot = ProMesh::SelectionPivot(mesh, vertices);
+        const Math::Vec3 worldPivot = ProMeshTransformPoint(model, localPivot);
+        const GizmoTransform gt{worldPivot, Vec3{0.0f, 0.0f, 0.0f}, Vec3{1.0f, 1.0f, 1.0f}};
+        const auto& lines = m_gizmo.BuildLines(gt, m_gizmoScale, m_view);
+        m_overlayLines.insert(m_overlayLines.end(), lines.begin(), lines.end());
+    }
+}
+
+void EditorScreen::ProMeshAddMaterialSlot() {
+    if (ProMeshEdit("Add Material Slot", [](ProMesh::EditableMesh& mesh, std::string&) {
+            mesh.materials.push_back("");
+            return true;
+        })) {
+        RefreshProMeshPanel();
+    }
+}
+
+void EditorScreen::ProMeshRemoveMaterialSlot(int slot) {
+    if (slot < 0) return;
+    if (ProMeshEdit("Remove Material Slot", [slot](ProMesh::EditableMesh& mesh, std::string& error) {
+            if (static_cast<usize>(slot) >= mesh.materials.size()) {
+                error = "The material slot does not exist";
+                return false;
+            }
+            if (mesh.materials.size() == 1) {
+                error = "A mesh needs at least one material slot";
+                return false;
+            }
+            mesh.materials.erase(mesh.materials.begin() + slot);
+            for (auto& face : mesh.faces) {
+                if (face.material == static_cast<u32>(slot))
+                    face.material = 0;
+                else if (face.material > static_cast<u32>(slot))
+                    --face.material;
+            }
+            return true;
+        })) {
+        RefreshProMeshPanel();
+    }
+}
+
+void EditorScreen::ProMeshAssignMaterialSlot(int slot) {
+    if (slot < 0) return;
+    const Entity target = ProMeshTarget();
+    if (target == kNullEntity) return;
+    auto* comp = ActiveScene().Registry().try_get<ProMeshComponent>(target);
+    if (!comp) return;
+    if (static_cast<usize>(slot) >= comp->mesh.materials.size()) return;
+    const ProMesh::MeshAdjacency adjacency = ProMesh::BuildAdjacency(comp->mesh);
+    std::vector<u32> faces;
+    ProMeshSelectionFaces(comp->mesh, adjacency, m_proMeshPanel.SelectionMode(), m_proMeshSelection,
+                          faces);
+    if (ProMeshEdit("Assign Material", [&](ProMesh::EditableMesh& mesh, std::string&) {
+            ProMesh::AssignMaterial(mesh, faces, static_cast<u32>(slot));
+            return true;
+        })) {
+        RefreshProMeshPanel();
+    }
+}
+
+void EditorScreen::ProMeshSetMaterialPath(int slot, const std::string& path) {
+    if (slot < 0) return;
+    if (ProMeshEdit("Set Material Slot", [slot, &path](ProMesh::EditableMesh& mesh,
+                                                       std::string& error) {
+            if (static_cast<usize>(slot) >= mesh.materials.size()) {
+                error = "The material slot does not exist";
+                return false;
+            }
+            mesh.materials[slot] = path;
+            return true;
+        })) {
+        RefreshProMeshPanel();
+    }
+}
+
+void EditorScreen::ProMeshConvertToStaticMesh() {
+    const Entity target = ProMeshTarget();
+    if (target == kNullEntity) return;
+    auto* comp = ActiveScene().Registry().try_get<ProMeshComponent>(target);
+    if (!comp) return;
+    const MeshData render = ProMesh::BuildRenderMesh(comp->mesh);
+    if (render.vertices.empty() || render.indices.empty()) {
+        LUMA_USER_WARN("ProMesh", "The mesh has no geometry to convert");
+        return;
+    }
+    std::string base = ActiveScene().Registry().get<NameComponent>(target).name;
+    if (base.empty()) base = "ProMesh";
+    std::string virtualPath;
+    for (int suffix = 0; suffix < 1000; ++suffix) {
+        const std::string name = suffix == 0 ? base : base + "_" + std::to_string(suffix);
+        const std::string candidate = "/Game/Meshes/" + name;
+        if (!m_assetPaths.ToFile(candidate, {"lmesh"}).has_value()) {
+            virtualPath = candidate;
+            break;
+        }
+    }
+    if (virtualPath.empty()) {
+        LUMA_USER_ERROR("ProMesh", "Could not find a free name under /Game/Meshes");
+        return;
+    }
+    const auto file = m_assetPaths.MakeFilePath(virtualPath, "lmesh");
+    if (!file) {
+        LUMA_USER_ERROR("ProMesh", "Could not resolve '{}'", virtualPath);
+        return;
+    }
+    std::error_code ec;
+    std::filesystem::create_directories(file->parent_path(), ec);
+
+    LumaMeshData data;
+    data.name = std::filesystem::path(virtualPath).filename().string();
+    data.sourceFile = base;
+    data.importerVersion = "ProMesh";
+    data.vertices.resize(render.vertices.size());
+    for (usize i = 0; i < render.vertices.size(); ++i) {
+        const MeshVertex& src = render.vertices[i];
+        LumaVertex& dst = data.vertices[i];
+        dst.position = src.position;
+        dst.normal = src.normal;
+        dst.tangent = {src.tangent.x, src.tangent.y, src.tangent.z};
+        dst.bitangent = Math::Cross(src.normal, {src.tangent.x, src.tangent.y, src.tangent.z}) *
+                        src.tangent.w;
+        dst.texCoord = src.uv0;
+        dst.color = {1.0f, 1.0f, 1.0f, 1.0f};
+    }
+    data.indices = render.indices;
+    for (const MeshSection& section : render.sections) {
+        LumaSubmesh submesh{};
+        submesh.indexOffset = section.indexOffset;
+        submesh.indexCount = section.indexCount;
+        submesh.vertexOffset = 0;
+        submesh.vertexCount = static_cast<u32>(data.vertices.size());
+        submesh.materialName = section.materialName;
+        data.submeshes.push_back(std::move(submesh));
+    }
+    data.ComputeBounds();
+    if (!LumaMeshIO::WriteMesh(*file, data)) {
+        LUMA_USER_ERROR("ProMesh", "Could not write '{}'", file->string());
+        return;
+    }
+    m_assetRegistry.Scan();
+
+    ProMeshComponent before = *comp;
+    MeshRendererComponent after;
+    after.mesh = virtualPath;
+    after.skeletal = false;
+    after.materials = before.mesh.materials;
+    after.affectGI = before.affectGI;
+    after.emissiveGIBoost = before.emissiveGIBoost;
+    const Entity e = target;
+    auto previous = std::make_shared<ProMeshComponent>(std::move(before));
+    auto next = std::make_shared<MeshRendererComponent>(after);
+    m_history.Push(
+        "Convert ProMesh to Static Mesh",
+        [this, e, previous] {
+            if (auto* c = ActiveScene().Registry().try_get<MeshRendererComponent>(e))
+                ActiveScene().Registry().remove<MeshRendererComponent>(e);
+            ActiveScene().Registry().emplace_or_replace<ProMeshComponent>(e, *previous);
+        },
+        [this, e, next] {
+            if (auto* c = ActiveScene().Registry().try_get<ProMeshComponent>(e))
+                ActiveScene().Registry().remove<ProMeshComponent>(e);
+            ActiveScene().Registry().emplace_or_replace<MeshRendererComponent>(e, *next);
+        });
+    ActiveScene().Registry().remove<ProMeshComponent>(e);
+    ActiveScene().Registry().emplace_or_replace<MeshRendererComponent>(e, after);
+    m_proMeshTarget = kNullEntity;
+    m_proMeshSelection.Clear();
+    RefreshProMeshPanel();
+    LUMA_USER_INFO("ProMesh", "Converted '{}' to '{}'", base, virtualPath);
 }
 
 SceneView EditorScreen::BuildSceneView() {
@@ -5189,7 +5974,9 @@ SceneView EditorScreen::BuildSceneView() {
                                            manage && m_landscapePanel.ShowProxyGrid(), selecting);
         }
     }
-    if (!landscapeMode && ActiveScene().IsValid(m_selected) &&
+    const bool proMeshMode = m_levelMode == LevelMode::ProMesh && !m_runner.PlayScene();
+    if (proMeshMode) BuildProMeshOverlays();
+    if (!landscapeMode && !proMeshMode && ActiveScene().IsValid(m_selected) &&
         ActiveScene().Registry().all_of<TransformComponent>(m_selected)) {
         const auto& tf = ActiveScene().Registry().get<TransformComponent>(m_selected);
         GizmoTransform gt{tf.position, tf.rotationEuler, tf.scale};
@@ -5939,6 +6726,37 @@ void EditorScreen::RegisterEditorUi() {
                 m_outlinerPanel.Draw(c, r, ctx);
             }
         })));
+    {
+        // ProMesh mode's contextual modelling tools, docked to the far left of
+        // the World Outliner. Closed outside ProMesh mode (opened on entry).
+        PanelDesc proMesh = panel(
+            "promesh", "ProMesh", "Cube",
+            "Modelling tools for the editable ProMesh actor.", "outliner", Slate::DockDir::Left,
+            0.22f,
+            [this](Slate::Context& c, const Rect& r, Editor::Panels::PanelContext& ctx) {
+                RefreshProMeshPanel();
+                m_proMeshPanel.Draw(c, r, ctx);
+                int slot = -1;
+                std::string path;
+                if (m_proMeshPanel.ConsumeCreatePrimitive()) {
+                    CreateProMeshPrimitive(m_proMeshPanel.PrimitiveKindSel(),
+                                           m_proMeshPanel.PrimitiveSettings());
+                }
+                if (m_proMeshPanel.ConsumeApplyTool()) ApplyProMeshTool();
+                if (m_proMeshPanel.ConsumeSelectAll()) ProMeshSelectAll();
+                if (m_proMeshPanel.ConsumeClearSelection()) ProMeshClearSelection();
+                if (m_proMeshPanel.ConsumeConvertToStaticMesh()) ProMeshConvertToStaticMesh();
+                if (m_proMeshPanel.ConsumeAddMaterialSlot()) ProMeshAddMaterialSlot();
+                if (m_proMeshPanel.ConsumeRemoveMaterialSlot(slot))
+                    ProMeshRemoveMaterialSlot(slot);
+                if (m_proMeshPanel.ConsumeAssignMaterialSlot(slot))
+                    ProMeshAssignMaterialSlot(slot);
+                if (m_proMeshPanel.ConsumeSetMaterialPath(slot, path))
+                    ProMeshSetMaterialPath(slot, path);
+            });
+        proMesh.openByDefault = false;
+        reg.Add(panels.Register(std::move(proMesh)));
+    }
     reg.Add(panels.Register(panel(
         "inspector", "Inspector", "TabDetails", "Components of the selected object.", "viewport",
         Slate::DockDir::Right, 0.24f,
@@ -6825,10 +7643,13 @@ void EditorScreen::Draw(Slate::Context& ui, f32 width, f32 height) {
                "Generate Navigation\nBuild the current scene's navigation preview and show it in the viewport.");
     const Rect modeR{198.0f, top + 4.0f, 154.0f, 27.0f};
     const u64 modeId = Slate::Context::ID("toolbar.levelmode");
-    const char* modeLabel = m_levelMode == LevelMode::Selection ? "Selection Mode" : "Landscape Mode";
+    const char* modeLabel = m_levelMode == LevelMode::Selection   ? "Selection Mode"
+                            : m_levelMode == LevelMode::Landscape ? "Landscape Mode"
+                                                                  : "ProMesh Mode";
     const bool modeOpen = ui.IsMenuOpen(modeId);
-    const Slate::Icon modeIcon = m_levelMode == LevelMode::Selection
-                                     ? Slate::Icon::UseSelected : Slate::Icon::Plane;
+    const Slate::Icon modeIcon = m_levelMode == LevelMode::Selection   ? Slate::Icon::UseSelected
+                                 : m_levelMode == LevelMode::Landscape ? Slate::Icon::Plane
+                                                                       : Slate::Icon::Cube;
     if (ui.IconTextButton(modeId, modeR, modeIcon, modeLabel, t.textDim, modeOpen, 15.0f)) {
         Slate::MenuBuilder modeMenu;
         modeMenu.BeginSection("Editor Mode");
@@ -6836,12 +7657,17 @@ void EditorScreen::Draw(Slate::Context& ui, f32 width, f32 height) {
         selection.checked = m_levelMode == LevelMode::Selection;
         selection.shortcut = "Shift+1";
         modeMenu.AddEntry("Selection", Slate::Icon::UseSelected,
-                          [this] { m_levelMode = LevelMode::Selection; }, selection);
+                          [this] { SetLevelMode(LevelMode::Selection); }, selection);
         Slate::MenuEntryOptions landscape;
         landscape.checked = m_levelMode == LevelMode::Landscape;
         landscape.shortcut = "Shift+2";
         modeMenu.AddEntry("Landscape", Slate::Icon::Plane,
-                          [this] { m_levelMode = LevelMode::Landscape; }, landscape);
+                          [this] { SetLevelMode(LevelMode::Landscape); }, landscape);
+        Slate::MenuEntryOptions proMesh;
+        proMesh.checked = m_levelMode == LevelMode::ProMesh;
+        proMesh.shortcut = "Shift+3";
+        modeMenu.AddEntry("ProMesh", Slate::Icon::Cube,
+                          [this] { SetLevelMode(LevelMode::ProMesh); }, proMesh);
         modeMenu.EndSection();
         Slate::MenuOptions options;
         options.minWidth = 220.0f;
@@ -6850,7 +7676,7 @@ void EditorScreen::Draw(Slate::Context& ui, f32 width, f32 height) {
     Slate::DrawIcon(ui, {modeR.Right() - 20.0f, modeR.y + 7.0f, 13.0f, 13.0f},
                     modeOpen ? Slate::Icon::ChevronUp : Slate::Icon::ChevronDown, t.textDim);
     ui.Tooltip(Slate::Context::ID("tip.levelmode"), modeR,
-               "Switch between normal actor selection and terrain editing.");
+               "Switch between actor selection, terrain editing and ProMesh modelling.");
     const Rect playR{width / 2 - 46, top + 3.0f, 30, 28};
     const Rect pauseR{width / 2 - 14, top + 3.0f, 30, 28};
     const Rect stopR{width / 2 + 18, top + 3.0f, 30, 28};
@@ -7093,8 +7919,9 @@ void EditorScreen::HandleShortcuts(Slate::Context& ui) {
         }
     }
     if (!ctrl && ui.shiftDown()) {
-        if (ui.keyPressed(49)) { m_levelMode = LevelMode::Selection; return; }
-        if (ui.keyPressed(50)) { m_levelMode = LevelMode::Landscape; return; }
+        if (ui.keyPressed(49)) { SetLevelMode(LevelMode::Selection); return; }
+        if (ui.keyPressed(50)) { SetLevelMode(LevelMode::Landscape); return; }
+        if (ui.keyPressed(51)) { SetLevelMode(LevelMode::ProMesh); return; }
     }
     if (ctrl && ui.keyPressed(kKeyS)) {
         const bool overMaterialEditor =

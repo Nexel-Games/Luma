@@ -101,8 +101,7 @@ const TypeInfo<LandscapeAssetBlendComponent>& GetTypeInfo<LandscapeAssetBlendCom
 }
 
 template <>
-const TypeInfo<LandscapeComponent>& GetTypeInfo<LandscapeComponent>() {
-    static const TypeInfo<LandscapeComponent> info = [] {
+const TypeInfo<LandscapeComponent>& GetTypeInfo<LandscapeComponent>() {    static const TypeInfo<LandscapeComponent> info = [] {
         TypeBuilder<LandscapeComponent> b("Landscape");
         b.Property("sectionSize", &LandscapeComponent::sectionSize).Category("Landscape").DisplayName("Section Size").Range(7, 255);
         b.Property("componentsX", &LandscapeComponent::componentsX).Category("Landscape").DisplayName("Components X").Range(1, 64);
@@ -115,6 +114,40 @@ const TypeInfo<LandscapeComponent>& GetTypeInfo<LandscapeComponent>() {
         b.Property("material", &LandscapeComponent::material).Category("Landscape").DisplayName("Landscape Material");
         b.Property("heightData", &LandscapeComponent::heightData).Category("Height Data");
         b.Property("layers", &LandscapeComponent::layers).Category("Paint Layers");
+        return b.Build();
+    }();
+    return info;
+}
+
+template <>
+const TypeInfo<ProMeshComponent>& GetTypeInfo<ProMeshComponent>() {
+    static const TypeInfo<ProMeshComponent> info = [] {
+        TypeBuilder<ProMeshComponent> b("ProMesh");
+        b.Property("showWireframe", &ProMeshComponent::showWireframe)
+            .Category("ProMesh")
+            .DisplayName("Show Wireframe")
+            .Tooltip("Draw the editable topology's edges over the shaded mesh.");
+        b.Property("showVertices", &ProMeshComponent::showVertices)
+            .Category("ProMesh")
+            .DisplayName("Show Vertices");
+        b.Property("showFaces", &ProMeshComponent::showFaces)
+            .Category("ProMesh")
+            .DisplayName("Show Faces")
+            .Tooltip("Tint the selected faces in the viewport.");
+        b.Property("castShadow", &ProMeshComponent::castShadow)
+            .Category("Rendering")
+            .DisplayName("Cast Shadow");
+        b.Property("affectGI", &ProMeshComponent::affectGI)
+            .Category("Rendering")
+            .DisplayName("Affect GI");
+        b.Property("emissiveGIBoost", &ProMeshComponent::emissiveGIBoost)
+            .Category("Rendering")
+            .DisplayName("Emissive GI Boost")
+            .Range(0.0, 100.0);
+        b.Property("sourceAsset", &ProMeshComponent::sourceAsset)
+            .Category("ProMesh")
+            .DisplayName("Source Asset")
+            .Tooltip("The static mesh asset this ProMesh was converted from, if any.");
         return b.Build();
     }();
     return info;

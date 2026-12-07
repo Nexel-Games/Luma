@@ -1,0 +1,124 @@
+#pragma once
+
+#include <string>
+#include <vector>
+
+#include "Luma/Math/Math.h"
+#include "Luma/ProMesh/EditableMesh.h"
+
+// ProMesh topology editing operations. Every operation mutates an EditableMesh
+// in place, leaves the mesh structurally valid on success and is a no-op with
+// `error` set on failure. Callers snapshot the mesh first for undo.
+
+namespace Luma::ProMesh {
+
+enum class SelectionMode : u32 { Object = 0, Vertex, Edge, Face };
+
+struct MeshSelection {
+    std::vector<u32> vertices;
+    std::vector<u32> edges;  // indices into MeshAdjacency::edges
+    std::vector<u32> faces;
+
+    void Clear() {
+        vertices.clear();
+        edges.clear();
+        faces.clear();
+    }
+    bool Empty() const { return vertices.empty() && edges.empty() && faces.empty(); }
+};
+
+struct UVOptions {
+    f32 scale = 1.0f;
+    Math::Vec2 offset{0.0f, 0.0f};
+    f32 rotationDegrees = 0.0f;
+};
+
+// --- Selection conversion --------------------------------------------------
+
+void VerticesFromFaces(const EditableMesh&, const std::vector<u32>& faces,
+                       std::vector<u32>& outVertices);
+void EdgesFromFaces(const EditableMesh&, const MeshAdjacency&, const std::vector<u32>& faces,
+                    std::vector<u32>& outEdges);
+void FacesFromVertices(const EditableMesh&, const std::vector<u32>& vertices,
+                       std::vector<u32>& outFaces);
+void FacesFromEdges(const EditableMesh&, const MeshAdjacency&, const std::vector<u32>& edges,
+                    std::vector<u32>& outFaces);
+// Grows / shrinks a vertex selection by one connected ring.
+void GrowVertices(const EditableMesh&, const MeshAdjacency&, std::vector<u32>& vertices);
+void ShrinkVertices(const EditableMesh&, const MeshAdjacency&, std::vector<u32>& vertices);
+
+// --- Face operations -------------------------------------------------------
+
+// Extrudes the selected face region along its averaged normal. Adjacent
+// selected faces are extruded as one region (no interior walls).
+bool ExtrudeFaces(EditableMesh&, const std::vector<u32>& faces, f32 distance,
+                  std::string* error = nullptr);
+// Insets every selected face independently by `amount` metres.
+bool InsetFaces(EditableMesh&, const std::vector<u32>& faces, f32 amount,
+                std::string* error = nullptr);
+// Duplicates the selected faces in place (shared vertices are copied so the
+// new geometry can be moved independently).
+bool DuplicateFaces(EditableMesh&, const std::vector<u32>& faces,
+                    std::vector<u32>* outFaces = nullptr, std::string* error = nullptr);
+// Deletes faces, then removes vertices that no face uses.
+bool DeleteFaces(EditableMesh&, const std::vector<u32>& faces, std::string* error = nullptr);
+
+// --- Edge operations -------------------------------------------------------
+
+// Extrudes selected edges along the averaged adjacent-face normal.
+bool ExtrudeEdges(EditableMesh&, const MeshAdjacency&, const std::vector<u32>& edges,
+                  f32 distance, std::string* error = nullptr);
+
+// --- Vertex operations -----------------------------------------------------
+
+// Merges the selected vertices into one vertex at their median.
+bool WeldVertices(EditableMesh&, const std::vector<u32>& vertices, std::string* error = nullptr);
+// Merges vertices closer than `distance` (selected only when `vertices` is
+// non-empty, otherwise the whole mesh).
+bool MergeByDistance(EditableMesh&, const std::vector<u32>& vertices, f32 distance,
+                     std::string* error = nullptr);
+
+// --- Topology --------------------------------------------------------------
+
+// Catmull-Clark-style topological subdivision: adds an edge midpoint and a
+// face centre vertex, replacing every face with one quad per corner.
+bool Subdivide(EditableMesh&, std::string* error = nullptr);
+// Splits every face into triangles.
+bool Triangulate(EditableMesh&, std::string* error = nullptr);
+// Creates one n-gon per open boundary loop.
+bool FillHoles(EditableMesh&, std::string* error = nullptr);
+// Flips the winding of the selected faces (all faces when empty).
+bool FlipNormals(EditableMesh&, const std::vector<u32>& faces, std::string* error = nullptr);
+// Orients a closed mesh outward (positive signed volume); selected faces are
+// flipped when `faces` is non-empty.
+bool RecalculateNormals(EditableMesh&, const std::vector<u32>& faces, std::string* error = nullptr);
+// Removes degenerate faces and unused vertices.
+bool CleanupMesh(EditableMesh&, usize* removed = nullptr, std::string* error = nullptr);
+
+// --- Attributes ------------------------------------------------------------
+
+// Box-projects UVs for the selected faces (all when empty).
+void BoxProjectUVs(EditableMesh&, const std::vector<u32>& faces, const UVOptions&);
+// Offsets / rotates / scales the existing UVs of the selected faces.
+void TransformUVs(EditableMesh&, const std::vector<u32>& faces, const UVOptions&);
+// Sets smooth shading on the selected faces (all when empty).
+void SetSmoothShading(EditableMesh&, const std::vector<u32>& faces, bool smooth);
+// Assigns a material slot to the selected faces (all when empty).
+void AssignMaterial(EditableMesh&, const std::vector<u32>& faces, u32 slot);
+// Ensures the mesh has at least `count` material slots.
+void EnsureMaterialSlots(EditableMesh&, u32 count);
+
+// --- Transform -------------------------------------------------------------
+
+// Applies a pivot-based transform to the selected vertices (all when empty).
+// `axis`: 0 = all, 1 = X, 2 = Y, 3 = Z. `snap` rounds the translation to
+// `snapStep` and the rotation to `snapAngle` degrees.
+void TransformVertices(EditableMesh&, const std::vector<u32>& vertices,
+                       const Math::Vec3& pivot, const Math::Vec3& translation,
+                       const Math::Vec3& rotationEulerDegrees, const Math::Vec3& scale,
+                       int axis, bool snap, f32 snapStep, f32 snapAngle);
+
+// Median of the selected vertices (or the mesh bounds centre when empty).
+Math::Vec3 SelectionPivot(const EditableMesh&, const std::vector<u32>& vertices);
+
+}  // namespace Luma::ProMesh

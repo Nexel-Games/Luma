@@ -257,6 +257,14 @@ private:
         std::vector<Rig::BoneMappingSlot> rigSlots;
         bool failed = false;
     };
+    // Derived render mesh of a ProMesh actor, keyed by entity.
+    struct ProMeshEntry {
+        MeshHandle handle = kInvalidHandle;
+        u64 revision = 0;
+        u32 sectionCount = 0;
+        std::vector<std::string> materials;  // one per section
+        bool failed = false;
+    };
 
     void SyncMaterial(const std::string& path, SceneRenderer& renderer,
                       Material::MaterialLibrary& library);
@@ -291,6 +299,7 @@ private:
     bool m_landscapeTerrainSpecValid = false;
     std::unordered_map<std::string, TextureEntry> m_textures;    // by virtual path
     std::unordered_map<std::string, MeshEntry> m_meshes;  // by virtual path
+    std::unordered_map<u32, ProMeshEntry> m_proMeshes;    // by entity id
     std::unordered_map<std::string, AnimationEntry> m_animations;
     std::vector<std::string> m_staleAnimations;
     // Root motion (Drive): per-frame horizontal travel in clip space, built by

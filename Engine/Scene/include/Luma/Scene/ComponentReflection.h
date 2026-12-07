@@ -161,6 +161,10 @@ template <>
 const TypeInfo<LandscapeAssetBlendComponent>& GetTypeInfo<LandscapeAssetBlendComponent>();
 template <>
 const TypeInfo<LandscapeComponent>& GetTypeInfo<LandscapeComponent>();
+
+// A native editable ProMesh actor (topology stored in the scene).
+template <>
+const TypeInfo<ProMeshComponent>& GetTypeInfo<ProMeshComponent>();
 template <>
 const TypeInfo<AnimationPlayerComponent>& GetTypeInfo<AnimationPlayerComponent>();
 template <>

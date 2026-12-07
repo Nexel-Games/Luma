@@ -66,9 +66,9 @@ TEST_CASE("Built-in components are registered in order with their scene keys",
           "[scene][components]") {
     ComponentRegistry reg;
     Luma::RegistrationSet builtins = Luma::RegisterBuiltinComponents(reg);
-    REQUIRE(builtins.Size() == 24);
+    REQUIRE(builtins.Size() == 25);
     REQUIRE(Ids(reg) == std::vector<std::string>{"Name", "Transform", "MeshRenderer", "LandscapeAssetBlend",
-                                                 "Landscape", "AnimationPlayer",
+                                                 "Landscape", "ProMesh", "AnimationPlayer",
                                                  "AnimationBlueprint", "CharacterController", "NavMeshBoundsVolume",
                                                  "NavigationModifier", "NavigationObstacle", "NavigationLink", "NavigationAgent", "PathFollowing", "SkeletonJoint", "Canvas",
                                                  "XGraph",

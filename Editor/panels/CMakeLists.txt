@@ -4,6 +4,7 @@
 
 add_subdirectory(WorldOutliner)
 add_subdirectory(Landscape)
+add_subdirectory(ProMesh)
 add_subdirectory(Viewport)
 add_subdirectory(Preferences)
 add_subdirectory(Inspector)
