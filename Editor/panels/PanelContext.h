@@ -119,6 +119,25 @@ struct PanelContext {
     std::function<void(bool committed)> onProMeshGizmoEnd;
     std::function<void(const Math::Vec3& origin, const Math::Vec3& direction, bool additive)>
         onProMeshPickRay;
+    // ProMesh primitive placement (Create grid): while proMeshPlacing is true a
+    // hover reports the pointer ray every frame (for the ghost preview) and a
+    // left click (released without dragging) drops the armed primitive there,
+    // instead of picking geometry. The owner shows Accept / Cancel afterwards.
+    bool proMeshPlacing = false;
+    std::function<void(const Math::Vec3& origin, const Math::Vec3& direction)> onProMeshPlaceHover;
+    std::function<void(const Math::Vec3& origin, const Math::Vec3& direction)> onProMeshPlaceClick;
+    // A just-dropped primitive is awaiting Accept / Cancel: the viewport runs a
+    // transform gizmo on it (at proMeshPlacePivot, the actor's world position)
+    // and reports the delta so the owner moves the actor.
+    bool proMeshPlacePending = false;
+    Math::Vec3 proMeshPlacePivot{0.0f, 0.0f, 0.0f};      // the actor's position
+    Math::Vec3 proMeshPlaceRotation{0.0f, 0.0f, 0.0f};   // its rotation (degrees)
+    Math::Vec3 proMeshPlaceScale{1.0f, 1.0f, 1.0f};      // its scale
+    std::function<void(const Math::Vec3& position, const Math::Vec3& rotationEuler,
+                       const Math::Vec3& scale, int mode)>
+        onProMeshPlaceGizmo;
+    std::function<void()> onProMeshPlaceGizmoBegin;
+    std::function<void(bool committed)> onProMeshPlaceGizmoEnd;
 
     // Edit handles of the selected actor drawn in the viewport (e.g. the
     // control points of a Waterscape river / lake spline), in world space. The

@@ -10,22 +10,38 @@
 
 namespace Luma::Editor::Panels {
 
-// ProMesh mode panel, laid out like Unreal's modelling panel:
+// ProMesh mode panel, laid out like Unreal's Modeling Mode:
 //
-//   [ Tools | Create | Details | Materials ]   mode tabs
-//   [icon][icon][icon]...                       selection / tool palette
-//   > Section                                   collapsible property groups
-//     Name          | value                     property grid (divider lines)
+//   [ Object | Vertex | Edge | Face ]   selection mode (always visible)
+//   [ Select All ]      [ Clear ]
+//   ┌──────┬──────────────────────────┐
+//   │ rail │  labelled tool grid       │  rail = vertical category buttons
+//   │ ▓Crea│  [icon Extrude][icon Inset]  (Create / XForm / Model / Mesh /
+//   │  XFrm│  [icon Duplic][icon Delete]   Normals / UVs / Materials / Details)
+//   │ ▸Modl│  ───────────────────────  │
+//   │  Mesh│  Active: Extrude           │  active tool's parameters + Apply
+//   │  ... │  Distance  [ 0.25 m ]     │
+//   └──────┴──────────────────────────┘
 //
-// Tools: Select / Move / Rotate / Scale plus the destructive modelling
-// operations (Extrude, Inset, ...). Create: a procedural primitive with its
-// dimensions. Details: topology statistics and selection counts. Materials:
-// the mesh's material slots, assignable to the current face selection.
+// Each rail category shows its own content: a labelled tool grid (XForm, Model,
+// Mesh, Normals, UVs) with the active tool's parameters below, or a dedicated
+// form (Create primitives, Materials slots, Details statistics).
 //
 // The panel owns tool state only. EditorScreen reads it (and consumes the
 // one-shot requests) after Draw, applies the operation with validation and
 // records exactly one undo step.
-enum class ProMeshTab { Tools, Create, Details, Materials };
+
+// Left-rail categories, Unreal Modeling-Mode style.
+enum class ProMeshCategory {
+    Create,
+    XForm,
+    Model,
+    Mesh,
+    Normals,
+    UVs,
+    Materials,
+    Details
+};
 
 enum class ProMeshTool {
     Select,
@@ -65,7 +81,7 @@ class ProMeshPanel {
 public:
     void Draw(Slate::Context& ui, const Slate::Rect& body, PanelContext& ctx);
 
-    ProMeshTab Tab() const { return m_tab; }
+    ProMeshCategory Category() const { return m_category; }
     ProMeshTool Tool() const { return m_tool; }
     ProMesh::SelectionMode SelectionMode() const { return m_selMode; }
 
@@ -78,10 +94,15 @@ public:
     f32 UVScale() const { return m_uvScale; }
     f32 UVRotation() const { return m_uvRot; }
 
-    // Create.
+    // Create. Clicking a primitive in the grid arms interactive placement for
+    // that kind; EditorScreen then drops it where the user clicks in the
+    // viewport (Unreal Modeling-Mode style), instead of building immediately.
     ProMesh::PrimitiveKind PrimitiveKindSel() const { return m_primitive; }
     const ProMesh::PrimitiveParams& PrimitiveSettings() const { return m_params; }
-    bool ConsumeCreatePrimitive() { return Consume(m_create); }
+    bool ConsumeArmPlacement() { return Consume(m_armPlace); }
+    // EditorScreen reports whether a placement is currently armed, so the grid
+    // can highlight the active primitive.
+    void SetPlacingActive(bool active) { m_placingActive = active; }
 
     // One-shot operations raised by buttons this frame.
     bool ConsumeApplyTool() { return Consume(m_applyTool); }
@@ -113,17 +134,28 @@ private:
         return v;
     }
 
-    void DrawModeTabs(Slate::Context& ui, const Slate::Rect& body, f32& y);
-    void DrawSelectionPalette(Slate::Context& ui, const Slate::Rect& body, f32& y);
+    void DrawSelectionStrip(Slate::Context& ui, const Slate::Rect& body, f32& y);
+    void DrawRail(Slate::Context& ui, const Slate::Rect& rail);
     bool Section(Slate::Context& ui, const Slate::Rect& body, f32& y, const char* id,
                  const char* title, bool& open);
+    // A labelled icon+text tool button in the content grid. Sets m_tool on click.
+    bool ToolButton(Slate::Context& ui, const Slate::Rect& r, ProMeshTool tool);
+    // Lays out the current category's tools as a two-column grid.
+    void DrawToolGrid(Slate::Context& ui, const Slate::Rect& body, f32& y,
+                      const ProMeshTool* tools, int count);
+    // Parameters + Apply for the active tool (when it belongs to this category).
+    void DrawActiveToolParams(Slate::Context& ui, const Slate::Rect& body, f32& y);
 
-    void DrawTools(Slate::Context& ui, const Slate::Rect& body, f32& y);
     void DrawCreate(Slate::Context& ui, const Slate::Rect& body, f32& y);
+    void DrawModel(Slate::Context& ui, const Slate::Rect& body, f32& y);
+    void DrawMesh(Slate::Context& ui, const Slate::Rect& body, f32& y);
+    void DrawXForm(Slate::Context& ui, const Slate::Rect& body, f32& y);
+    void DrawNormals(Slate::Context& ui, const Slate::Rect& body, f32& y);
+    void DrawUVs(Slate::Context& ui, const Slate::Rect& body, f32& y);
     void DrawDetails(Slate::Context& ui, const Slate::Rect& body, f32& y);
     void DrawMaterials(Slate::Context& ui, const Slate::Rect& body, f32& y);
 
-    ProMeshTab m_tab = ProMeshTab::Tools;
+    ProMeshCategory m_category = ProMeshCategory::Create;
     ProMeshTool m_tool = ProMeshTool::Select;
     ProMesh::SelectionMode m_selMode = ProMesh::SelectionMode::Face;
     ProMeshPanelStats m_stats;
@@ -141,7 +173,8 @@ private:
     std::vector<std::string> m_materialEdits;
     u64 m_materialStamp = 0;
 
-    bool m_create = false;
+    bool m_armPlace = false;      // a primitive cell was clicked this frame
+    bool m_placingActive = false;  // EditorScreen: a placement is armed
     bool m_applyTool = false;
     bool m_selectAll = false;
     bool m_clearSelection = false;
@@ -152,8 +185,7 @@ private:
     int m_setMaterial = -1;
     std::string m_setMaterialPath;
 
-    bool m_openTool = true, m_openSelection = true, m_openPrimitive = true,
-         m_openDimensions = true, m_openStats = true, m_openMaterials = true;
+    bool m_openDimensions = true, m_openStats = true, m_openMaterials = true;
     f32 m_scroll = 0.0f;
 };
 

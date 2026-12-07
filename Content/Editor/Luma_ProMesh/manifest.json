@@ -1,0 +1,559 @@
+{
+  "pack": "Luma ProMesh Icon Pack V1 \u2014 Metallic Edition",
+  "version": "1.0",
+  "icons_total": 31,
+  "tier1_visible_count": 10,
+  "tier2_count": 21,
+  "full_tier1_expected": 44,
+  "tier1_missing_definitions": 34,
+  "optional_primitives_not_included": [
+    "PmPrimBox",
+    "PmPrimSphere",
+    "PmPrimPlane",
+    "PmPrimCylinder",
+    "PmPrimCone",
+    "PmPrimTorus",
+    "PmPrimCapsule",
+    "PmPrimPrism",
+    "PmPrimCustom"
+  ],
+  "png_sizes": [
+    16,
+    24,
+    32,
+    48,
+    64,
+    128,
+    256,
+    512
+  ],
+  "icons": [
+    {
+      "id": "PmFlipNormals",
+      "tier": "Tier1",
+      "category": "Normals_Shading",
+      "description": "Reverse a mesh face normal",
+      "svg": "SVG/PmFlipNormals.svg",
+      "png": {
+        "16": "PNG/16x16/PmFlipNormals.png",
+        "24": "PNG/24x24/PmFlipNormals.png",
+        "32": "PNG/32x32/PmFlipNormals.png",
+        "48": "PNG/48x48/PmFlipNormals.png",
+        "64": "PNG/64x64/PmFlipNormals.png",
+        "128": "PNG/128x128/PmFlipNormals.png",
+        "256": "PNG/256x256/PmFlipNormals.png",
+        "512": "PNG/512x512/PmFlipNormals.png"
+      }
+    },
+    {
+      "id": "PmRecalculateNormals",
+      "tier": "Tier1",
+      "category": "Normals_Shading",
+      "description": "Recalculate outward face normals",
+      "svg": "SVG/PmRecalculateNormals.svg",
+      "png": {
+        "16": "PNG/16x16/PmRecalculateNormals.png",
+        "24": "PNG/24x24/PmRecalculateNormals.png",
+        "32": "PNG/32x32/PmRecalculateNormals.png",
+        "48": "PNG/48x48/PmRecalculateNormals.png",
+        "64": "PNG/64x64/PmRecalculateNormals.png",
+        "128": "PNG/128x128/PmRecalculateNormals.png",
+        "256": "PNG/256x256/PmRecalculateNormals.png",
+        "512": "PNG/512x512/PmRecalculateNormals.png"
+      }
+    },
+    {
+      "id": "PmSmoothShading",
+      "tier": "Tier1",
+      "category": "Normals_Shading",
+      "description": "Smooth-shaded sphere",
+      "svg": "SVG/PmSmoothShading.svg",
+      "png": {
+        "16": "PNG/16x16/PmSmoothShading.png",
+        "24": "PNG/24x24/PmSmoothShading.png",
+        "32": "PNG/32x32/PmSmoothShading.png",
+        "48": "PNG/48x48/PmSmoothShading.png",
+        "64": "PNG/64x64/PmSmoothShading.png",
+        "128": "PNG/128x128/PmSmoothShading.png",
+        "256": "PNG/256x256/PmSmoothShading.png",
+        "512": "PNG/512x512/PmSmoothShading.png"
+      }
+    },
+    {
+      "id": "PmFlatShading",
+      "tier": "Tier1",
+      "category": "Normals_Shading",
+      "description": "Faceted low-poly sphere",
+      "svg": "SVG/PmFlatShading.svg",
+      "png": {
+        "16": "PNG/16x16/PmFlatShading.png",
+        "24": "PNG/24x24/PmFlatShading.png",
+        "32": "PNG/32x32/PmFlatShading.png",
+        "48": "PNG/48x48/PmFlatShading.png",
+        "64": "PNG/64x64/PmFlatShading.png",
+        "128": "PNG/128x128/PmFlatShading.png",
+        "256": "PNG/256x256/PmFlatShading.png",
+        "512": "PNG/512x512/PmFlatShading.png"
+      }
+    },
+    {
+      "id": "PmBoxUV",
+      "tier": "Tier1",
+      "category": "UVs",
+      "description": "Box UV projection",
+      "svg": "SVG/PmBoxUV.svg",
+      "png": {
+        "16": "PNG/16x16/PmBoxUV.png",
+        "24": "PNG/24x24/PmBoxUV.png",
+        "32": "PNG/32x32/PmBoxUV.png",
+        "48": "PNG/48x48/PmBoxUV.png",
+        "64": "PNG/64x64/PmBoxUV.png",
+        "128": "PNG/128x128/PmBoxUV.png",
+        "256": "PNG/256x256/PmBoxUV.png",
+        "512": "PNG/512x512/PmBoxUV.png"
+      }
+    },
+    {
+      "id": "PmAssignMaterial",
+      "tier": "Tier1",
+      "category": "Materials",
+      "description": "Paint material onto a face",
+      "svg": "SVG/PmAssignMaterial.svg",
+      "png": {
+        "16": "PNG/16x16/PmAssignMaterial.png",
+        "24": "PNG/24x24/PmAssignMaterial.png",
+        "32": "PNG/32x32/PmAssignMaterial.png",
+        "48": "PNG/48x48/PmAssignMaterial.png",
+        "64": "PNG/64x64/PmAssignMaterial.png",
+        "128": "PNG/128x128/PmAssignMaterial.png",
+        "256": "PNG/256x256/PmAssignMaterial.png",
+        "512": "PNG/512x512/PmAssignMaterial.png"
+      }
+    },
+    {
+      "id": "PmMaterialSlot",
+      "tier": "Tier1",
+      "category": "Materials",
+      "description": "Material slot swatch",
+      "svg": "SVG/PmMaterialSlot.svg",
+      "png": {
+        "16": "PNG/16x16/PmMaterialSlot.png",
+        "24": "PNG/24x24/PmMaterialSlot.png",
+        "32": "PNG/32x32/PmMaterialSlot.png",
+        "48": "PNG/48x48/PmMaterialSlot.png",
+        "64": "PNG/64x64/PmMaterialSlot.png",
+        "128": "PNG/128x128/PmMaterialSlot.png",
+        "256": "PNG/256x256/PmMaterialSlot.png",
+        "512": "PNG/512x512/PmMaterialSlot.png"
+      }
+    },
+    {
+      "id": "PmSelectAll",
+      "tier": "Tier1",
+      "category": "Selection_Actions",
+      "description": "Select entire mesh",
+      "svg": "SVG/PmSelectAll.svg",
+      "png": {
+        "16": "PNG/16x16/PmSelectAll.png",
+        "24": "PNG/24x24/PmSelectAll.png",
+        "32": "PNG/32x32/PmSelectAll.png",
+        "48": "PNG/48x48/PmSelectAll.png",
+        "64": "PNG/64x64/PmSelectAll.png",
+        "128": "PNG/128x128/PmSelectAll.png",
+        "256": "PNG/256x256/PmSelectAll.png",
+        "512": "PNG/512x512/PmSelectAll.png"
+      }
+    },
+    {
+      "id": "PmClearSelection",
+      "tier": "Tier1",
+      "category": "Selection_Actions",
+      "description": "Clear mesh selection",
+      "svg": "SVG/PmClearSelection.svg",
+      "png": {
+        "16": "PNG/16x16/PmClearSelection.png",
+        "24": "PNG/24x24/PmClearSelection.png",
+        "32": "PNG/32x32/PmClearSelection.png",
+        "48": "PNG/48x48/PmClearSelection.png",
+        "64": "PNG/64x64/PmClearSelection.png",
+        "128": "PNG/128x128/PmClearSelection.png",
+        "256": "PNG/256x256/PmClearSelection.png",
+        "512": "PNG/512x512/PmClearSelection.png"
+      }
+    },
+    {
+      "id": "PmConvertToStaticMesh",
+      "tier": "Tier1",
+      "category": "Selection_Actions",
+      "description": "Convert editable mesh to static mesh asset",
+      "svg": "SVG/PmConvertToStaticMesh.svg",
+      "png": {
+        "16": "PNG/16x16/PmConvertToStaticMesh.png",
+        "24": "PNG/24x24/PmConvertToStaticMesh.png",
+        "32": "PNG/32x32/PmConvertToStaticMesh.png",
+        "48": "PNG/48x48/PmConvertToStaticMesh.png",
+        "64": "PNG/64x64/PmConvertToStaticMesh.png",
+        "128": "PNG/128x128/PmConvertToStaticMesh.png",
+        "256": "PNG/256x256/PmConvertToStaticMesh.png",
+        "512": "PNG/512x512/PmConvertToStaticMesh.png"
+      }
+    },
+    {
+      "id": "PmCatSelect",
+      "tier": "Tier2",
+      "category": "Rail_Categories",
+      "description": "Geometry marquee selection",
+      "svg": "SVG/PmCatSelect.svg",
+      "png": {
+        "16": "PNG/16x16/PmCatSelect.png",
+        "24": "PNG/24x24/PmCatSelect.png",
+        "32": "PNG/32x32/PmCatSelect.png",
+        "48": "PNG/48x48/PmCatSelect.png",
+        "64": "PNG/64x64/PmCatSelect.png",
+        "128": "PNG/128x128/PmCatSelect.png",
+        "256": "PNG/256x256/PmCatSelect.png",
+        "512": "PNG/512x512/PmCatSelect.png"
+      }
+    },
+    {
+      "id": "PmCatDeform",
+      "tier": "Tier2",
+      "category": "Rail_Categories",
+      "description": "Deformation category",
+      "svg": "SVG/PmCatDeform.svg",
+      "png": {
+        "16": "PNG/16x16/PmCatDeform.png",
+        "24": "PNG/24x24/PmCatDeform.png",
+        "32": "PNG/32x32/PmCatDeform.png",
+        "48": "PNG/48x48/PmCatDeform.png",
+        "64": "PNG/64x64/PmCatDeform.png",
+        "128": "PNG/128x128/PmCatDeform.png",
+        "256": "PNG/256x256/PmCatDeform.png",
+        "512": "PNG/512x512/PmCatDeform.png"
+      }
+    },
+    {
+      "id": "PmCatVoxel",
+      "tier": "Tier2",
+      "category": "Rail_Categories",
+      "description": "Voxel category",
+      "svg": "SVG/PmCatVoxel.svg",
+      "png": {
+        "16": "PNG/16x16/PmCatVoxel.png",
+        "24": "PNG/24x24/PmCatVoxel.png",
+        "32": "PNG/32x32/PmCatVoxel.png",
+        "48": "PNG/48x48/PmCatVoxel.png",
+        "64": "PNG/64x64/PmCatVoxel.png",
+        "128": "PNG/128x128/PmCatVoxel.png",
+        "256": "PNG/256x256/PmCatVoxel.png",
+        "512": "PNG/512x512/PmCatVoxel.png"
+      }
+    },
+    {
+      "id": "PmCatBake",
+      "tier": "Tier2",
+      "category": "Rail_Categories",
+      "description": "Texture bake category",
+      "svg": "SVG/PmCatBake.svg",
+      "png": {
+        "16": "PNG/16x16/PmCatBake.png",
+        "24": "PNG/24x24/PmCatBake.png",
+        "32": "PNG/32x32/PmCatBake.png",
+        "48": "PNG/48x48/PmCatBake.png",
+        "64": "PNG/64x64/PmCatBake.png",
+        "128": "PNG/128x128/PmCatBake.png",
+        "256": "PNG/256x256/PmCatBake.png",
+        "512": "PNG/512x512/PmCatBake.png"
+      }
+    },
+    {
+      "id": "PmCatSnapping",
+      "tier": "Tier2",
+      "category": "Rail_Categories",
+      "description": "Snapping category",
+      "svg": "SVG/PmCatSnapping.svg",
+      "png": {
+        "16": "PNG/16x16/PmCatSnapping.png",
+        "24": "PNG/24x24/PmCatSnapping.png",
+        "32": "PNG/32x32/PmCatSnapping.png",
+        "48": "PNG/48x48/PmCatSnapping.png",
+        "64": "PNG/64x64/PmCatSnapping.png",
+        "128": "PNG/128x128/PmCatSnapping.png",
+        "256": "PNG/256x256/PmCatSnapping.png",
+        "512": "PNG/512x512/PmCatSnapping.png"
+      }
+    },
+    {
+      "id": "PmCatFavorites",
+      "tier": "Tier2",
+      "category": "Rail_Categories",
+      "description": "Favorites category",
+      "svg": "SVG/PmCatFavorites.svg",
+      "png": {
+        "16": "PNG/16x16/PmCatFavorites.png",
+        "24": "PNG/24x24/PmCatFavorites.png",
+        "32": "PNG/32x32/PmCatFavorites.png",
+        "48": "PNG/48x48/PmCatFavorites.png",
+        "64": "PNG/64x64/PmCatFavorites.png",
+        "128": "PNG/128x128/PmCatFavorites.png",
+        "256": "PNG/256x256/PmCatFavorites.png",
+        "512": "PNG/512x512/PmCatFavorites.png"
+      }
+    },
+    {
+      "id": "PmCatMore",
+      "tier": "Tier2",
+      "category": "Rail_Categories",
+      "description": "More / overflow",
+      "svg": "SVG/PmCatMore.svg",
+      "png": {
+        "16": "PNG/16x16/PmCatMore.png",
+        "24": "PNG/24x24/PmCatMore.png",
+        "32": "PNG/32x32/PmCatMore.png",
+        "48": "PNG/48x48/PmCatMore.png",
+        "64": "PNG/64x64/PmCatMore.png",
+        "128": "PNG/128x128/PmCatMore.png",
+        "256": "PNG/256x256/PmCatMore.png",
+        "512": "PNG/512x512/PmCatMore.png"
+      }
+    },
+    {
+      "id": "PmBevel",
+      "tier": "Tier2",
+      "category": "Model_Tools",
+      "description": "Chamfer / bevel edge",
+      "svg": "SVG/PmBevel.svg",
+      "png": {
+        "16": "PNG/16x16/PmBevel.png",
+        "24": "PNG/24x24/PmBevel.png",
+        "32": "PNG/32x32/PmBevel.png",
+        "48": "PNG/48x48/PmBevel.png",
+        "64": "PNG/64x64/PmBevel.png",
+        "128": "PNG/128x128/PmBevel.png",
+        "256": "PNG/256x256/PmBevel.png",
+        "512": "PNG/512x512/PmBevel.png"
+      }
+    },
+    {
+      "id": "PmBridge",
+      "tier": "Tier2",
+      "category": "Model_Tools",
+      "description": "Bridge two edge loops",
+      "svg": "SVG/PmBridge.svg",
+      "png": {
+        "16": "PNG/16x16/PmBridge.png",
+        "24": "PNG/24x24/PmBridge.png",
+        "32": "PNG/32x32/PmBridge.png",
+        "48": "PNG/48x48/PmBridge.png",
+        "64": "PNG/64x64/PmBridge.png",
+        "128": "PNG/128x128/PmBridge.png",
+        "256": "PNG/256x256/PmBridge.png",
+        "512": "PNG/512x512/PmBridge.png"
+      }
+    },
+    {
+      "id": "PmLoopCut",
+      "tier": "Tier2",
+      "category": "Model_Tools",
+      "description": "Insert loop cut",
+      "svg": "SVG/PmLoopCut.svg",
+      "png": {
+        "16": "PNG/16x16/PmLoopCut.png",
+        "24": "PNG/24x24/PmLoopCut.png",
+        "32": "PNG/32x32/PmLoopCut.png",
+        "48": "PNG/48x48/PmLoopCut.png",
+        "64": "PNG/64x64/PmLoopCut.png",
+        "128": "PNG/128x128/PmLoopCut.png",
+        "256": "PNG/256x256/PmLoopCut.png",
+        "512": "PNG/512x512/PmLoopCut.png"
+      }
+    },
+    {
+      "id": "PmKnife",
+      "tier": "Tier2",
+      "category": "Model_Tools",
+      "description": "Knife cut tool",
+      "svg": "SVG/PmKnife.svg",
+      "png": {
+        "16": "PNG/16x16/PmKnife.png",
+        "24": "PNG/24x24/PmKnife.png",
+        "32": "PNG/32x32/PmKnife.png",
+        "48": "PNG/48x48/PmKnife.png",
+        "64": "PNG/64x64/PmKnife.png",
+        "128": "PNG/128x128/PmKnife.png",
+        "256": "PNG/256x256/PmKnife.png",
+        "512": "PNG/512x512/PmKnife.png"
+      }
+    },
+    {
+      "id": "PmRemesh",
+      "tier": "Tier2",
+      "category": "Mesh_Tools",
+      "description": "Regular remeshing",
+      "svg": "SVG/PmRemesh.svg",
+      "png": {
+        "16": "PNG/16x16/PmRemesh.png",
+        "24": "PNG/24x24/PmRemesh.png",
+        "32": "PNG/32x32/PmRemesh.png",
+        "48": "PNG/48x48/PmRemesh.png",
+        "64": "PNG/64x64/PmRemesh.png",
+        "128": "PNG/128x128/PmRemesh.png",
+        "256": "PNG/256x256/PmRemesh.png",
+        "512": "PNG/512x512/PmRemesh.png"
+      }
+    },
+    {
+      "id": "PmSimplify",
+      "tier": "Tier2",
+      "category": "Mesh_Tools",
+      "description": "Simplify mesh density",
+      "svg": "SVG/PmSimplify.svg",
+      "png": {
+        "16": "PNG/16x16/PmSimplify.png",
+        "24": "PNG/24x24/PmSimplify.png",
+        "32": "PNG/32x32/PmSimplify.png",
+        "48": "PNG/48x48/PmSimplify.png",
+        "64": "PNG/64x64/PmSimplify.png",
+        "128": "PNG/128x128/PmSimplify.png",
+        "256": "PNG/256x256/PmSimplify.png",
+        "512": "PNG/512x512/PmSimplify.png"
+      }
+    },
+    {
+      "id": "PmMarkSharp",
+      "tier": "Tier2",
+      "category": "Normals_Shading",
+      "description": "Mark a hard edge",
+      "svg": "SVG/PmMarkSharp.svg",
+      "png": {
+        "16": "PNG/16x16/PmMarkSharp.png",
+        "24": "PNG/24x24/PmMarkSharp.png",
+        "32": "PNG/32x32/PmMarkSharp.png",
+        "48": "PNG/48x48/PmMarkSharp.png",
+        "64": "PNG/64x64/PmMarkSharp.png",
+        "128": "PNG/128x128/PmMarkSharp.png",
+        "256": "PNG/256x256/PmMarkSharp.png",
+        "512": "PNG/512x512/PmMarkSharp.png"
+      }
+    },
+    {
+      "id": "PmPlanarUV",
+      "tier": "Tier2",
+      "category": "UVs",
+      "description": "Planar UV projection",
+      "svg": "SVG/PmPlanarUV.svg",
+      "png": {
+        "16": "PNG/16x16/PmPlanarUV.png",
+        "24": "PNG/24x24/PmPlanarUV.png",
+        "32": "PNG/32x32/PmPlanarUV.png",
+        "48": "PNG/48x48/PmPlanarUV.png",
+        "64": "PNG/64x64/PmPlanarUV.png",
+        "128": "PNG/128x128/PmPlanarUV.png",
+        "256": "PNG/256x256/PmPlanarUV.png",
+        "512": "PNG/512x512/PmPlanarUV.png"
+      }
+    },
+    {
+      "id": "PmUnwrap",
+      "tier": "Tier2",
+      "category": "UVs",
+      "description": "Unfold mesh UVs",
+      "svg": "SVG/PmUnwrap.svg",
+      "png": {
+        "16": "PNG/16x16/PmUnwrap.png",
+        "24": "PNG/24x24/PmUnwrap.png",
+        "32": "PNG/32x32/PmUnwrap.png",
+        "48": "PNG/48x48/PmUnwrap.png",
+        "64": "PNG/64x64/PmUnwrap.png",
+        "128": "PNG/128x128/PmUnwrap.png",
+        "256": "PNG/256x256/PmUnwrap.png",
+        "512": "PNG/512x512/PmUnwrap.png"
+      }
+    },
+    {
+      "id": "PmUVTransform",
+      "tier": "Tier2",
+      "category": "UVs",
+      "description": "Transform UV island",
+      "svg": "SVG/PmUVTransform.svg",
+      "png": {
+        "16": "PNG/16x16/PmUVTransform.png",
+        "24": "PNG/24x24/PmUVTransform.png",
+        "32": "PNG/32x32/PmUVTransform.png",
+        "48": "PNG/48x48/PmUVTransform.png",
+        "64": "PNG/64x64/PmUVTransform.png",
+        "128": "PNG/128x128/PmUVTransform.png",
+        "256": "PNG/256x256/PmUVTransform.png",
+        "512": "PNG/512x512/PmUVTransform.png"
+      }
+    },
+    {
+      "id": "PmMaterialPicker",
+      "tier": "Tier2",
+      "category": "Materials",
+      "description": "Pick material from face",
+      "svg": "SVG/PmMaterialPicker.svg",
+      "png": {
+        "16": "PNG/16x16/PmMaterialPicker.png",
+        "24": "PNG/24x24/PmMaterialPicker.png",
+        "32": "PNG/32x32/PmMaterialPicker.png",
+        "48": "PNG/48x48/PmMaterialPicker.png",
+        "64": "PNG/64x64/PmMaterialPicker.png",
+        "128": "PNG/128x128/PmMaterialPicker.png",
+        "256": "PNG/256x256/PmMaterialPicker.png",
+        "512": "PNG/512x512/PmMaterialPicker.png"
+      }
+    },
+    {
+      "id": "PmPrimStairs",
+      "tier": "Tier2",
+      "category": "Primitives",
+      "description": "Stairs primitive",
+      "svg": "SVG/PmPrimStairs.svg",
+      "png": {
+        "16": "PNG/16x16/PmPrimStairs.png",
+        "24": "PNG/24x24/PmPrimStairs.png",
+        "32": "PNG/32x32/PmPrimStairs.png",
+        "48": "PNG/48x48/PmPrimStairs.png",
+        "64": "PNG/64x64/PmPrimStairs.png",
+        "128": "PNG/128x128/PmPrimStairs.png",
+        "256": "PNG/256x256/PmPrimStairs.png",
+        "512": "PNG/512x512/PmPrimStairs.png"
+      }
+    },
+    {
+      "id": "PmPrimRamp",
+      "tier": "Tier2",
+      "category": "Primitives",
+      "description": "Ramp primitive",
+      "svg": "SVG/PmPrimRamp.svg",
+      "png": {
+        "16": "PNG/16x16/PmPrimRamp.png",
+        "24": "PNG/24x24/PmPrimRamp.png",
+        "32": "PNG/32x32/PmPrimRamp.png",
+        "48": "PNG/48x48/PmPrimRamp.png",
+        "64": "PNG/64x64/PmPrimRamp.png",
+        "128": "PNG/128x128/PmPrimRamp.png",
+        "256": "PNG/256x256/PmPrimRamp.png",
+        "512": "PNG/512x512/PmPrimRamp.png"
+      }
+    },
+    {
+      "id": "PmPrimArch",
+      "tier": "Tier2",
+      "category": "Primitives",
+      "description": "Arch primitive",
+      "svg": "SVG/PmPrimArch.svg",
+      "png": {
+        "16": "PNG/16x16/PmPrimArch.png",
+        "24": "PNG/24x24/PmPrimArch.png",
+        "32": "PNG/32x32/PmPrimArch.png",
+        "48": "PNG/48x48/PmPrimArch.png",
+        "64": "PNG/64x64/PmPrimArch.png",
+        "128": "PNG/128x128/PmPrimArch.png",
+        "256": "PNG/256x256/PmPrimArch.png",
+        "512": "PNG/512x512/PmPrimArch.png"
+      }
+    }
+  ]
+}

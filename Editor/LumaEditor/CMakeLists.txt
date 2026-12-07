@@ -10,6 +10,7 @@ add_executable(LumaEditor
     LandscapeSystem.cpp
     EditorScreenCanvas.cpp
     RigBuilderWindow.cpp
+    ProMeshWindow.cpp
     AnimationBlueprintEditor.cpp
     AnimationBlueprintPreview.cpp
     AnimationBlueprintDetails.cpp
