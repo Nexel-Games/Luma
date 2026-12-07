@@ -156,6 +156,16 @@ SerialValue WriteElement(const CanvasElementDefinition& element) {
     text["horizontalAlignment"] = static_cast<i64>(element.text.horizontalAlignment);
     text["verticalAlignment"] = static_cast<i64>(element.text.verticalAlignment);
     text["wrap"] = static_cast<i64>(element.text.wrap);
+    text["outlineEnabled"] = element.text.outlineEnabled;
+    text["outlineColor"] = WriteColor(element.text.outlineColor);
+    text["outlineWidth"] = element.text.outlineWidth;
+    text["shadowEnabled"] = element.text.shadowEnabled;
+    text["shadowColor"] = WriteColor(element.text.shadowColor);
+    text["shadowOffset"] = WriteVec2(element.text.shadowOffset);
+    text["shadowSoftness"] = element.text.shadowSoftness;
+    text["backgroundEnabled"] = element.text.backgroundEnabled;
+    text["backgroundColor"] = WriteColor(element.text.backgroundColor);
+    text["backgroundPadding"] = WriteInsets(element.text.backgroundPadding);
     out["text"] = std::move(text);
     return out;
 }
@@ -238,6 +248,21 @@ bool ReadElement(const SerialValue& source, CanvasElementDefinition& element, st
             element.text.verticalAlignment = static_cast<VerticalTextAlignment>(field->AsInt());
         if (const auto* field = text->Find("wrap"))
             element.text.wrap = static_cast<TextWrapMode>(field->AsInt());
+        if (const auto* field = text->Find("outlineEnabled"))
+            element.text.outlineEnabled = field->AsBool();
+        ReadColor(text->Find("outlineColor"), element.text.outlineColor);
+        if (const auto* field = text->Find("outlineWidth"))
+            element.text.outlineWidth = static_cast<f32>(field->AsFloat());
+        if (const auto* field = text->Find("shadowEnabled"))
+            element.text.shadowEnabled = field->AsBool();
+        ReadColor(text->Find("shadowColor"), element.text.shadowColor);
+        ReadVec2(text->Find("shadowOffset"), element.text.shadowOffset);
+        if (const auto* field = text->Find("shadowSoftness"))
+            element.text.shadowSoftness = static_cast<f32>(field->AsFloat());
+        if (const auto* field = text->Find("backgroundEnabled"))
+            element.text.backgroundEnabled = field->AsBool();
+        ReadColor(text->Find("backgroundColor"), element.text.backgroundColor);
+        ReadInsets(text->Find("backgroundPadding"), element.text.backgroundPadding);
     }
     return true;
 }
