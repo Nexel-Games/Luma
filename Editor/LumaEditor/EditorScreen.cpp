@@ -4968,7 +4968,8 @@ void EditorScreen::ProMeshPlaceDrop(const Math::Vec3& origin, const Math::Vec3& 
     }
     if (comp.mesh.materials.empty()) comp.mesh.materials.push_back("");
     comp.mesh.Touch();
-    scene.Registry().emplace<TransformComponent>(e).position = m_pmPlaceHover;
+    // CreateEntity already adds a TransformComponent; re-emplacing would assert.
+    scene.Registry().get<TransformComponent>(e).position = m_pmPlaceHover;
     SelectOnly(e);
     m_proMeshTarget = e;
     m_pmPlacePending = e;
