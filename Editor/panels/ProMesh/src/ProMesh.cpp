@@ -174,6 +174,31 @@ Icon CatIcon(ProMeshCategory cat) {
     return Icon::Cube;
 }
 
+Icon PrimIcon(ProMesh::PrimitiveKind kind) {
+    using K = ProMesh::PrimitiveKind;
+    switch (kind) {
+        case K::Box: return Icon::Cube;
+        case K::Plane: return Icon::Plane;
+        case K::Cylinder: return Icon::StaticMesh;
+        case K::Sphere: return Icon::Dot;
+        case K::Cone: return Icon::LandscapeFlatten;
+        case K::Torus: return Icon::Refresh;
+        case K::Capsule: return Icon::Dot;
+        case K::Prism: return Icon::StaticMesh;
+        case K::Stairs: return Icon::PmPrimStairs;
+        case K::Ramp: return Icon::PmPrimRamp;
+        case K::Arch: return Icon::PmPrimArch;
+        case K::Doorway: return Icon::PmPrimArch;
+        case K::Window: return Icon::Plane;
+        case K::Wall: return Icon::Cube;
+        case K::Slab: return Icon::Cube;
+        case K::CustomPolygon: return Icon::LandscapeComponentGrid;
+        case K::Empty: return Icon::Plane;
+        case K::Count: return Icon::Cube;
+    }
+    return Icon::Cube;
+}
+
 // Default active tool when a category is opened from the rail.
 ProMeshTool DefaultToolFor(ProMeshCategory cat) {
     switch (cat) {
@@ -453,88 +478,52 @@ void ProMeshPanel::DrawUVs(Slate::Context& ui, const Rect& body, f32& y) {
 
 void ProMeshPanel::DrawCreate(Slate::Context& ui, const Rect& body, f32& y) {
     Slate::Theme& t = ui.theme();
-    // Dropdown of every primitive kind.
-    const Rect pick{body.x + 12.0f, y + 6.0f, body.w - 24.0f, 28.0f};
-    const u64 pickId = Slate::Context::ID("pm.create.kind");
-    const bool hover = pick.Contains(ui.mouse());
-    const bool open = ui.IsMenuOpen(pickId);
-    ui.PanelRoundedBordered(pick, hover || open ? t.surface4 : t.surface3,
-                            open ? t.focusRing : t.outline, t.radius.sm, t.border.hairline);
-    ui.LabelIn({pick.x + 8.0f, pick.y, pick.w - 28.0f, pick.h},
-               ProMesh::PrimitiveName(m_primitive), t.text);
-    Slate::DrawIcon(ui, {pick.Right() - 20.0f, pick.y + 4.0f, 14.0f, 14.0f}, Icon::ChevronDown,
-                    t.textDim);
-    if (hover && ui.mousePressed(0) && !open) {
-        Slate::MenuBuilder b;
-        b.BeginSection("Primitives");
-        for (u32 k = 0; k < static_cast<u32>(ProMesh::PrimitiveKind::Count); ++k) {
-            const auto kind = static_cast<ProMesh::PrimitiveKind>(k);
-            b.AddEntry(ProMesh::PrimitiveName(kind), Slate::Icon::Cube,
-                       [this, kind] {
-                           m_primitive = kind;
-                           m_params = ProMesh::DefaultPrimitiveParams(kind);
-                       },
-                       {.tooltip = ProMesh::PrimitiveDescription(kind)});
+
+    ui.LabelIn({body.x + 12.0f, y + 4.0f, body.w - 24.0f, 20.0f}, "Primitives", t.textDim);
+    y += 26.0f;
+
+    // A grid of primitives (no dropdown, no dimensions). Clicking one arms
+    // interactive placement: EditorScreen then drops it where the user clicks
+    // in the viewport, with Accept / Cancel shown there.
+    static const ProMesh::PrimitiveKind kKinds[] = {
+        ProMesh::PrimitiveKind::Box,      ProMesh::PrimitiveKind::Sphere,
+        ProMesh::PrimitiveKind::Cylinder, ProMesh::PrimitiveKind::Cone,
+        ProMesh::PrimitiveKind::Plane,    ProMesh::PrimitiveKind::Torus,
+        ProMesh::PrimitiveKind::Capsule,  ProMesh::PrimitiveKind::Prism,
+        ProMesh::PrimitiveKind::Stairs,   ProMesh::PrimitiveKind::Ramp,
+        ProMesh::PrimitiveKind::Arch,     ProMesh::PrimitiveKind::Doorway,
+        ProMesh::PrimitiveKind::Window,   ProMesh::PrimitiveKind::Wall,
+        ProMesh::PrimitiveKind::Slab,
+    };
+    const f32 pad = 8.0f, gap = 6.0f;
+    const int cols = 2;
+    const f32 cellW = (body.w - pad * 2.0f - gap * (cols - 1)) / static_cast<f32>(cols);
+    const int count = static_cast<int>(std::size(kKinds));
+    for (int i = 0; i < count; ++i) {
+        const ProMesh::PrimitiveKind kind = kKinds[i];
+        const int col = i % cols, rowi = i / cols;
+        const Rect r{body.x + pad + static_cast<f32>(col) * (cellW + gap),
+                     y + static_cast<f32>(rowi) * (kToolCellH + gap), cellW, kToolCellH};
+        const bool on = m_placingActive && m_primitive == kind;
+        const Color ic = on ? Color::RGB(255, 255, 255) : t.textDim;
+        if (ui.IconTextButton(
+                Slate::Context::ID(std::string("pm.prim.") + ProMesh::PrimitiveName(kind)), r,
+                PrimIcon(kind), ProMesh::PrimitiveName(kind), ic, on, 18.0f)) {
+            m_primitive = kind;
+            m_params = ProMesh::DefaultPrimitiveParams(kind);
+            m_armPlace = true;
         }
-        b.EndSection();
-        ui.OpenMenuBelow(pickId, pick, b.Build(), {});
+        ui.Tooltip(Slate::Context::ID(std::string("pm.prim.tip.") + ProMesh::PrimitiveName(kind)), r,
+                   std::string(ProMesh::PrimitiveName(kind)) + "\n" +
+                       ProMesh::PrimitiveDescription(kind));
     }
-    ui.Tooltip(pickId ^ 0x9001ull, pick, ProMesh::PrimitiveDescription(m_primitive));
-    y += 40.0f;
+    const int rows = (count + cols - 1) / cols;
+    y += static_cast<f32>(rows) * (kToolCellH + gap) + 8.0f;
 
-    if (Section(ui, body, y, "dimensions", "Dimensions", m_openDimensions)) {
-        auto row = [&](std::string_view label, const char* key, f32& value, f64 min, f64 delta,
-                       std::string_view suffix) {
-            ui.LabelIn({body.x + 12.0f, y, kLabelW, kRow}, label, t.textDim);
-            Slate::SpinBoxOptions o;
-            o.min = min;
-            o.delta = delta;
-            o.suffix = suffix;
-            const f32 fx = body.x + 12.0f + kLabelW + 8.0f;
-            const f32 fw = std::max(body.w - (fx - body.x) - 12.0f, 40.0f);
-            ui.SpinBox(Slate::Context::ID(std::string("pm.dim.") + key), {fx, y, fw, kRow}, value, o);
-            y += kRow + 4.0f;
-        };
-        row("Width", "w", m_params.width, 0.001, 0.01, " m");
-        row("Height", "h", m_params.height, 0.001, 0.01, " m");
-        row("Depth", "d", m_params.depth, 0.001, 0.01, " m");
-        row("Radius", "r", m_params.radius, 0.001, 0.01, " m");
-        row("Major Radius", "mr", m_params.majorRadius, 0.001, 0.01, " m");
-        row("Minor Radius", "nr", m_params.minorRadius, 0.001, 0.01, " m");
-        row("Thickness", "th", m_params.thickness, 0.001, 0.01, " m");
-        row("Length", "len", m_params.length, 0.001, 0.01, " m");
-        row("Rise", "rise", m_params.rise, 0.0, 0.01, " m");
-        row("Tread", "tread", m_params.tread, 0.001, 0.01, " m");
-        auto rowInt = [&](std::string_view label, const char* key, u32& value, i32 min) {
-            ui.LabelIn({body.x + 12.0f, y, kLabelW, kRow}, label, t.textDim);
-            Slate::SpinBoxOptions o;
-            o.min = static_cast<f64>(min);
-            o.max = 1024.0;
-            o.delta = 1.0;
-            i32 v = static_cast<i32>(value);
-            const f32 fx = body.x + 12.0f + kLabelW + 8.0f;
-            const f32 fw = std::max(body.w - (fx - body.x) - 12.0f, 40.0f);
-            if (ui.SpinBoxInt(Slate::Context::ID(std::string("pm.dim.") + key), {fx, y, fw, kRow}, v, o)
-                    .changed) {
-                value = static_cast<u32>(std::max(v, min));
-            }
-            y += kRow + 4.0f;
-        };
-        rowInt("Sides", "sides", m_params.sides, 3);
-        rowInt("Segments", "segments", m_params.segments, 1);
-        rowInt("Rings", "rings", m_params.rings, 3);
-        rowInt("Steps", "steps", m_params.steps, 1);
-    }
-
-    const Rect create{body.x + 12.0f, y + 6.0f, body.w - 24.0f, 30.0f};
-    if (ui.PrimaryButton(Slate::Context::ID("pm.create.make"), create,
-                         std::string("Create ") + ProMesh::PrimitiveName(m_primitive))) {
-        m_create = true;
-    }
-    ui.Tooltip(Slate::Context::ID("pm.create.make.tip"), create,
-               "Create Primitive\nReplace the active ProMesh actor's mesh with this primitive "
-               "(one undoable step).");
-    y += 44.0f;
+    ui.LabelIn({body.x + 12.0f, y, body.w - 24.0f, 20.0f},
+               m_placingActive ? "Click in the viewport to place it." : "Pick a primitive to place.",
+               m_placingActive ? t.text : t.textDim);
+    y += 26.0f;
 }
 
 void ProMeshPanel::DrawDetails(Slate::Context& ui, const Rect& body, f32& y) {

@@ -361,6 +361,15 @@ private:
     // frame. Shared by the docked tools panel and the ProMesh workspace window.
     void DrawProMeshTools(Slate::Context& ui, const Slate::Rect& body,
                           Editor::Panels::PanelContext& ctx);
+    // ProMesh Create: interactive primitive placement.
+    void ArmProMeshPlacement(ProMesh::PrimitiveKind kind);
+    void CancelProMeshPlacement();  // disarm + discard any pending actor
+    void ProMeshPlaceHover(const Math::Vec3& origin, const Math::Vec3& dir);
+    void ProMeshPlaceDrop(const Math::Vec3& origin, const Math::Vec3& dir);
+    void ProMeshPlaceAccept();
+    void ProMeshPlaceDiscard();
+    // The Accept / Cancel bar drawn over the viewport while a placement is pending.
+    void DrawProMeshPlaceOverlay(Slate::Context& ui, const Slate::Rect& viewport);
     // Runs the panel's active tool on the target; one undoable step. `selection`
     // is converted to the operation's expected element kind.
     void ApplyProMeshTool();
@@ -848,6 +857,15 @@ private:
     // Snapshot captured at the start of a geometry gizmo drag (undo restore).
     ProMesh::EditableMesh m_proMeshDragStart;
     bool m_proMeshDragging = false;
+    // ProMesh Create: interactive primitive placement (Unreal Modeling-Mode
+    // style). A grid click arms a kind; a viewport hover shows a wireframe
+    // ghost; a click drops a real actor that waits for Accept / Cancel.
+    bool m_pmPlaceArmed = false;
+    ProMesh::PrimitiveKind m_pmPlaceKind = ProMesh::PrimitiveKind::Box;
+    bool m_pmPlaceHoverValid = false;
+    Math::Vec3 m_pmPlaceHover{0.0f, 0.0f, 0.0f};
+    Entity m_pmPlacePending = kNullEntity;  // dropped actor awaiting accept/cancel
+    bool m_pmPlaceGizmoDragging = false;    // a gizmo drag on the pending actor
     Editor::LandscapeSystem m_landscapeSystem;
     Editor::EditorHistory m_history;  // global undo / redo
     // Transforms captured at the start of a viewport gizmo drag (one undo step).

@@ -609,7 +609,9 @@ void ViewportPanel::Draw(Slate::Context& ui, const Slate::Rect& body, PanelConte
             }
         }
         if (!ui.isMouseDown(0) && !ui.mouseReleased(0)) m_placeArmed = false;
-    } else {
+    } else if (!(ctx.proMeshMode && ctx.proMeshPlacing)) {
+        // ProMesh primitive placement (below) arms the same press flag; clearing
+        // it here every frame would drop its click before the release.
         m_placeArmed = false;
     }
 
@@ -722,6 +724,44 @@ void ViewportPanel::Draw(Slate::Context& ui, const Slate::Rect& body, PanelConte
                           ctx.scene->Registry().all_of<TransformComponent>(primary);
 
     if (ctx.proMeshMode) {
+        if (ctx.proMeshPlacePending && ctx.scene->IsValid(*ctx.selected)) {
+            // Pending primitive placement: the gizmo moves / rotates / scales the
+            // just-dropped actor until the user accepts or cancels it.
+            if (m_gizmoDragging && ui.keyEscape()) {
+                gizmo.Cancel();
+                m_gizmoDragging = false;
+                if (ctx.onProMeshPlaceGizmoEnd) ctx.onProMeshPlaceGizmoEnd(false);
+            }
+            GizmoInput in;
+            in.view = *ctx.view;
+            in.proj = proj;
+            in.viewportX = body.x;
+            in.viewportY = body.y;
+            in.viewportW = body.w;
+            in.viewportH = body.h;
+            in.mouseX = ui.mouse().x;
+            in.mouseY = ui.mouse().y;
+            in.scale = *ctx.gizmoScale;
+            in.leftDown = (inView || gizmo.Dragging()) && ui.isMouseDown(0) && !m_altOrbit;
+            in.leftPressed = inView && !navigating && ui.mousePressed(0);
+            const GizmoTransform cur{ctx.proMeshPlacePivot, ctx.proMeshPlaceRotation,
+                                     ctx.proMeshPlaceScale};
+            GizmoTransform next;
+            const bool changed = gizmo.Update(cur, in, next);
+            if (!m_gizmoDragging && gizmo.Dragging()) {
+                m_gizmoDragging = true;
+                if (ctx.onProMeshPlaceGizmoBegin) ctx.onProMeshPlaceGizmoBegin();
+            }
+            if (changed && ctx.onProMeshPlaceGizmo) {
+                ctx.onProMeshPlaceGizmo(next.position, next.rotationEuler, next.scale,
+                                        static_cast<int>(gizmo.Mode()));
+            }
+            gizmoBusy = gizmo.Dragging() || gizmo.Hovered() != GizmoHandle::None;
+            if (m_gizmoDragging && !gizmo.Dragging()) {
+                m_gizmoDragging = false;
+                if (ctx.onProMeshPlaceGizmoEnd) ctx.onProMeshPlaceGizmoEnd(true);
+            }
+        } else {
         // ProMesh geometry transform: the gizmo sits at the selection pivot and
         // the EditorScreen applies its delta to the selected vertices only.
         if (m_gizmoDragging && ui.keyEscape()) {
@@ -765,6 +805,7 @@ void ViewportPanel::Draw(Slate::Context& ui, const Slate::Rect& body, PanelConte
             m_gizmoDragging = false;
             if (ctx.onProMeshGizmoEnd) ctx.onProMeshGizmoEnd(true);
         }
+        }  // else (not pending placement)
     } else {
     // Escape cancels an active drag: restore every captured transform and close
     // the transaction without recording it.
@@ -999,9 +1040,43 @@ void ViewportPanel::Draw(Slate::Context& ui, const Slate::Rect& body, PanelConte
         }
     }
 
+    // ProMesh primitive placement (Create grid): a hover shows the ghost where
+    // the cursor hits the scene; a click released without dragging drops the
+    // armed primitive. It takes the left button, so geometry picking below is
+    // suppressed while placing.
+    const bool pmPlacing = ctx.proMeshMode && ctx.proMeshPlacing;
+    if (pmPlacing && body.w > 0.0f && body.h > 0.0f) {
+        const Math::Mat4 inv = Math::Inverse(proj * *ctx.view);
+        const f32 nx = (ui.mouse().x - body.x) / body.w * 2.0f - 1.0f;
+        const f32 ny = (ui.mouse().y - body.y) / body.h * 2.0f - 1.0f;
+        auto unproject = [&](f32 z) {
+            const f32 x = inv.m[0] * nx + inv.m[4] * ny + inv.m[8] * z + inv.m[12];
+            const f32 y = inv.m[1] * nx + inv.m[5] * ny + inv.m[9] * z + inv.m[13];
+            const f32 zz = inv.m[2] * nx + inv.m[6] * ny + inv.m[10] * z + inv.m[14];
+            const f32 w = inv.m[3] * nx + inv.m[7] * ny + inv.m[11] * z + inv.m[15];
+            return Math::Vec3(x / w, y / w, zz / w);
+        };
+        const Math::Vec3 origin = unproject(0.0f);
+        const Math::Vec3 dir = Math::Normalize(unproject(1.0f) - origin);
+        if (ctx.onProMeshPlaceHover)
+            ctx.onProMeshPlaceHover(origin,
+                                    inView && !navigating ? dir : Math::Vec3(0.0f, 0.0f, 0.0f));
+        if (inView && !navigating && ui.mousePressed(0)) {
+            m_placeArmed = true;
+            m_pressPos = ui.mouse();
+        }
+        if (m_placeArmed && ui.mouseReleased(0)) {
+            m_placeArmed = false;
+            const f32 dx = ui.mouse().x - m_pressPos.x, dy = ui.mouse().y - m_pressPos.y;
+            if (dx * dx + dy * dy < 16.0f && ctx.onProMeshPlaceClick)
+                ctx.onProMeshPlaceClick(origin, dir);
+        }
+        if (!ui.isMouseDown(0) && !ui.mouseReleased(0)) m_placeArmed = false;
+    }
+
     // Click-select: a left press that is released without dragging picks the
     // actor under the cursor (empty space clears the selection).
-    if (!ctx.playing && !ctx.landscapeMode && ui.mousePressed(0) && inView && !navigating && !gizmoBusy) {
+    if (!ctx.playing && !ctx.landscapeMode && !pmPlacing && ui.mousePressed(0) && inView && !navigating && !gizmoBusy) {
         m_pickArmed = true;
         m_pressPos = ui.mouse();
     }

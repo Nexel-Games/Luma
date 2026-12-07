@@ -94,10 +94,15 @@ public:
     f32 UVScale() const { return m_uvScale; }
     f32 UVRotation() const { return m_uvRot; }
 
-    // Create.
+    // Create. Clicking a primitive in the grid arms interactive placement for
+    // that kind; EditorScreen then drops it where the user clicks in the
+    // viewport (Unreal Modeling-Mode style), instead of building immediately.
     ProMesh::PrimitiveKind PrimitiveKindSel() const { return m_primitive; }
     const ProMesh::PrimitiveParams& PrimitiveSettings() const { return m_params; }
-    bool ConsumeCreatePrimitive() { return Consume(m_create); }
+    bool ConsumeArmPlacement() { return Consume(m_armPlace); }
+    // EditorScreen reports whether a placement is currently armed, so the grid
+    // can highlight the active primitive.
+    void SetPlacingActive(bool active) { m_placingActive = active; }
 
     // One-shot operations raised by buttons this frame.
     bool ConsumeApplyTool() { return Consume(m_applyTool); }
@@ -168,7 +173,8 @@ private:
     std::vector<std::string> m_materialEdits;
     u64 m_materialStamp = 0;
 
-    bool m_create = false;
+    bool m_armPlace = false;      // a primitive cell was clicked this frame
+    bool m_placingActive = false;  // EditorScreen: a placement is armed
     bool m_applyTool = false;
     bool m_selectAll = false;
     bool m_clearSelection = false;

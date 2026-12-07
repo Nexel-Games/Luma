@@ -2991,12 +2991,12 @@ void EditorScreen::OpenRigBuilder() {
 void EditorScreen::DrawProMeshTools(Slate::Context& ui, const Rect& body,
                                     Editor::Panels::PanelContext& ctx) {
     RefreshProMeshPanel();
+    m_proMeshPanel.SetPlacingActive(m_pmPlaceArmed);
     m_proMeshPanel.Draw(ui, body, ctx);
     int slot = -1;
     std::string path;
-    if (m_proMeshPanel.ConsumeCreatePrimitive()) {
-        CreateProMeshPrimitive(m_proMeshPanel.PrimitiveKindSel(),
-                               m_proMeshPanel.PrimitiveSettings());
+    if (m_proMeshPanel.ConsumeArmPlacement()) {
+        ArmProMeshPlacement(m_proMeshPanel.PrimitiveKindSel());
     }
     if (m_proMeshPanel.ConsumeApplyTool()) ApplyProMeshTool();
     if (m_proMeshPanel.ConsumeSelectAll()) ProMeshSelectAll();
@@ -4085,6 +4085,33 @@ Editor::Panels::PanelContext EditorScreen::BuildPanelContext() {
         ProMeshGizmoDrag(position, rotationEuler, scale, mode);
     };
     ctx.onProMeshGizmoEnd = [this](bool committed) { ProMeshEndGizmo(committed); };
+    // ProMesh Create: interactive primitive placement.
+    ctx.proMeshPlacing = m_pmPlaceArmed;
+    ctx.onProMeshPlaceHover = [this](const Math::Vec3& origin, const Math::Vec3& dir) {
+        ProMeshPlaceHover(origin, dir);
+    };
+    ctx.onProMeshPlaceClick = [this](const Math::Vec3& origin, const Math::Vec3& dir) {
+        ProMeshPlaceDrop(origin, dir);
+    };
+    ctx.proMeshPlacePending = m_pmPlacePending != kNullEntity;
+    if (ctx.proMeshPlacePending && ActiveScene().IsValid(m_pmPlacePending)) {
+        if (const auto* tf = ActiveScene().Registry().try_get<TransformComponent>(m_pmPlacePending)) {
+            ctx.proMeshPlacePivot = tf->position;
+            ctx.proMeshPlaceRotation = tf->rotationEuler;
+            ctx.proMeshPlaceScale = tf->scale;
+        }
+    }
+    ctx.onProMeshPlaceGizmo = [this](const Math::Vec3& position, const Math::Vec3& rotationEuler,
+                                     const Math::Vec3& scale, int /*mode*/) {
+        if (!ActiveScene().IsValid(m_pmPlacePending)) return;
+        auto* tf = ActiveScene().Registry().try_get<TransformComponent>(m_pmPlacePending);
+        if (!tf) return;
+        tf->position = position;
+        tf->rotationEuler = rotationEuler;
+        tf->scale = scale;
+    };
+    ctx.onProMeshPlaceGizmoBegin = [this] { m_pmPlaceGizmoDragging = true; };
+    ctx.onProMeshPlaceGizmoEnd = [this](bool) { m_pmPlaceGizmoDragging = false; };
     ctx.materials = m_materials.get();
     ctx.jobs = m_jobs;
     ctx.tasks = m_tasks;
@@ -4825,6 +4852,7 @@ void EditorScreen::ExitProMeshMode() {
     m_proMeshDragging = false;
     m_proMeshSelection.Clear();
     m_proMeshDragStart = {};
+    CancelProMeshPlacement();  // disarm + discard any un-accepted primitive
     if (m_panelHost) m_panelHost->Close("promesh");
 }
 
@@ -4889,6 +4917,104 @@ void EditorScreen::CreateProMeshPrimitive(ProMesh::PrimitiveKind kind,
         m_proMeshSelection.Clear();
         RefreshProMeshPanel();
     }
+}
+
+// --- ProMesh Create: interactive primitive placement -----------------------
+
+void EditorScreen::ArmProMeshPlacement(ProMesh::PrimitiveKind kind) {
+    ProMeshPlaceDiscard();  // a new placement abandons any un-accepted one
+    m_pmPlaceArmed = true;
+    m_pmPlaceKind = kind;
+    m_pmPlaceHoverValid = false;
+}
+
+void EditorScreen::CancelProMeshPlacement() {
+    m_pmPlaceArmed = false;
+    m_pmPlaceHoverValid = false;
+    ProMeshPlaceDiscard();
+}
+
+void EditorScreen::ProMeshPlaceHover(const Math::Vec3& origin, const Math::Vec3& dir) {
+    m_pmPlaceHoverValid = false;
+    if (!m_pmPlaceArmed || Math::Dot(dir, dir) <= 1e-12f) return;
+    // Snap to the landscape if there is one, otherwise the ground plane (Y = 0).
+    Math::Vec3 hit;
+    if (m_landscapeSystem.Raycast(ActiveScene(), origin, dir, hit)) {
+        m_pmPlaceHover = hit;
+        m_pmPlaceHoverValid = true;
+        return;
+    }
+    if (std::abs(dir.y) < 1e-5f) return;
+    const f32 tHit = (0.0f - origin.y) / dir.y;
+    if (tHit <= 0.0f) return;
+    m_pmPlaceHover = origin + dir * tHit;
+    m_pmPlaceHoverValid = true;
+}
+
+void EditorScreen::ProMeshPlaceDrop(const Math::Vec3& origin, const Math::Vec3& dir) {
+    if (!m_pmPlaceArmed) return;
+    ProMeshPlaceHover(origin, dir);
+    if (!m_pmPlaceHoverValid) return;
+    const ProMesh::PrimitiveKind kind = m_pmPlaceKind;
+    const ProMesh::PrimitiveParams params = ProMesh::DefaultPrimitiveParams(kind);
+    Scene& scene = ActiveScene();
+    const Entity e = scene.CreateEntity(UniqueEntityName(scene, "ProMesh"));
+    auto& comp = scene.Registry().emplace<ProMeshComponent>(e);
+    std::string err;
+    if (!ProMesh::BuildPrimitive(kind, params, comp.mesh, &err)) {
+        scene.DestroyEntity(e);
+        LUMA_USER_WARN("ProMesh", "Could not create {}: {}", ProMesh::PrimitiveName(kind), err);
+        return;
+    }
+    if (comp.mesh.materials.empty()) comp.mesh.materials.push_back("");
+    comp.mesh.Touch();
+    scene.Registry().emplace<TransformComponent>(e).position = m_pmPlaceHover;
+    SelectOnly(e);
+    m_proMeshTarget = e;
+    m_pmPlacePending = e;
+    // One drop per arm: the user accepts / cancels, then picks again to place more.
+    m_pmPlaceArmed = false;
+    m_pmPlaceHoverValid = false;
+    RefreshProMeshPanel();
+}
+
+void EditorScreen::ProMeshPlaceAccept() {
+    if (m_pmPlacePending == kNullEntity) return;
+    const Entity e = m_pmPlacePending;
+    m_pmPlacePending = kNullEntity;
+    m_pmPlaceGizmoDragging = false;
+    if (ActiveScene().IsValid(e))
+        RecordCreatedEntities({e}, "Create " + std::string(ProMesh::PrimitiveName(m_pmPlaceKind)));
+    RefreshProMeshPanel();
+}
+
+void EditorScreen::ProMeshPlaceDiscard() {
+    if (m_pmPlacePending == kNullEntity) return;
+    const Entity e = m_pmPlacePending;
+    m_pmPlacePending = kNullEntity;
+    m_pmPlaceGizmoDragging = false;
+    if (ActiveScene().IsValid(e)) {
+        if (m_proMeshTarget == e) m_proMeshTarget = kNullEntity;
+        if (m_selected == e) SelectOnly(kNullEntity);
+        ActiveScene().DestroyEntity(e);
+    }
+    m_proMeshSelection.Clear();
+    RefreshProMeshPanel();
+}
+
+void EditorScreen::DrawProMeshPlaceOverlay(Slate::Context& ui, const Rect& viewport) {
+    if (m_pmPlacePending == kNullEntity || viewport.w < 40.0f) return;
+    Slate::Theme& t = ui.theme();
+    const f32 w = 320.0f, h = 44.0f;
+    const Rect bar{viewport.x + (viewport.w - w) * 0.5f, viewport.Bottom() - h - 20.0f, w, h};
+    ui.PanelRoundedBordered(bar, t.surface2, t.outline, t.radius.md, t.border.hairline);
+    ui.LabelIn({bar.x + 14.0f, bar.y, 150.0f, bar.h},
+               std::string("Create ") + ProMesh::PrimitiveName(m_pmPlaceKind), t.text);
+    const Rect accept{bar.Right() - 158.0f, bar.y + 7.0f, 84.0f, bar.h - 14.0f};
+    const Rect cancel{bar.Right() - 68.0f, bar.y + 7.0f, 60.0f, bar.h - 14.0f};
+    if (ui.PrimaryButton(Slate::Context::ID("pm.place.accept"), accept, "Accept")) ProMeshPlaceAccept();
+    if (ui.Button(Slate::Context::ID("pm.place.cancel"), cancel, "Cancel")) ProMeshPlaceDiscard();
+    if (!m_pmPlaceGizmoDragging && ui.keyEscape()) ProMeshPlaceDiscard();
 }
 
 bool EditorScreen::ProMeshEdit(
@@ -5240,6 +5366,27 @@ void EditorScreen::ProMeshEndGizmo(bool committed) {
 
 void EditorScreen::BuildProMeshOverlays() {
     using namespace Math;
+    // Create-tool placement ghost: a wireframe box of the armed primitive's
+    // bounds at the cursor's scene hit, drawn before (and independently of) any
+    // editable target.
+    if (m_pmPlaceArmed && m_pmPlaceHoverValid) {
+        const ProMesh::MeshBounds b =
+            ProMesh::PrimitiveBounds(m_pmPlaceKind, ProMesh::DefaultPrimitiveParams(m_pmPlaceKind));
+        const Vec3 o = m_pmPlaceHover;
+        const Vec3 mn = o + b.min;
+        const Vec3 mx = o + b.max;
+        const Vec3 ghost{0.98f, 0.78f, 0.22f};
+        const Vec3 c[8] = {{mn.x, mn.y, mn.z}, {mx.x, mn.y, mn.z}, {mx.x, mn.y, mx.z},
+                           {mn.x, mn.y, mx.z}, {mn.x, mx.y, mn.z}, {mx.x, mx.y, mn.z},
+                           {mx.x, mx.y, mx.z}, {mn.x, mx.y, mx.z}};
+        static const int edges[12][2] = {{0, 1}, {1, 2}, {2, 3}, {3, 0}, {4, 5}, {5, 6},
+                                         {6, 7}, {7, 4}, {0, 4}, {1, 5}, {2, 6}, {3, 7}};
+        for (const auto& ed : edges) {
+            m_overlayLines.push_back({c[ed[0]], ghost});
+            m_overlayLines.push_back({c[ed[1]], ghost});
+        }
+    }
+
     const Entity target = ProMeshTarget();
     if (target == kNullEntity) return;
     const auto* comp = ActiveScene().Registry().try_get<ProMeshComponent>(target);
@@ -8161,6 +8308,9 @@ void EditorScreen::Draw(Slate::Context& ui, f32 width, f32 height) {
     }
     // Floating asset editor windows sit above the level editor.
     m_windows.DrawFloating(ui, m_windowWorkArea);
+    // ProMesh placement: the Accept / Cancel bar over the viewport (the shared
+    // viewport panel, whether it is in Home or the ProMesh workspace window).
+    DrawProMeshPlaceOverlay(ui, m_viewportPanel.Rect());
     HandleShortcuts(ui);
 
     // Content Browser double-click: open the right editor for the activated
