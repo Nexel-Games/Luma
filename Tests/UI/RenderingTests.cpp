@@ -275,6 +275,17 @@ TEST_CASE("Text shadow and background add bounded quads", "[ui][text][effects]")
     CHECK(renderer.Metrics().quads == 1 /*bg*/ + 2 /*shadow*/ + 2 /*fill*/);
 }
 
+TEST_CASE("Soft shadow adds a bounded ring of extra copies", "[ui][text][effects]") {
+    auto instance = MakeTextCanvas("HP");
+    Element* el = ResolveLabel(*instance);
+    el->text.shadowEnabled = true;
+    el->text.shadowSoftness = 1.0f;  // base copy + fixed 4-offset ring
+    RenderFontProvider fonts;
+    CanvasRenderer renderer;
+    renderer.Build(*instance, 400, 200, {}, &fonts);
+    CHECK(renderer.Metrics().quads == 2 /*fill*/ + 2 /*base shadow*/ + 8 /*4 ring * 2 glyphs*/);
+}
+
 TEST_CASE("outlineWidth is clamped and empty text emits no effect quads", "[ui][text][effects]") {
     auto empty = MakeTextCanvas("");
     Element* el = ResolveLabel(*empty);
