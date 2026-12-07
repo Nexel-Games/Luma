@@ -13,46 +13,18 @@
 namespace Luma {
 namespace {
 
-// Picks the camera the game renders through: the first camera flagged `primary`,
-// else the first camera, else kNullEntity.
-Entity PrimaryCamera(Scene& scene) {
-    auto& reg = scene.Registry();
-    Entity fallback = kNullEntity;
-    for (Entity e : reg.view<const CameraComponent>()) {
-        if (reg.get<const CameraComponent>(e).primary) return e;
-        if (fallback == kNullEntity) fallback = e;
-    }
-    return fallback;
-}
-
 // Moves/rotates entities that carry a ControllerComponent from player input.
 // Only Update (variable step) is implemented: mouse-look and free movement are
 // frame-rate events, not fixed-step physics.
+//
+// A controller is applied only where the scene authors one: Play never attaches
+// a default fly controller to the camera. The game view reflects the camera as
+// authored, so editor-style right-click look / WASD fly never bleed into it. A
+// developer makes the camera movable by adding a ControllerComponent (or a
+// player-controlled character) themselves.
 class ControllerSystem final : public ISceneSystem {
 public:
     std::string_view Id() const override { return "Engine.Controller"; }
-
-    void OnPlayBegin(Scene& scene) override {
-        auto& reg = scene.Registry();
-        // Make a scene with a camera but no controller playable out of the box:
-        // attach a default controller to the primary camera. This runs on the
-        // play copy, so the authored scene is never modified.
-        for (Entity e : reg.view<const ControllerComponent>()) {
-            (void)e;
-            return;  // the scene already authors its own controllers
-        }
-        // A player-controlled character already consumes the movement keys
-        // (CharacterControllerSystem); a fly camera on top would move with it.
-        for (Entity e : reg.view<const CharacterControllerComponent>()) {
-            if (reg.get<const CharacterControllerComponent>(e).playerControlled) return;
-        }
-        Entity cam = PrimaryCamera(scene);
-        if (cam == kNullEntity || !reg.all_of<TransformComponent>(cam)) return;
-        reg.emplace<ControllerComponent>(cam);
-        LUMA_LOG_INFO("Scene",
-                      "No ControllerComponent in the scene; attached a default fly "
-                      "controller to the primary camera for Play.");
-    }
 
     void Update(Scene& scene, f64 seconds) override {
         using namespace Math;
