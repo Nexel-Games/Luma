@@ -75,6 +75,39 @@ std::unique_ptr<CanvasInstance> MakeVisualCanvas() {
                                          CanvasScalePolicy::ConstantPixelSize});
     return instance;
 }
+
+std::unique_ptr<CanvasInstance> MakeTextCanvas(const char* content) {
+    CanvasAsset asset = CanvasAsset::CreateDefault("Text Test");
+    CanvasElementDefinition label;
+    label.id = {asset.assetId.high, 10};
+    label.parent = asset.rootId;
+    label.siblingIndex = 0;
+    label.type = "Text";
+    label.name = "Label";
+    label.rectTransform.anchorMin = {0, 0};
+    label.rectTransform.anchorMax = {0, 0};
+    label.rectTransform.pivot = {0, 0};
+    label.layout.preferredSize = {100, 50};
+    label.visual.type = VisualType::None;
+    label.text.content = content;
+    label.text.fontSize = 20;
+    label.text.color = {255, 255, 255, 255};
+    asset.elements.push_back(label);
+
+    std::string error;
+    auto instance = CanvasInstance::Create(
+        std::make_shared<const CanvasAsset>(std::move(asset)), &error);
+    REQUIRE(instance != nullptr);
+    LayoutEngine layout;
+    layout.Update(instance->Elements(), {{400, 200}, {400, 200}, {},
+                                         CanvasScalePolicy::ConstantPixelSize});
+    return instance;
+}
+
+Element* ResolveLabel(CanvasInstance& instance) {
+    Registry& registry = instance.Elements();
+    return registry.Resolve(registry.FindByPath("Label").handle);
+}
 }
 
 TEST_CASE("Canvas renderer emits ordered RHI geometry and batches compatible images",
@@ -216,4 +249,41 @@ TEST_CASE("Canvas renderer emits glyph and ellipse geometry", "[ui][render][typo
     for (u32 i = 0; i < data.commandCount; ++i)
         sawFontBatch |= data.commands[i].texture == 88;
     CHECK(sawFontBatch);
+}
+
+TEST_CASE("Text outline adds a ring of glyph quads", "[ui][text][effects]") {
+    auto instance = MakeTextCanvas("HP");
+    Element* el = ResolveLabel(*instance);
+    el->text.outlineEnabled = true;
+    el->text.outlineColor = {0, 0, 0, 255};
+    el->text.outlineWidth = 2.0f;
+    RenderFontProvider fonts;
+    CanvasRenderer renderer;
+    renderer.Build(*instance, 400, 200, {}, &fonts);
+    CHECK(renderer.Metrics().glyphs == 2);            // layout glyphs unchanged
+    CHECK(renderer.Metrics().quads == 2 /*fill*/ + 16 /*8*2 outline*/);
+}
+
+TEST_CASE("Text shadow and background add bounded quads", "[ui][text][effects]") {
+    auto instance = MakeTextCanvas("HP");
+    Element* el = ResolveLabel(*instance);
+    el->text.shadowEnabled = true;                    // hard shadow: +G
+    el->text.backgroundEnabled = true;                // +1
+    RenderFontProvider fonts;
+    CanvasRenderer renderer;
+    renderer.Build(*instance, 400, 200, {}, &fonts);
+    CHECK(renderer.Metrics().quads == 1 /*bg*/ + 2 /*shadow*/ + 2 /*fill*/);
+}
+
+TEST_CASE("outlineWidth is clamped and empty text emits no effect quads", "[ui][text][effects]") {
+    auto empty = MakeTextCanvas("");
+    Element* el = ResolveLabel(*empty);
+    el->text.outlineEnabled = true;
+    el->text.outlineWidth = 999.0f;
+    el->text.shadowEnabled = true;
+    el->text.backgroundEnabled = true;
+    RenderFontProvider fonts;
+    CanvasRenderer renderer;
+    renderer.Build(*empty, 400, 200, {}, &fonts);
+    CHECK(renderer.Metrics().quads == 0);             // nothing to draw for empty text
 }
