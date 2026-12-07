@@ -104,6 +104,19 @@ public:
     // can highlight the active primitive.
     void SetPlacingActive(bool active) { m_placingActive = active; }
 
+    // Interactive tool modes (Extrude, ...). Clicking such a tool enters its
+    // mode: EditorScreen shows a viewport confirm bar (Done / Cancel) instead of
+    // an inline "Apply" button. The panel reports the click; EditorScreen decides
+    // which tools are mode-driven and reflects the active mode back for the hint.
+    bool ConsumeEnterToolMode(ProMeshTool& out) {
+        if (!m_enterTool) return false;
+        out = m_enterToolWhich;
+        m_enterTool = false;
+        return true;
+    }
+    void SetToolModeActive(bool active) { m_toolModeActive = active; }
+    void SetSelectionMode(ProMesh::SelectionMode mode) { m_selMode = mode; }
+
     // One-shot operations raised by buttons this frame.
     bool ConsumeApplyTool() { return Consume(m_applyTool); }
     bool ConsumeSelectAll() { return Consume(m_selectAll); }
@@ -158,6 +171,9 @@ private:
     ProMeshCategory m_category = ProMeshCategory::Create;
     ProMeshTool m_tool = ProMeshTool::Select;
     ProMesh::SelectionMode m_selMode = ProMesh::SelectionMode::Face;
+    bool m_enterTool = false;  // a tool button was clicked this frame
+    ProMeshTool m_enterToolWhich = ProMeshTool::Select;
+    bool m_toolModeActive = false;  // EditorScreen is in this tool's confirm mode
     ProMeshPanelStats m_stats;
 
     ProMesh::PrimitiveKind m_primitive = ProMesh::PrimitiveKind::Box;

@@ -2998,6 +2998,17 @@ void EditorScreen::DrawProMeshTools(Slate::Context& ui, const Rect& body,
     if (m_proMeshPanel.ConsumeArmPlacement()) {
         ArmProMeshPlacement(m_proMeshPanel.PrimitiveKindSel());
     }
+    // Clicking a tool enters its interactive mode (pick, then confirm). Extrude
+    // is the first tool on this system; transform / select tools leave any mode.
+    Editor::Panels::ProMeshTool entered;
+    if (m_proMeshPanel.ConsumeEnterToolMode(entered)) {
+        using Tool = Editor::Panels::ProMeshTool;
+        if (entered == Tool::Extrude) {
+            EnterProMeshToolMode(entered);
+        } else {
+            ExitProMeshToolMode();
+        }
+    }
     if (m_proMeshPanel.ConsumeApplyTool()) ApplyProMeshTool();
     if (m_proMeshPanel.ConsumeSelectAll()) ProMeshSelectAll();
     if (m_proMeshPanel.ConsumeClearSelection()) ProMeshClearSelection();
@@ -4075,6 +4086,10 @@ Editor::Panels::PanelContext EditorScreen::BuildPanelContext() {
                 m_proMeshPanel.SelectionMode() == ProMesh::SelectionMode::Object ||
                 !m_proMeshSelection.Empty();
         }
+        // An interactive tool (e.g. Extrude) is confirm-bar driven: the user
+        // picks elements then presses Done. Suppress the geometry transform
+        // gizmo so it does not apply its own edit over the pending operation.
+        if (m_pmToolMode) ctx.proMeshHasSelection = false;
     }
     ctx.onProMeshPickRay = [this](const Math::Vec3& origin, const Math::Vec3& dir, bool additive) {
         ProMeshPick(origin, dir, additive);
@@ -4853,6 +4868,8 @@ void EditorScreen::ExitProMeshMode() {
     m_proMeshSelection.Clear();
     m_proMeshDragStart = {};
     CancelProMeshPlacement();  // disarm + discard any un-accepted primitive
+    m_pmToolMode = false;
+    m_proMeshPanel.SetToolModeActive(false);
     if (m_panelHost) m_panelHost->Close("promesh");
 }
 
@@ -4923,6 +4940,7 @@ void EditorScreen::CreateProMeshPrimitive(ProMesh::PrimitiveKind kind,
 
 void EditorScreen::ArmProMeshPlacement(ProMesh::PrimitiveKind kind) {
     ProMeshPlaceDiscard();  // a new placement abandons any un-accepted one
+    ExitProMeshToolMode();  // arming a create leaves any live tool mode
     m_pmPlaceArmed = true;
     m_pmPlaceKind = kind;
     m_pmPlaceHoverValid = false;
@@ -5020,6 +5038,73 @@ void EditorScreen::DrawProMeshPlaceOverlay(Slate::Context& ui, const Rect& viewp
     if (ui.PrimaryButton(Slate::Context::ID("pm.place.accept"), accept, "Accept")) ProMeshPlaceAccept();
     if (ui.Button(Slate::Context::ID("pm.place.cancel"), cancel, "Cancel")) ProMeshPlaceDiscard();
     if (!m_pmPlaceGizmoDragging && ui.keyEscape()) ProMeshPlaceDiscard();
+}
+
+// --- ProMesh interactive tool mode (Extrude, ...) --------------------------
+
+bool EditorScreen::ProMeshOperationPending() const {
+    return m_pmPlacePending != kNullEntity || m_pmToolMode;
+}
+
+void EditorScreen::EnterProMeshToolMode(Editor::Panels::ProMeshTool tool) {
+    // A tool mode runs on a committed ProMesh actor; it is not a create.
+    ProMeshPlaceDiscard();
+    m_pmPlaceArmed = false;
+    const Entity target = ProMeshTarget();
+    if (target == kNullEntity) {
+        LUMA_USER_WARN("ProMesh", "Select a ProMesh actor first");
+        m_pmToolMode = false;
+        m_proMeshPanel.SetToolModeActive(false);
+        return;
+    }
+    m_pmToolMode = true;
+    m_pmToolModeTool = tool;
+    // Start a fresh element pick for the operation.
+    m_proMeshSelection.Clear();
+    m_proMeshPanel.SetSelectionMode(ProMesh::SelectionMode::Face);
+    m_proMeshPanel.SetToolModeActive(true);
+    RefreshProMeshPanel();
+}
+
+void EditorScreen::ApplyProMeshToolMode() {
+    if (!m_pmToolMode) return;
+    ApplyProMeshTool();  // reads m_proMeshPanel.Tool() + current selection, one undo step
+    m_pmToolMode = false;
+    m_proMeshPanel.SetToolModeActive(false);
+}
+
+void EditorScreen::ExitProMeshToolMode() {
+    if (!m_pmToolMode) return;
+    m_pmToolMode = false;
+    m_proMeshSelection.Clear();
+    m_proMeshPanel.SetToolModeActive(false);
+    RefreshProMeshPanel();
+}
+
+void EditorScreen::DrawProMeshToolOverlay(Slate::Context& ui, const Rect& viewport) {
+    if (!m_pmToolMode || viewport.w < 40.0f) return;
+    Slate::Theme& t = ui.theme();
+    const f32 w = 360.0f, h = 44.0f;
+    const Rect bar{viewport.x + (viewport.w - w) * 0.5f, viewport.Bottom() - h - 20.0f, w, h};
+    ui.PanelRoundedBordered(bar, t.surface2, t.outline, t.radius.md, t.border.hairline);
+    const u32 count = static_cast<u32>(m_proMeshSelection.faces.size());
+    const char* toolName = "Operation";
+    switch (m_pmToolModeTool) {
+        case Editor::Panels::ProMeshTool::Extrude:     toolName = "Extrude Faces"; break;
+        case Editor::Panels::ProMeshTool::Inset:       toolName = "Inset Faces"; break;
+        case Editor::Panels::ProMeshTool::Duplicate:   toolName = "Duplicate Faces"; break;
+        case Editor::Panels::ProMeshTool::DeleteFaces: toolName = "Delete Faces"; break;
+        case Editor::Panels::ProMeshTool::FlipNormals: toolName = "Flip Normals"; break;
+        default: break;
+    }
+    const std::string label = std::string(toolName) +
+                              (count ? "  (" + std::to_string(count) + " faces)" : "  (pick faces)");
+    ui.LabelIn({bar.x + 14.0f, bar.y, w - 180.0f, bar.h}, label, t.text);
+    const Rect done{bar.Right() - 158.0f, bar.y + 7.0f, 84.0f, bar.h - 14.0f};
+    const Rect cancel{bar.Right() - 68.0f, bar.y + 7.0f, 60.0f, bar.h - 14.0f};
+    if (ui.PrimaryButton(Slate::Context::ID("pm.tool.done"), done, "Done")) ApplyProMeshToolMode();
+    if (ui.Button(Slate::Context::ID("pm.tool.cancel"), cancel, "Cancel")) ExitProMeshToolMode();
+    if (ui.keyEscape()) ExitProMeshToolMode();
 }
 
 bool EditorScreen::ProMeshEdit(
@@ -8325,6 +8410,7 @@ void EditorScreen::Draw(Slate::Context& ui, f32 width, f32 height) {
     // ProMesh placement: the Accept / Cancel bar over the viewport (the shared
     // viewport panel, whether it is in Home or the ProMesh workspace window).
     DrawProMeshPlaceOverlay(ui, m_viewportPanel.Rect());
+    DrawProMeshToolOverlay(ui, m_viewportPanel.Rect());
     HandleShortcuts(ui);
 
     // Content Browser double-click: open the right editor for the activated

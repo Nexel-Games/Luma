@@ -349,7 +349,11 @@ bool ProMeshPanel::ToolButton(Slate::Context& ui, const Rect& r, ProMeshTool too
     const bool clicked = ui.IconTextButton(
         Slate::Context::ID(std::string("pm.tool.") + ToolName(tool)), r, ToolIcon(tool),
         ToolShort(tool), ic, on, 18.0f);
-    if (clicked) m_tool = tool;
+    if (clicked) {
+        m_tool = tool;
+        m_enterTool = true;  // EditorScreen decides if this tool enters a confirm mode
+        m_enterToolWhich = tool;
+    }
     ui.Tooltip(Slate::Context::ID(std::string("pm.tool.tip.") + ToolName(tool)), r,
                std::string(ToolName(tool)) + "\n" + ToolTip(tool));
     return clicked;
@@ -426,6 +430,16 @@ void ProMeshPanel::DrawActiveToolParams(Slate::Context& ui, const Rect& body, f3
         y += kRow + 4.0f;
     }
 
+    // Mode-driven tools (Extrude) confirm in the viewport via the Done / Cancel
+    // bar instead of an inline Apply button.
+    if (m_tool == ProMeshTool::Extrude) {
+        ui.LabelIn({body.x + 12.0f, y + 4.0f, body.w - 24.0f, kRow * 2.0f},
+                   m_toolModeActive ? "Pick faces in the viewport, then Done."
+                                    : "Click Extrude, then pick faces to extrude.",
+                   t.textDim);
+        y += kRow + 12.0f;
+        return;
+    }
     const Rect apply{body.x + 12.0f, y + 4.0f, body.w - 24.0f, 28.0f};
     if (ui.PrimaryButton(Slate::Context::ID("pm.tool.apply"), apply,
                          std::string("Apply ") + ToolName(m_tool))) {
