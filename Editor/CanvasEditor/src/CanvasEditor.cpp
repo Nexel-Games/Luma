@@ -809,6 +809,9 @@ void CanvasEditor::DrawColorDialog(Slate::Context& ui) {
             if (current) {
                 auto property = [target](auto& element) -> auto& {
                     if (target == ColorTarget::Text) return element.text.color;
+                    if (target == ColorTarget::Outline) return element.text.outlineColor;
+                    if (target == ColorTarget::Shadow) return element.text.shadowColor;
+                    if (target == ColorTarget::Background) return element.text.backgroundColor;
                     if (target == ColorTarget::Track) return element.visual.secondaryColor;
                     return element.visual.color;
                 };
@@ -1257,6 +1260,38 @@ void CanvasEditor::DrawInspector(Slate::Context& ui, const Slate::Rect& area) {
             number("Font size", element->text.fontSize, [&](f32 v) { edit([&](auto& e) { e.text.fontSize = v; }); }, 1, 512, 1);
             combo("Alignment", {"Left", "Center", "Right"}, static_cast<int>(element->text.horizontalAlignment),
                   [&](int v) { edit([&](auto& e) { e.text.horizontalAlignment = static_cast<UI::HorizontalTextAlignment>(v); }); });
+            heading("Text Effects");
+            check("Outline", element->text.outlineEnabled,
+                  [&](bool v) { edit([&](auto& e) { e.text.outlineEnabled = v; }); });
+            if (element->text.outlineEnabled) {
+                color("Outline color", ColorTarget::Outline, element->text.outlineColor);
+                number("Outline width", element->text.outlineWidth,
+                       [&](f32 v) { edit([&](auto& e) { e.text.outlineWidth = v; }); }, 0, 4, .1);
+            }
+            check("Shadow", element->text.shadowEnabled,
+                  [&](bool v) { edit([&](auto& e) { e.text.shadowEnabled = v; }); });
+            if (element->text.shadowEnabled) {
+                color("Shadow color", ColorTarget::Shadow, element->text.shadowColor);
+                number("Shadow X", element->text.shadowOffset.x,
+                       [&](f32 v) { edit([&](auto& e) { e.text.shadowOffset.x = v; }); }, -16, 16, .1);
+                number("Shadow Y", element->text.shadowOffset.y,
+                       [&](f32 v) { edit([&](auto& e) { e.text.shadowOffset.y = v; }); }, -16, 16, .1);
+                number("Shadow softness", element->text.shadowSoftness,
+                       [&](f32 v) { edit([&](auto& e) { e.text.shadowSoftness = v; }); }, 0, 8, .1);
+            }
+            check("Background", element->text.backgroundEnabled,
+                  [&](bool v) { edit([&](auto& e) { e.text.backgroundEnabled = v; }); });
+            if (element->text.backgroundEnabled) {
+                color("Background color", ColorTarget::Background, element->text.backgroundColor);
+                number("BG pad left", element->text.backgroundPadding.left,
+                       [&](f32 v) { edit([&](auto& e) { e.text.backgroundPadding.left = v; }); }, 0, 64, .5);
+                number("BG pad top", element->text.backgroundPadding.top,
+                       [&](f32 v) { edit([&](auto& e) { e.text.backgroundPadding.top = v; }); }, 0, 64, .5);
+                number("BG pad right", element->text.backgroundPadding.right,
+                       [&](f32 v) { edit([&](auto& e) { e.text.backgroundPadding.right = v; }); }, 0, 64, .5);
+                number("BG pad bottom", element->text.backgroundPadding.bottom,
+                       [&](f32 v) { edit([&](auto& e) { e.text.backgroundPadding.bottom = v; }); }, 0, 64, .5);
+            }
         }
         if (element->visual.type != UI::VisualType::None) {
             heading(element->visual.type == UI::VisualType::Image ? "Image" : "Appearance");
