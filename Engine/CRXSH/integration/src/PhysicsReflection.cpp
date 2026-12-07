@@ -88,6 +88,22 @@ const TypeInfo<CapsuleColliderComponent>& GetTypeInfo<CapsuleColliderComponent>(
 }
 
 template <>
+const TypeInfo<TerrainColliderComponent>& GetTypeInfo<TerrainColliderComponent>() {
+    static const TypeInfo<TerrainColliderComponent> info = [] {
+        TypeBuilder<TerrainColliderComponent> b("TerrainCollider");
+        b.Property("enabled", &TerrainColliderComponent::enabled)
+            .Category("Terrain Collider")
+            .Tooltip("Objects collide with the landscape's surface (built from its heightmap when play starts).");
+        b.Property("friction", &TerrainColliderComponent::friction).Category("Terrain Collider").Range(0.0, 2.0);
+        b.Property("restitution", &TerrainColliderComponent::restitution).Category("Terrain Collider").Range(0.0, 1.0);
+        b.Property("layer", &TerrainColliderComponent::layer).Category("Terrain Collider");
+        b.Property("collidesWith", &TerrainColliderComponent::collidesWith).Category("Terrain Collider");
+        return b.Build();
+    }();
+    return info;
+}
+
+template <>
 const TypeInfo<JointComponent>& GetTypeInfo<JointComponent>() {
     static const TypeInfo<JointComponent> info = [] {
         TypeBuilder<JointComponent> b("Joint");

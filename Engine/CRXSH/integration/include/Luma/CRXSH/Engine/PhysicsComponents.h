@@ -75,6 +75,18 @@ struct CapsuleColliderComponent {
     u32 collidesWith = 0xFFFFFFFFu;
 };
 
+// Collision for the landscape on the same entity: a static height field built
+// from its heightmap (and the entity transform) when play starts, so bodies,
+// characters and vehicles rest on and collide with the terrain. Added to every
+// new landscape.
+struct TerrainColliderComponent {
+    bool enabled = true;
+    f32 friction = 0.8f;
+    f32 restitution = 0.0f;
+    u32 layer = 1;
+    u32 collidesWith = 0xFFFFFFFFu;
+};
+
 // A physics constraint between this entity's rigid body and another body (or the
 // world). The connected body is named: `connectedEntity` is the display name of
 // the other entity; empty means "the world" (a fixed anchor at the connected

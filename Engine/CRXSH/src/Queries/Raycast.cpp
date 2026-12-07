@@ -157,6 +157,71 @@ bool Raycaster::intersectBox(
     return true;
 }
 
+bool Raycaster::intersectHeightfield(
+    const Ray& ray, const Collision::HeightfieldShape& heightfield,
+    const Math::Transform& transform, RaycastHit& outHit) {
+    if (!heightfield.data || !heightfield.data->valid()) return false;
+    const Collision::HeightfieldData& d = *heightfield.data;
+    // Local ray (the transform is rigid: distances are unchanged).
+    Ray local;
+    local.origin = transform.inverseTransformPoint(ray.origin);
+    local.direction = transform.inverseTransformVector(ray.direction);
+    local.maxDistance = ray.maxDistance;
+    const Math::AABB box = heightfield.computeLocalAABB();
+    Real tEnter = 0.0f;
+    if (!intersectAABB(local, box, tEnter)) return false;
+    // Exit distance: clip against the box from the far side.
+    Ray reverse;
+    reverse.origin = local.pointAt(ray.maxDistance);
+    reverse.direction = -local.direction;
+    reverse.maxDistance = ray.maxDistance;
+    Real fromEnd = 0.0f;
+    const Real tExit = intersectAABB(reverse, box, fromEnd) ? ray.maxDistance - fromEnd : ray.maxDistance;
+
+    auto above = [&](Real t, Real& gap, Math::Vec3& n) {
+        const Math::Vec3 p = local.pointAt(t);
+        Real h = 0.0f;
+        if (!d.sample(p.x, p.z, h, n)) return false;
+        gap = p.y - h;
+        return true;
+    };
+    auto report = [&](Real t, const Math::Vec3& n) {
+        outHit.distance = t;
+        outHit.position = ray.pointAt(t);
+        outHit.normal = transform.transformVector(n).safeNormalize(Math::Vec3::up());
+        outHit.hasHit = true;
+        return true;
+    };
+    const Real step = std::max(Real(0.5f) * std::min(d.spacingX, d.spacingZ), Real(1e-3f));
+    Real prevT = tEnter;
+    Real gap = 0.0f;
+    Math::Vec3 n;
+    bool prevValid = above(tEnter, gap, n);
+    if (prevValid && gap <= 0.0f) return report(tEnter, n);
+    for (Real t = tEnter + step; t <= tExit + step; t += step) {
+        const Real tc = std::min(t, tExit);
+        Real g = 0.0f;
+        const bool valid = above(tc, g, n);
+        if (valid && g <= 0.0f) {
+            if (!prevValid) return report(tc, n);
+            Real lo = prevT, hi = tc;
+            for (int i = 0; i < 20; ++i) {
+                const Real mid = 0.5f * (lo + hi);
+                Real gm = 0.0f;
+                Math::Vec3 nm;
+                if (above(mid, gm, nm) && gm <= 0.0f) hi = mid;
+                else lo = mid;
+            }
+            above(hi, g, n);
+            return report(hi, n);
+        }
+        prevT = tc;
+        prevValid = valid;
+        if (tc >= tExit) break;
+    }
+    return false;
+}
+
 bool Raycaster::intersectCollider(
     const Ray& ray, const Collision::ColliderDesc& collider,
     const Math::Transform& transform, RaycastHit& outHit) {
@@ -174,6 +239,8 @@ bool Raycaster::intersectCollider(
             // Approximate capsule raycast with cylinder core + endpoints
             Collision::SphereShape s{shape.radius};
             return intersectSphere(ray, s, combined, outHit);
+        } else if constexpr (std::is_same_v<ShapeType, Collision::HeightfieldShape>) {
+            return intersectHeightfield(ray, shape, combined, outHit);
         } else if constexpr (std::is_same_v<ShapeType, std::shared_ptr<Collision::CompoundShape>>) {
             if (!shape) return false;
             bool hitAny = false;

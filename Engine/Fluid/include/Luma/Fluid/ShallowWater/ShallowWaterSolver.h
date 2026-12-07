@@ -15,6 +15,11 @@
 //    Bristeau, Klein & Perthame 2004): conserves mass and momentum, keeps a
 //    lake at rest exactly at rest over any bed (well-balanced) and keeps the
 //    depth non-negative across wet/dry fronts under the CFL limit;
+//  - second order in space and time: MUSCL reconstruction of depth, surface
+//    and velocities with the minmod limiter (first order at shorelines), the
+//    centred bed source of the second-order hydrostatic scheme, and SSP-RK2
+//    (Heun) time stepping - sharp waves, jumps and eddies instead of the
+//    smeared flow of a first-order scheme;
 //  - semi-implicit Manning bed friction;
 //  - edges are walls (reflective) or open (zero-gradient outflow);
 //  - sources: inflow boxes (volume + momentum), drains, and movers (bodies
@@ -65,7 +70,7 @@ class ShallowWaterSolver {
 public:
     static constexpr f32 kDryDepth = 1e-4f;      // m: below this a cell is dry
     static constexpr f32 kVelocityDepth = 1e-3f; // m: velocities of thinner water are zero
-    static constexpr f32 kCourant = 0.4f;
+    static constexpr f32 kCourant = 0.3f;
 
     // bed: world heights (Cells()). state: (h, hu, hv) per cell (Cells(), may
     // be empty = dry).
@@ -92,7 +97,10 @@ public:
 private:
     ShallowWaterGrid m_grid;
     std::vector<f32> m_bed;
-    std::vector<Math::Vec3> m_state, m_next;
+    // out = in + dt L(in), friction included (one RK stage).
+    void Evaluate(const std::vector<Math::Vec3>& in, std::vector<Math::Vec3>& out, f32 dt,
+                  const ShallowWaterParams& params) const;
+    std::vector<Math::Vec3> m_state, m_next, m_stage;
 };
 
 // Cells a source covers: those whose centre lies in its box, or the cell

@@ -29,6 +29,7 @@ target_link_libraries(LumaFluid
         Luma::Math
         Luma::Serialization
         Luma::Scene
+        Luma::Spline
         Luma::Plugins
         Luma::CRXSHEngine)
 

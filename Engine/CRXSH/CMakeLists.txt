@@ -66,7 +66,8 @@ target_include_directories(LumaCRXSHEngine
     PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/integration/include)
 
 target_link_libraries(LumaCRXSHEngine
-    PUBLIC Luma::CRXSH Luma::Scene Luma::Core Luma::Math Luma::Serialization Luma::EngineAPI Luma::RHI Luma::Flags)
+    PUBLIC Luma::CRXSH Luma::Scene Luma::Core Luma::Math Luma::Serialization Luma::EngineAPI Luma::RHI Luma::Flags
+    PRIVATE Luma::Terrain)
 
 set_target_properties(LumaCRXSHEngine PROPERTIES FOLDER "Engine")
 

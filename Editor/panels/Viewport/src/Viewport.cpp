@@ -426,6 +426,9 @@ void ViewportPanel::DrawStats(Slate::Context& ui, const Slate::Rect& body, f32 t
 
 void ViewportPanel::Navigate(Slate::Context& ui, const Slate::Rect& body, PanelContext& ctx) {
     using Math::Vec3;
+    // Play shows the game camera; the editor orbit/fly camera must not move
+    // (and scroll must not resize the gizmo via camDistance) in the game view.
+    if (ctx.playing) return;
     f32& yaw = *ctx.camYaw;
     f32& pitch = *ctx.camPitch;
     f32& dist = *ctx.camDistance;
@@ -575,11 +578,147 @@ void ViewportPanel::Draw(Slate::Context& ui, const Slate::Rect& body, PanelConte
     const Math::Mat4 proj = Math::PerspectiveForViewport(
         m_settings.fovYRadians, body.w, body.h, ctx.nearZ, ctx.farZ);
 
+    // Point placement mode (spline tools): clicks place points; nothing else
+    // takes the left button.
+    const bool placing = !ctx.playing && !ctx.landscapeMode && !ctx.proMeshMode && ctx.placementActive && ctx.placementActive();
+    if (placing && body.w > 0.0f && body.h > 0.0f) {
+        const Math::Mat4 inv = Math::Inverse(proj * *ctx.view);
+        const f32 nx = (ui.mouse().x - body.x) / body.w * 2.0f - 1.0f;
+        const f32 ny = (ui.mouse().y - body.y) / body.h * 2.0f - 1.0f;
+        auto unproject = [&](f32 z) {
+            const f32 x = inv.m[0] * nx + inv.m[4] * ny + inv.m[8] * z + inv.m[12];
+            const f32 y = inv.m[1] * nx + inv.m[5] * ny + inv.m[9] * z + inv.m[13];
+            const f32 zz = inv.m[2] * nx + inv.m[6] * ny + inv.m[10] * z + inv.m[14];
+            const f32 w = inv.m[3] * nx + inv.m[7] * ny + inv.m[11] * z + inv.m[15];
+            return Math::Vec3(x / w, y / w, zz / w);
+        };
+        const Math::Vec3 origin = unproject(0.0f);
+        const Math::Vec3 dir = Math::Normalize(unproject(1.0f) - origin);
+        if (ctx.onPlacementHover)
+            ctx.onPlacementHover(origin, inView && !navigating ? dir : Math::Vec3(0.0f, 0.0f, 0.0f));
+        if (inView && !navigating && ui.mousePressed(0)) {
+            m_placeArmed = true;
+            m_pressPos = ui.mouse();
+        }
+        if (m_placeArmed && ui.mouseReleased(0)) {
+            m_placeArmed = false;
+            const f32 dx = ui.mouse().x - m_pressPos.x, dy = ui.mouse().y - m_pressPos.y;
+            if (dx * dx + dy * dy < 16.0f && ctx.onPlacementClick) {
+                ctx.onPlacementClick(origin, dir);
+                if (ctx.propertyEdit) ctx.propertyEdit->changed = true;  // one undo step per point
+            }
+        }
+        if (!ui.isMouseDown(0) && !ui.mouseReleased(0)) m_placeArmed = false;
+    } else {
+        m_placeArmed = false;
+    }
+
+    // Edit handles of the selected actor (spline points, ...): hit-tested before
+    // the gizmo; a grabbed handle slides on a plane through it until release.
+    bool handleBusy = placing;
+    if (!placing && !ctx.playing && !ctx.landscapeMode && !ctx.proMeshMode && ctx.viewportHandles && ctx.onViewportHandleMoved && body.w > 0.0f &&
+        body.h > 0.0f) {
+        const std::vector<Math::Vec3> handles = ctx.viewportHandles();
+        const Math::Mat4 viewProj = proj * *ctx.view;
+        const Math::Mat4 invViewProj = Math::Inverse(viewProj);
+        const f32 mx = (ui.mouse().x - body.x) / body.w * 2.0f - 1.0f;
+        const f32 my = (ui.mouse().y - body.y) / body.h * 2.0f - 1.0f;
+        auto unproject = [&](f32 z) {
+            const Math::Mat4& m = invViewProj;
+            const f32 x = m.m[0] * mx + m.m[4] * my + m.m[8] * z + m.m[12];
+            const f32 y = m.m[1] * mx + m.m[5] * my + m.m[9] * z + m.m[13];
+            const f32 zz = m.m[2] * mx + m.m[6] * my + m.m[10] * z + m.m[14];
+            const f32 w = m.m[3] * mx + m.m[7] * my + m.m[11] * z + m.m[15];
+            return Math::Vec3(x / w, y / w, zz / w);
+        };
+        const Math::Vec3 rayOrigin = unproject(0.0f);
+        const Math::Vec3 rayDir = Math::Normalize(unproject(1.0f) - rayOrigin);
+        auto onPlane = [&](Math::Vec3& hit) {
+            const f32 denom = Math::Dot(rayDir, m_handlePlaneNormal);
+            if (std::abs(denom) < 1e-4f) return false;
+            const f32 t = Math::Dot(m_handlePlanePoint - rayOrigin, m_handlePlaneNormal) / denom;
+            if (t <= 0.0f) return false;
+            hit = rayOrigin + rayDir * t;
+            return true;
+        };
+        // The handle under the pointer (within 9 px of its screen position,
+        // nearest to the camera when several overlap).
+        i32 hovered = -1;
+        if (m_handleDrag < 0 && inView && !navigating && !ctx.gizmo->Dragging()) {
+            f32 best = 81.0f, bestDepth = 2.0f;
+            for (usize i = 0; i < handles.size(); ++i) {
+                const Math::Vec3& p = handles[i];
+                const Math::Mat4& m = viewProj;
+                const f32 cx = m.m[0] * p.x + m.m[4] * p.y + m.m[8] * p.z + m.m[12];
+                const f32 cy = m.m[1] * p.x + m.m[5] * p.y + m.m[9] * p.z + m.m[13];
+                const f32 cz = m.m[2] * p.x + m.m[6] * p.y + m.m[10] * p.z + m.m[14];
+                const f32 cw = m.m[3] * p.x + m.m[7] * p.y + m.m[11] * p.z + m.m[15];
+                if (cw <= 1e-4f) continue;
+                const f32 sx = body.x + (cx / cw * 0.5f + 0.5f) * body.w;
+                const f32 sy = body.y + (cy / cw * 0.5f + 0.5f) * body.h;
+                const f32 dx = sx - ui.mouse().x, dy = sy - ui.mouse().y;
+                const f32 d2 = dx * dx + dy * dy, depth = cz / cw;
+                if (d2 < 81.0f && (d2 < best - 4.0f || depth < bestDepth)) {
+                    best = d2;
+                    bestDepth = depth;
+                    hovered = static_cast<i32>(i);
+                }
+            }
+        }
+        if (hovered >= 0 && ui.mousePressed(0)) {
+            if (ctx.onViewportHandleSelect) ctx.onViewportHandleSelect(hovered);
+            // Grab: horizontal plane through the handle, or (Ctrl) a vertical
+            // plane facing the camera to raise / lower it.
+            m_handleDrag = hovered;
+            const Math::Vec3 p = handles[static_cast<usize>(hovered)];
+            m_handlePlanePoint = p;
+            if (ui.ctrlDown()) {
+                Math::Vec3 n = rayDir;
+                n.y = 0.0f;
+                m_handlePlaneNormal = Math::Dot(n, n) > 1e-6f ? Math::Normalize(n) : Math::Vec3(0.0f, 0.0f, 1.0f);
+            } else {
+                m_handlePlaneNormal = {0.0f, 1.0f, 0.0f};
+            }
+            Math::Vec3 hit;
+            m_handleGrabOffset = onPlane(hit) ? p - hit : Math::Vec3(0.0f, 0.0f, 0.0f);
+        }
+        if (m_handleDrag >= 0) {
+            if (!ui.isMouseDown(0) || static_cast<usize>(m_handleDrag) >= handles.size()) {
+                m_handleDrag = -1;
+            } else {
+                Math::Vec3 hit;
+                if (onPlane(hit)) {
+                    Math::Vec3 next = hit + m_handleGrabOffset;
+                    const Math::Vec3 prev = handles[static_cast<usize>(m_handleDrag)];
+                    if (m_handlePlaneNormal.y > 0.5f) next.y = prev.y;
+                    else next = {prev.x, next.y, prev.z};
+                    const GizmoSnap& snap = ctx.gizmo->Snap();
+                    if (snap.translate && snap.translateStep > 0.0f) {
+                        auto round = [&](f32 v) { return std::round(v / snap.translateStep) * snap.translateStep; };
+                        if (m_handlePlaneNormal.y > 0.5f) next = {round(next.x), next.y, round(next.z)};
+                        else next.y = round(next.y);
+                    }
+                    const Math::Vec3 d = next - prev;
+                    if (Math::Dot(d, d) > 1e-10f) {
+                        ctx.onViewportHandleMoved(static_cast<u32>(m_handleDrag), next);
+                        if (ctx.propertyEdit) ctx.propertyEdit->changed = true;
+                    }
+                }
+                if (ctx.propertyEdit) ctx.propertyEdit->active = true;  // one undo step per drag
+            }
+        }
+        handleBusy = m_handleDrag >= 0 || hovered >= 0;
+        if (ctx.onViewportHandleHover) ctx.onViewportHandleHover(m_handleDrag >= 0 ? m_handleDrag : hovered);
+    } else {
+        m_handleDrag = -1;
+        if (ctx.onViewportHandleHover) ctx.onViewportHandleHover(-1);
+    }
+
     // Transform gizmo (left mouse) on the selected actor.
     TransformGizmo& gizmo = *ctx.gizmo;
-    bool gizmoBusy = false;
+    bool gizmoBusy = handleBusy;
     const Entity primary = *ctx.selected;
-    const bool canGizmo = !ctx.landscapeMode && !ctx.proMeshMode && ctx.scene->IsValid(primary) &&
+    const bool canGizmo = !placing && !ctx.playing && !ctx.landscapeMode && !ctx.proMeshMode && ctx.scene->IsValid(primary) &&
                           ctx.scene->Registry().all_of<TransformComponent>(primary);
 
     if (ctx.proMeshMode) {
@@ -644,7 +783,33 @@ void ViewportPanel::Draw(Slate::Context& ui, const Slate::Rect& body, PanelConte
         if (ctx.onTransformEnd) ctx.onTransformEnd(false);
     }
 
-    if (canGizmo) {
+    // A selected sub-element (one spline point): the gizmo sits on it and
+    // moves it (translate only); the actor stays where it is.
+    Math::Vec3 subPos{0.0f, 0.0f, 0.0f};
+    const bool subTarget = canGizmo && !m_gizmoDragging && ctx.subTargetPosition && ctx.subTargetPosition(subPos);
+    if (subTarget) {
+        if (gizmo.Mode() != GizmoMode::Translate) gizmo.SetMode(GizmoMode::Translate);
+        GizmoInput in;
+        in.view = *ctx.view;
+        in.proj = proj;
+        in.viewportX = body.x;
+        in.viewportY = body.y;
+        in.viewportW = body.w;
+        in.viewportH = body.h;
+        in.mouseX = ui.mouse().x;
+        in.mouseY = ui.mouse().y;
+        in.scale = *ctx.gizmoScale;
+        in.leftDown = (inView || gizmo.Dragging()) && ui.isMouseDown(0) && !m_altOrbit;
+        in.leftPressed = inView && !navigating && !handleBusy && ui.mousePressed(0);
+        const GizmoTransform cur{subPos, {0.0f, 0.0f, 0.0f}, {1.0f, 1.0f, 1.0f}};
+        GizmoTransform next;
+        if (gizmo.Update(cur, in, next) && ctx.onSubTargetMoved) {
+            ctx.onSubTargetMoved(next.position);
+            if (ctx.propertyEdit) ctx.propertyEdit->changed = true;
+        }
+        if (gizmo.Dragging() && ctx.propertyEdit) ctx.propertyEdit->active = true;  // one undo step per drag
+        gizmoBusy = handleBusy || gizmo.Dragging() || gizmo.Hovered() != GizmoHandle::None;
+    } else if (canGizmo) {
         auto& tf = ctx.scene->Registry().get<TransformComponent>(primary);
         GizmoInput in;
         in.view = *ctx.view;
@@ -657,7 +822,7 @@ void ViewportPanel::Draw(Slate::Context& ui, const Slate::Rect& body, PanelConte
         in.mouseY = ui.mouse().y;
         in.scale = *ctx.gizmoScale;
         in.leftDown = (inView || gizmo.Dragging()) && ui.isMouseDown(0) && !m_altOrbit;
-        in.leftPressed = inView && !navigating && ui.mousePressed(0);
+        in.leftPressed = inView && !navigating && !handleBusy && ui.mousePressed(0);
         GizmoTransform cur{tf.position, tf.rotationEuler, tf.scale};
         const bool skeletonJoint =
             ctx.scene->Registry().all_of<SkeletonJointComponent>(primary);
@@ -736,7 +901,7 @@ void ViewportPanel::Draw(Slate::Context& ui, const Slate::Rect& body, PanelConte
                 etf.scale = r.scale;
             }
         }
-        gizmoBusy = gizmo.Dragging() || gizmo.Hovered() != GizmoHandle::None;
+        gizmoBusy = handleBusy || gizmo.Dragging() || gizmo.Hovered() != GizmoHandle::None;
     }
 
     // A drag just finished (released without cancelling): commit one undo step.
@@ -836,7 +1001,7 @@ void ViewportPanel::Draw(Slate::Context& ui, const Slate::Rect& body, PanelConte
 
     // Click-select: a left press that is released without dragging picks the
     // actor under the cursor (empty space clears the selection).
-    if (!ctx.landscapeMode && ui.mousePressed(0) && inView && !navigating && !gizmoBusy) {
+    if (!ctx.playing && !ctx.landscapeMode && ui.mousePressed(0) && inView && !navigating && !gizmoBusy) {
         m_pickArmed = true;
         m_pressPos = ui.mouse();
     }
@@ -868,7 +1033,7 @@ void ViewportPanel::Draw(Slate::Context& ui, const Slate::Rect& body, PanelConte
     }
     if (!ui.isMouseDown(0) && !ui.mouseReleased(0)) m_pickArmed = false;
 
-    if (gizmo.Dragging() || (overToolbar && !ui.isMouseDown(1))) return;
+    if (gizmo.Dragging() || m_handleDrag >= 0 || (overToolbar && !ui.isMouseDown(1))) return;
     Navigate(ui, body, ctx);
 }
 

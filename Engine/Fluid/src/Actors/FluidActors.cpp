@@ -2,6 +2,7 @@
 
 #include "Luma/Fluid/Components/FluidComponents.h"
 #include "Luma/Scene/Components.h"
+#include "Luma/Spline/Spline.h"
 
 namespace Luma::Fluid {
 Entity SpawnFluidDomain(Scene& scene, std::string name, Math::Vec3 position) {
@@ -20,6 +21,19 @@ Entity SpawnFluidShallowWater(Scene& scene, std::string name, Math::Vec3 positio
     Entity entity = scene.CreateEntity(std::move(name));
     scene.Registry().get<TransformComponent>(entity).position = position;
     scene.Registry().emplace<FluidShallowWaterComponent>(entity);
+    return entity;
+}
+Entity SpawnFluidWaterBody(Scene& scene, std::string name, Math::Vec3 position, ShallowWaterShape shape) {
+    Entity entity = scene.CreateEntity(std::move(name));
+    scene.Registry().get<TransformComponent>(entity).position = position;
+    auto& water = scene.Registry().emplace<FluidShallowWaterComponent>(entity);
+    water.shape = static_cast<u32>(shape);
+    water.generated = false;  // the user places the spline, then generates the water
+    if (shape != ShallowWaterShape::Rectangle) {
+        Spline::SplineComponent spline;  // no predefined points
+        spline.closed = shape == ShallowWaterShape::Lake;
+        scene.Registry().emplace<Spline::SplineComponent>(entity, std::move(spline));
+    }
     return entity;
 }
 Entity SpawnFluidEmitter(Scene& scene, std::string name, Math::Vec3 position) {
@@ -56,14 +70,36 @@ RegistrationSet RegisterFluidActorTemplates(EntityTemplateRegistry& registry) {
         return SpawnFluidOcean(scene, "FluidOcean", {0.0f, 0.0f, 0.0f});
     };
     set.Add(registry.Register(std::move(ocean)));
+    // River / Lake: an empty spline actor; select it and use "Create New River
+    // / Lake Body" in the Inspector to click its spline into the viewport.
+    EntityTemplate river;
+    river.id = "Fluid.River";
+    river.displayName = "River";
+    river.category = "Waterscape";
+    river.icon = "Water";
+    river.owner = "Waterscape";
+    river.create = [](Scene& scene, const EntityTemplateContext&) {
+        return SpawnFluidWaterBody(scene, "River", {0.0f, 0.0f, 0.0f}, ShallowWaterShape::River);
+    };
+    set.Add(registry.Register(std::move(river)));
+    EntityTemplate lake;
+    lake.id = "Fluid.Lake";
+    lake.displayName = "Lake";
+    lake.category = "Waterscape";
+    lake.icon = "Water";
+    lake.owner = "Waterscape";
+    lake.create = [](Scene& scene, const EntityTemplateContext&) {
+        return SpawnFluidWaterBody(scene, "Lake", {0.0f, 0.0f, 0.0f}, ShallowWaterShape::Lake);
+    };
+    set.Add(registry.Register(std::move(lake)));
     EntityTemplate shallow;
     shallow.id = "Fluid.ShallowWater";
-    shallow.displayName = "Shallow Water (River / Lake / Flood)";
+    shallow.displayName = "Water Area (Rectangle / Flood)";
     shallow.category = "Waterscape";
     shallow.icon = "Water";
     shallow.owner = "Waterscape";
     shallow.create = [](Scene& scene, const EntityTemplateContext&) {
-        return SpawnFluidShallowWater(scene, "ShallowWater", {0.0f, 0.0f, 0.0f});
+        return SpawnFluidWaterBody(scene, "WaterArea", {0.0f, 0.0f, 0.0f}, ShallowWaterShape::Rectangle);
     };
     set.Add(registry.Register(std::move(shallow)));
     EntityTemplate emitter;

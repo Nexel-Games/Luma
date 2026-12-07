@@ -11,17 +11,18 @@ namespace Luma::Rendering {
 namespace {
 
 constexpr f32 kGravity = 9.81f;
-constexpr f32 kCourant = 0.4f;     // as ShallowWaterSolver::kCourant
+constexpr f32 kCourant = 0.3f;     // as ShallowWaterSolver::kCourant
 constexpr f32 kMaxSpeed = 25.0f;   // m/s safety clamp
 constexpr f32 kFoamDecay = 0.9f;   // 1/s: white water clears within a few seconds
 
 struct StepPush {
     f32 grid[4];    // nx, nz, cell size, dt
     f32 origin[4];  // origin xz, gravity, Manning n
-    f32 misc[4];    // max speed, foam amount, foam decay, -
-    u32 flags[4];   // read buffer, open edges, source count, mover count
+    f32 misc[4];    // max speed, foam amount, foam decay, RK stage
+    u32 flags[4];   // base buffer, open edges, source count, mover count
+    f32 guide[4];   // match-spline rate (1/s), remove-outside rate (1/s), guide present, -
 };
-static_assert(sizeof(StepPush) == 64);
+static_assert(sizeof(StepPush) == 80);
 
 struct SourcesGpu {
     f32 sources[48][4];  // 3 vec4 per source
@@ -72,7 +73,7 @@ VulkanShallowWater::VulkanShallowWater(VkPhysicalDevice physical, VkDevice devic
     if (!CreatePipelines(shaderDir, lightingSetLayout, colorFormat, depthFormat)) return;
     constexpr u32 kSets = kMaxRegions * kMaxSlots;
     std::array<VkDescriptorPoolSize, 3> sizes{{
-        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kSets * 6},
+        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kSets * 7},
         {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, kSets * 2},
         {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kSets * 2},
     }};
@@ -109,11 +110,12 @@ VulkanShallowWater::~VulkanShallowWater() {
 bool VulkanShallowWater::CreatePipelines(const std::string& shaderDir, VkDescriptorSetLayout lightingSetLayout,
                                          VkFormat colorFormat, VkFormat depthFormat) {
     constexpr VkShaderStageFlags kC = VK_SHADER_STAGE_COMPUTE_BIT;
-    std::array<VkDescriptorSetLayoutBinding, 4> cb{{
+    std::array<VkDescriptorSetLayoutBinding, 5> cb{{
         {0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, kC, nullptr},  // state A
         {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, kC, nullptr},  // bed
         {2, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, kC, nullptr},  // sources + movers
         {3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, kC, nullptr},  // state B
+        {4, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, kC, nullptr},  // spline guide
     }};
     VkDescriptorSetLayoutCreateInfo dl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     dl.bindingCount = static_cast<u32>(cb.size());
@@ -218,7 +220,7 @@ bool VulkanShallowWater::CreatePipelines(const std::string& shaderDir, VkDescrip
 }
 
 void VulkanShallowWater::Release(Region& r) {
-    for (GpuBuffer* b : {&r.stateA, &r.stateB, &r.bed})
+    for (GpuBuffer* b : {&r.stateA, &r.stateB, &r.bed, &r.guide})
         if (b->buffer) DestroyBuffer(m_device, *b);
     for (u32 s = 0; s < kMaxSlots; ++s)
         for (GpuBuffer* b : {&r.staging[s], &r.readback[s], &r.sourcesUbo[s], &r.frameUbo[s]})
@@ -239,9 +241,11 @@ bool VulkanShallowWater::Allocate(Region& r, u32 nx, u32 nz) {
     r.stateA = CreateBuffer(m_physical, m_device, cells * 16, kState, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, false);
     r.stateB = CreateBuffer(m_physical, m_device, cells * 16, kState, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, false);
     r.bed = CreateBuffer(m_physical, m_device, cells * 4, kState, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, false);
-    if (!r.stateA.buffer || !r.stateB.buffer || !r.bed.buffer) return false;
+    r.guide = CreateBuffer(m_physical, m_device, cells * 8, kState, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, false);
+    if (!r.stateA.buffer || !r.stateB.buffer || !r.bed.buffer || !r.guide.buffer) return false;
     for (u32 s = 0; s < m_slots; ++s) {
-        r.staging[s] = CreateBuffer(m_physical, m_device, cells * 20, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, kHost, true);
+        // state (16) + bed (4) + guide (8) bytes per cell
+        r.staging[s] = CreateBuffer(m_physical, m_device, cells * 28, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, kHost, true);
         r.readback[s] = CreateBuffer(m_physical, m_device, cells * 16, VK_BUFFER_USAGE_TRANSFER_DST_BIT, kHost, true);
         r.sourcesUbo[s] = CreateBuffer(m_physical, m_device, sizeof(SourcesGpu), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, kHost, true);
         r.frameUbo[s] = CreateBuffer(m_physical, m_device, sizeof(FrameGpu), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, kHost, true);
@@ -252,9 +256,10 @@ bool VulkanShallowWater::Allocate(Region& r, u32 nx, u32 nz) {
         const VkDescriptorBufferInfo a{r.stateA.buffer, 0, VK_WHOLE_SIZE};
         const VkDescriptorBufferInfo b{r.stateB.buffer, 0, VK_WHOLE_SIZE};
         const VkDescriptorBufferInfo z{r.bed.buffer, 0, VK_WHOLE_SIZE};
+        const VkDescriptorBufferInfo guide{r.guide.buffer, 0, VK_WHOLE_SIZE};
         const VkDescriptorBufferInfo src{r.sourcesUbo[s].buffer, 0, sizeof(SourcesGpu)};
         const VkDescriptorBufferInfo ubo{r.frameUbo[s].buffer, 0, sizeof(FrameGpu)};
-        std::array<VkWriteDescriptorSet, 8> w{};
+        std::array<VkWriteDescriptorSet, 9> w{};
         auto set = [&](VkWriteDescriptorSet& x, VkDescriptorSet ds, u32 binding, VkDescriptorType type,
                        const VkDescriptorBufferInfo* info) {
             x.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
@@ -269,6 +274,7 @@ bool VulkanShallowWater::Allocate(Region& r, u32 nx, u32 nz) {
         set(w[5], r.drawSets[s], 1, kSsbo, &a);
         set(w[6], r.drawSets[s], 2, kSsbo, &z);
         set(w[7], r.drawSets[s], 5, kSsbo, &b);
+        set(w[8], r.computeSets[s], 4, kSsbo, &guide);
         vkUpdateDescriptorSets(m_device, static_cast<u32>(w.size()), w.data(), 0, nullptr);
     }
     r.nx = nx;
@@ -344,6 +350,14 @@ void VulkanShallowWater::Simulate(VkCommandBuffer cmd, u32 frameSlot, const Shal
             std::memcpy(staging + cells * 16, view.bed, cells * 4);
             VkBufferCopy bedCopy{cells * 16, 0, cells * 4};
             vkCmdCopyBuffer(cmd, r->staging[slot].buffer, r->bed.buffer, 1, &bedCopy);
+            // Spline guide (target surface, outside flag); none = no target.
+            auto* guide = reinterpret_cast<f32*>(staging + cells * 20);
+            for (usize c = 0; c < cells; ++c) {
+                guide[2 * c] = view.guide ? view.guide[c].x : -1e30f;
+                guide[2 * c + 1] = view.guide ? view.guide[c].y : 0.0f;
+            }
+            VkBufferCopy guideCopy{cells * 20, 0, cells * 8};
+            vkCmdCopyBuffer(cmd, r->staging[slot].buffer, r->guide.buffer, 1, &guideCopy);
             if (reset) {
                 std::memcpy(staging, view.initialState, cells * 16);
                 VkBufferCopy stateCopy{0, 0, cells * 16};
@@ -395,16 +409,23 @@ void VulkanShallowWater::Simulate(VkCommandBuffer cmd, u32 frameSlot, const Shal
             push.flags[1] = view.openEdges;
             push.flags[2] = sourceCount;
             push.flags[3] = moverCount;
+            push.guide[0] = std::max(view.matchSplineRate, 0.0f);
+            push.guide[1] = std::max(view.removeOutsideRate, 0.0f);
+            push.guide[2] = view.guide ? 1.0f : 0.0f;
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_stepPipeline);
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_computeLayout, 0, 1, &r->computeSets[slot],
                                     0, nullptr);
+            // SSP-RK2: two stages per substep. Stage 0 writes U1 into the
+            // other buffer; stage 1 writes the new state back into `current`.
+            push.flags[0] = r->current;
             for (u32 s = 0; s < steps; ++s) {
-                push.flags[0] = r->current;
-                vkCmdPushConstants(cmd, m_computeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
-                vkCmdDispatch(cmd, (view.nx + 7) / 8, (view.nz + 7) / 8, 1);
-                MemoryBarrier(cmd, kCompute, kCompute, VK_ACCESS_SHADER_WRITE_BIT,
-                              VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
-                r->current ^= 1u;
+                for (u32 stage = 0; stage < 2; ++stage) {
+                    push.misc[3] = static_cast<f32>(stage);
+                    vkCmdPushConstants(cmd, m_computeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
+                    vkCmdDispatch(cmd, (view.nx + 7) / 8, (view.nz + 7) / 8, 1);
+                    MemoryBarrier(cmd, kCompute, kCompute, VK_ACCESS_SHADER_WRITE_BIT,
+                                  VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+                }
             }
         }
 

@@ -53,7 +53,7 @@ target_link_libraries(LumaEditor
             Luma::MaterialEditors Luma::GraphEditor Luma::AssetWindows
             Luma::LumeXEditor
             Luma::CanvasEditor Luma::InputEditor Luma::XGraph
-            Luma::Profiling Luma::GraphicsSettings Luma::Rig Luma::Terrain
+            Luma::Profiling Luma::GraphicsSettings Luma::Rig Luma::Terrain Luma::Spline
             Vulkan::Vulkan)  # main.cpp drives VulkanDeferredRenderer directly
 
 set_target_properties(LumaEditor PROPERTIES

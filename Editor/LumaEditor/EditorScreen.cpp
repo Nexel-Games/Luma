@@ -86,6 +86,7 @@
 #include "Luma/Scene/SceneSystems.h"
 #include "Luma/Scene/EntityTemplates.h"
 #include "Luma/CRXSH/Engine/PhysicsRegistration.h"
+#include "Luma/CRXSH/Engine/PhysicsComponents.h"
 #include "Luma/CRXSH/Engine/PhysicsDebugDraw.h"
 #include "Luma/Waterscape/Actors/WaterActors.h"
 #include "Luma/Waterscape/Components/WaterReflection.h"
@@ -94,6 +95,8 @@
 #include "Luma/Fluid/Actors/FluidActors.h"
 #include "Luma/Fluid/System/FluidSceneSystem.h"
 #include "Luma/Fluid/Plugin/WaterscapePlugin.h"
+#include "Luma/Fluid/ShallowWater/ShallowWaterService.h"
+#include "Luma/Spline/Spline.h"
 #include "Luma/LumeX/Runtime/LumeXRenderGeometry.h"
 #include "Luma/Lumenite/Actors/LumeniteActors.h"
 #include "Luma/Lumenite/Components/LumeniteReflection.h"
@@ -310,6 +313,43 @@ EditorScreen::EditorScreen(const std::filesystem::path& projectFile)
         // into the global registries before plugins load (re-assigning releases
         // any previous registration, so this is safe if init runs again).
         m_physicsRegistrations = RegisterCrxshPhysics();
+        // Spline actors: the component plus its Inspector drawer (place / edit
+        // points; the points themselves are dragged in the viewport).
+        m_splineRegistrations = Spline::RegisterSplineComponents(Components());
+        {
+            Editor::InspectorDrawer drawer;
+            drawer.componentId = "Spline";
+            drawer.owner = "Engine";
+            drawer.draw = [this](Editor::InspectorRows& rows) {
+                auto* spline = rows.scene.Registry().try_get<Spline::SplineComponent>(rows.entity);
+                if (!spline) return;
+                const bool placing = m_splinePlacement == rows.entity;
+                rows.Note(placing ? "Click in the viewport to add points; Enter or Esc to finish."
+                                  : std::to_string(spline->points.size()) + " points. Drag them in the viewport (Ctrl: up / down).",
+                          Slate::Color{170, 196, 222, 255});
+                const f32 bw = std::max(60.0f, (rows.w - 8.0f) * 0.5f);
+                bool changed = false;
+                if (placing) {
+                    if (rows.ui.Button(rows.Id("insp.Spline.finish"), {rows.x, rows.y + 2.0f, bw, 22.0f}, "Finish"))
+                        EndSplinePlacement();
+                } else if (rows.ui.Button(rows.Id("insp.Spline.place"), {rows.x, rows.y + 2.0f, bw, 22.0f},
+                                          "Place Points")) {
+                    BeginSplinePlacement(rows.entity, false);
+                }
+                if (!spline->points.empty() &&
+                    rows.ui.Button(rows.Id("insp.Spline.pop"), {rows.x + bw + 8.0f, rows.y + 2.0f, bw, 22.0f},
+                                   "Remove Last Point")) {
+                    spline->points.pop_back();
+                    changed = true;
+                }
+                rows.Space(Editor::InspectorRows::kRowStep);
+                for (usize i = 0; i < spline->points.size(); ++i)
+                    rows.Vec3("Point " + std::to_string(i), "insp.Spline.pt" + std::to_string(i), spline->points[i]);
+                if (const auto* desc = Components().Find("Spline")) Editor::DrawReflectedComponent(rows, *desc);
+                if (changed && rows.panel.propertyEdit) rows.panel.propertyEdit->changed = true;
+            };
+            m_splineRegistrations.Add(Editor::InspectorDrawers().Register(std::move(drawer)));
+        }
         m_waterscapeRegistrations = Waterscape::RegisterWaterComponents(Components());
         m_waterscapeActorRegistrations = Waterscape::RegisterWaterActorTemplates(EntityTemplates());
         {
@@ -339,7 +379,7 @@ EditorScreen::EditorScreen(const std::filesystem::path& projectFile)
         // water interaction) is a compiled-in plugin, off by default; its
         // components, actors, scene system and inspector drawers register
         // when the project enables it (m_plugins.StartAll below).
-        Fluid::RegisterWaterscapePlugin([](Plugins::PluginContext& ctx) {
+        Fluid::RegisterWaterscapePlugin([this](Plugins::PluginContext& ctx) {
         // Water material slots (asset picker) for the ocean and fluid domains.
         auto waterMaterialDrawer = [](std::string componentId, auto member) {
             Editor::InspectorDrawer drawer;
@@ -365,15 +405,18 @@ EditorScreen::EditorScreen(const std::filesystem::path& projectFile)
             "FluidOcean", WaterMaterialMember<Fluid::FluidOceanComponent>{&Fluid::FluidOceanComponent::surfaceMaterial})));
         ctx.Track(Editor::InspectorDrawers().Register(waterMaterialDrawer(
             "FluidDomain", WaterMaterialMember<Fluid::FluidDomainComponent>{&Fluid::FluidDomainComponent::surfaceMaterial})));
-        // Shallow water (river / lake): water material, the spline points
-        // (relative to the actor) and the reflected settings.
+        // Shallow water: water material, then for a river / lake the spline
+        // workflow (Create New River / Lake Body -> click points in the
+        // viewport -> Generate Water Body), then the reflected settings.
         {
             Editor::InspectorDrawer drawer;
             drawer.componentId = "FluidShallowWater";
             drawer.owner = std::string(Fluid::kWaterscapePluginId);
-            drawer.draw = [](Editor::InspectorRows& rows) {
+            drawer.draw = [this](Editor::InspectorRows& rows) {
                 using Fluid::FluidShallowWaterComponent;
-                auto* c = rows.scene.Registry().try_get<FluidShallowWaterComponent>(rows.entity);
+                using Fluid::ShallowWaterShape;
+                auto& reg = rows.scene.Registry();
+                auto* c = reg.try_get<FluidShallowWaterComponent>(rows.entity);
                 if (!c) return;
                 rows.SubHeading("Water");
                 Editor::Panels::DrawMaterialAssetSlot(
@@ -383,42 +426,97 @@ EditorScreen::EditorScreen(const std::filesystem::path& projectFile)
                         if (auto* comp = scene->Registry().try_get<FluidShallowWaterComponent>(entity))
                             comp->surfaceMaterial = path;
                     });
+                const auto shape = static_cast<ShallowWaterShape>(c->shape);
+                if (shape != ShallowWaterShape::Rectangle) {
+                    const bool lake = shape == ShallowWaterShape::Lake;
+                    const usize minPoints = lake ? 3u : 2u;
+                    auto* spline = reg.try_get<Spline::SplineComponent>(rows.entity);
+                    const usize count = spline ? spline->points.size() : 0u;
+                    const bool placing = m_splinePlacement == rows.entity;
+                    rows.SubHeading(lake ? "Lake Body" : "River Body");
+                    // Guidance text, wrapped to the panel width.
+                    auto note = [&rows](const std::string& text) {
+                        const usize perLine = std::max<usize>(24, static_cast<usize>(rows.w / 6.6f));
+                        std::string line, word;
+                        auto flush = [&] {
+                            if (!line.empty()) rows.Note(line, Slate::Color{170, 196, 222, 255});
+                            line.clear();
+                        };
+                        for (usize i = 0; i <= text.size(); ++i) {
+                            if (i < text.size() && text[i] != ' ') { word += text[i]; continue; }
+                            if (!line.empty() && line.size() + 1 + word.size() > perLine) flush();
+                            if (!word.empty()) line += (line.empty() ? "" : " ") + word;
+                            word.clear();
+                        }
+                        flush();
+                    };
+                    if (placing) {
+                        note("Click in the viewport to place " + std::string(lake ? "shoreline" : "river") +
+                                      " points (" + std::to_string(count) +
+                                      " placed). Enter or Esc to finish, Backspace removes the last point.");
+                    } else if (count < minPoints) {
+                        note(lake ? "No shoreline yet: Create New Lake Body, then click at least 3 points around the lake."
+                                       : "No river yet: Create New River Body, then click points along the river, upstream first.");
+                    } else if (!c->generated) {
+                        note("Spline ready (" + std::to_string(count) + " points): Generate Water Body.");
+                    } else {
+                        note("Water body generated (" + std::to_string(count) +
+                                      " points). Drag the points in the viewport to reshape it" +
+                                      std::string(c->affectLandscape ? " and the landscape." : "."));
+                    }
+                    bool changed = false;
+                    const f32 bw = std::max(60.0f, (rows.w - 8.0f) * 0.5f);
+                    auto button = [&](const char* id, f32 column, const char* label) {
+                        return rows.ui.Button(rows.Id(id), {rows.x + column * (bw + 8.0f), rows.y + 2.0f, bw, 22.0f},
+                                              label);
+                    };
+                    if (placing) {
+                        if (button("insp.FluidShallowWater.finish", 0.0f, "Finish Spline")) EndSplinePlacement();
+                        if (count > 0 && button("insp.FluidShallowWater.undoPt", 1.0f, "Remove Last Point")) {
+                            spline->points.pop_back();
+                            changed = true;
+                        }
+                    } else {
+                        if (button("insp.FluidShallowWater.create", 0.0f,
+                                   lake ? "Create New Lake Body" : "Create New River Body")) {
+                            c->generated = false;  // the old shape (and its landscape edit) goes away
+                            BeginSplinePlacement(rows.entity, true);
+                            if (auto* sp = reg.try_get<Spline::SplineComponent>(rows.entity)) sp->closed = lake;
+                            changed = true;
+                        }
+                        if (count > 0 && button("insp.FluidShallowWater.addPts", 1.0f, "Add Points"))
+                            BeginSplinePlacement(rows.entity, false);
+                    }
+                    rows.Space(Editor::InspectorRows::kRowStep);
+                    c = reg.try_get<FluidShallowWaterComponent>(rows.entity);
+                    spline = reg.try_get<Spline::SplineComponent>(rows.entity);
+                    const usize now = spline ? spline->points.size() : 0u;
+                    if (c && !placing && now >= minPoints) {
+                        if (!c->generated) {
+                            if (button("insp.FluidShallowWater.generate", 0.0f, "Generate Water Body")) {
+                                c->generated = true;
+                                changed = true;
+                                LUMA_USER_INFO("Waterscape", "Generated the {} water body", lake ? "lake" : "river");
+                            }
+                        } else if (button("insp.FluidShallowWater.remove", 0.0f, "Remove Water Body")) {
+                            c->generated = false;  // also restores the landscape it shaped
+                            changed = true;
+                        }
+                        if (!lake && button("insp.FluidShallowWater.reverse", 1.0f, "Reverse Flow")) {
+                            std::reverse(spline->points.begin(), spline->points.end());
+                            changed = true;
+                        }
+                        rows.Space(Editor::InspectorRows::kRowStep);
+                        if (c->generated && button("insp.FluidShallowWater.regen", 0.0f, "Regenerate Water")) {
+                            ++c->regenerate;  // the river runs again from its source
+                            changed = true;
+                        }
+                        if (c->generated) rows.Space(Editor::InspectorRows::kRowStep);
+                    }
+                    if (changed && rows.panel.propertyEdit) rows.panel.propertyEdit->changed = true;
+                }
                 if (const auto* desc = Components().Find("FluidShallowWater"))
-                    Editor::DrawReflectedComponent(rows, *desc, "surfaceMaterial", "splinePoints");
-                c = rows.scene.Registry().try_get<FluidShallowWaterComponent>(rows.entity);
-                if (!c || c->shape == static_cast<u32>(Fluid::ShallowWaterShape::Rectangle)) return;
-                rows.SubHeading(c->shape == static_cast<u32>(Fluid::ShallowWaterShape::Lake)
-                                    ? "Shoreline Spline (closed)" : "River Spline (upstream first)");
-                for (usize i = 0; i < c->splinePoints.size(); ++i)
-                    rows.Vec3("Point " + std::to_string(i), "insp.FluidShallowWater.pt" + std::to_string(i),
-                              c->splinePoints[i]);
-                bool changed = false;
-                const f32 bw = std::min(120.0f, (rows.w - 16.0f) / 3.0f);
-                const usize minPoints =
-                    c->shape == static_cast<u32>(Fluid::ShallowWaterShape::Lake) ? 3u : 2u;
-                if (c->splinePoints.size() > minPoints &&
-                    rows.ui.Button(rows.Id("insp.FluidShallowWater.delpt"),
-                                   {rows.x + 2.0f * (bw + 8.0f), rows.y + 2.0f, bw, 22.0f}, "Remove Last")) {
-                    c->splinePoints.pop_back();
-                    changed = true;
-                }
-                if (rows.ui.Button(rows.Id("insp.FluidShallowWater.addpt"), {rows.x, rows.y + 2.0f, bw, 22.0f},
-                                   "Add Point")) {
-                    // Continue the spline past its last point.
-                    const usize n = c->splinePoints.size();
-                    Math::Vec3 next{0.0f, 0.0f, 0.0f};
-                    if (n >= 2) next = c->splinePoints[n - 1] + (c->splinePoints[n - 1] - c->splinePoints[n - 2]);
-                    else if (n == 1) next = c->splinePoints[0] + Math::Vec3{4.0f, 0.0f, 0.0f};
-                    c->splinePoints.push_back(next);
-                    changed = true;
-                }
-                if (rows.ui.Button(rows.Id("insp.FluidShallowWater.reverse"),
-                                   {rows.x + bw + 8.0f, rows.y + 2.0f, bw, 22.0f}, "Reverse Flow")) {
-                    std::reverse(c->splinePoints.begin(), c->splinePoints.end());
-                    changed = true;
-                }
-                rows.Space(Editor::InspectorRows::kRowStep);
-                if (changed && rows.panel.propertyEdit) rows.panel.propertyEdit->changed = true;
+                    Editor::DrawReflectedComponent(rows, *desc, "surfaceMaterial");
             };
             ctx.Track(Editor::InspectorDrawers().Register(std::move(drawer)));
         }
@@ -664,6 +762,8 @@ bool EditorScreen::LoadScene() {
     }
     m_selected = kNullEntity;
     m_selection.clear();
+    m_waterLandscape.clear();  // keyed by entity: belongs to the old scene
+    m_splinePlacement = kNullEntity;
     m_history.Clear();  // closures captured entities/heights of the old scene
     m_landscapeEditCapturing = false;
     ShowAllActors();
@@ -671,6 +771,11 @@ bool EditorScreen::LoadScene() {
     m_inspectorPanel.ClosePopups();
     // Scene setup: every auto-created template (e.g. the sky) the scene lacks.
     EnsureAutoCreatedEntities(ActiveScene());
+    // Landscapes made before the Terrain Collider existed get one, so objects
+    // collide with every landscape (disable it on the component if unwanted).
+    for (Entity e : ActiveScene().Registry().view<LandscapeComponent>())
+        if (!ActiveScene().Registry().all_of<TerrainColliderComponent>(e))
+            ActiveScene().Registry().emplace<TerrainColliderComponent>(e);
     LUMA_USER_INFO("Scene", "Loaded scene '{}'", ProjectRelative(path));
     ReportMissingComponentPlugins();
     // Version-1 scenes carried a color per mesh; move those onto material
@@ -3731,6 +3836,7 @@ Editor::Panels::PanelContext EditorScreen::BuildPanelContext() {
     ctx.assetRegistry = &m_assetRegistry;
     ctx.scene = &ActiveScene();
     ctx.canSave = !m_runner.PlayScene();
+    ctx.playing = m_runner.PlayScene() != nullptr;
     ctx.selected = &m_selected;
     ctx.camYaw = &m_camYaw;
     ctx.camPitch = &m_camPitch;
@@ -3819,7 +3925,61 @@ Editor::Panels::PanelContext EditorScreen::BuildPanelContext() {
     ctx.selection = &m_selection;
     ctx.propertyEdit = &m_propEdit;  // InspectorRows reports edits here for undo
     ctx.onPickRay = [this](const Math::Vec3& origin, const Math::Vec3& dir) {
+        m_splinePoint = -1;  // a click off the points goes back to whole actors
         SelectOnly(PickEntity(origin, dir));
+    };
+    // Viewport handles: the control points of the selected actor's spline
+    // (rivers, lakes, any Spline actor; stored relative to its position).
+    ctx.viewportHandles = [this]() {
+        std::vector<Math::Vec3> out;
+        if (m_runner.PlayScene() || !ActiveScene().IsValid(m_selected)) return out;
+        const auto& reg = ActiveScene().Registry();
+        const auto* spline = reg.try_get<Spline::SplineComponent>(m_selected);
+        const auto* tf = reg.try_get<TransformComponent>(m_selected);
+        if (!spline || !tf) return out;
+        return Spline::SplineWorldPoints(*spline, tf->position);
+    };
+    ctx.onViewportHandleMoved = [this](u32 index, const Math::Vec3& world) {
+        auto& reg = ActiveScene().Registry();
+        auto* spline = reg.try_get<Spline::SplineComponent>(m_selected);
+        const auto* tf = reg.try_get<TransformComponent>(m_selected);
+        if (!spline || !tf || index >= spline->points.size()) return;
+        spline->points[index] = world - tf->position;
+    };
+    // Spline point placement: each click adds a point where the pointer meets
+    // the landscape (or the ground plane through the spline).
+    ctx.placementActive = [this] {
+        return m_splinePlacement != kNullEntity && !m_runner.PlayScene() && ActiveScene().IsValid(m_splinePlacement);
+    };
+    ctx.onPlacementHover = [this](const Math::Vec3& origin, const Math::Vec3& direction) {
+        m_placementHoverValid = Math::Dot(direction, direction) > 1e-12f &&
+                                SplinePlacementHit(origin, direction, m_placementHover);
+    };
+    ctx.onPlacementClick = [this](const Math::Vec3& origin, const Math::Vec3& direction) {
+        auto& reg = ActiveScene().Registry();
+        auto* spline = reg.try_get<Spline::SplineComponent>(m_splinePlacement);
+        auto* tf = reg.try_get<TransformComponent>(m_splinePlacement);
+        Math::Vec3 hit;
+        if (!spline || !tf || !SplinePlacementHit(origin, direction, hit)) return;
+        if (spline->points.empty()) {
+            tf->position = hit;  // the actor sits at the first point
+            spline->points.push_back({0.0f, 0.0f, 0.0f});
+        } else {
+            spline->points.push_back(hit - tf->position);
+        }
+    };
+    ctx.onViewportHandleHover = [this](i32 index) { m_splineHandleHover = index; };
+    ctx.onViewportHandleSelect = [this](i32 index) {
+        m_splinePointOwner = m_selected;
+        m_splinePoint = index;
+    };
+    ctx.subTargetPosition = [this](Math::Vec3& world) { return SelectedSplinePoint(world); };
+    ctx.onSubTargetMoved = [this](const Math::Vec3& world) {
+        auto& reg = ActiveScene().Registry();
+        auto* spline = reg.try_get<Spline::SplineComponent>(m_splinePointOwner);
+        const auto* tf = reg.try_get<TransformComponent>(m_splinePointOwner);
+        if (!spline || !tf || m_splinePoint < 0 || static_cast<usize>(m_splinePoint) >= spline->points.size()) return;
+        spline->points[static_cast<usize>(m_splinePoint)] = world - tf->position;
     };
     ctx.onTransformBegin = [this] { BeginTransformEdit(); };
     ctx.onTransformEnd = [this](bool committed) { EndTransformEdit(committed); };
@@ -4087,6 +4247,181 @@ Editor::Panels::PanelContext EditorScreen::BuildPanelContext() {
     return ctx;
 }
 
+// ---- Spline point placement ----
+
+bool EditorScreen::SelectedSplinePoint(Math::Vec3& world) const {
+    if (m_splinePoint < 0 || m_splinePointOwner != m_selected || m_splinePlacement != kNullEntity ||
+        m_runner.PlayScene() || !ActiveScene().IsValid(m_selected))
+        return false;
+    const auto& reg = ActiveScene().Registry();
+    const auto* spline = reg.try_get<Spline::SplineComponent>(m_selected);
+    const auto* tf = reg.try_get<TransformComponent>(m_selected);
+    if (!spline || !tf || static_cast<usize>(m_splinePoint) >= spline->points.size()) return false;
+    world = tf->position + spline->points[static_cast<usize>(m_splinePoint)];
+    return true;
+}
+
+void EditorScreen::BeginSplinePlacement(Entity e, bool clearPoints) {
+    auto& reg = ActiveScene().Registry();
+    if (!ActiveScene().IsValid(e) || m_runner.PlayScene()) return;
+    auto* spline = reg.try_get<Spline::SplineComponent>(e);
+    if (!spline) spline = &reg.emplace<Spline::SplineComponent>(e);
+    if (clearPoints) spline->points.clear();
+    m_splinePlacement = e;
+    m_placementHoverValid = false;
+    m_levelMode = LevelMode::Selection;
+    LUMA_USER_INFO("Spline", "Click in the viewport to place points; Enter or Esc to finish, Backspace removes the last");
+}
+
+void EditorScreen::EndSplinePlacement() {
+    if (m_splinePlacement == kNullEntity) return;
+    const Entity e = m_splinePlacement;
+    m_splinePlacement = kNullEntity;
+    m_placementHoverValid = false;
+    if (!ActiveScene().IsValid(e)) return;
+    const auto* spline = ActiveScene().Registry().try_get<Spline::SplineComponent>(e);
+    const auto* water = ActiveScene().Registry().try_get<Fluid::FluidShallowWaterComponent>(e);
+    if (spline && water && water->shape != static_cast<u32>(Fluid::ShallowWaterShape::Rectangle)) {
+        const usize need = water->shape == static_cast<u32>(Fluid::ShallowWaterShape::Lake) ? 3u : 2u;
+        if (spline->points.size() >= need)
+            LUMA_USER_INFO("Spline", "Spline placed ({} points): press Generate Water Body in the Inspector",
+                           spline->points.size());
+        else
+            LUMA_USER_WARN("Spline", "A {} needs at least {} points", need == 3u ? "lake" : "river", need);
+    }
+}
+
+bool EditorScreen::SplinePlacementHit(const Math::Vec3& origin, const Math::Vec3& direction, Math::Vec3& hit) const {
+    // The landscape first; otherwise the horizontal plane through the spline
+    // actor (y = 0 before its first point).
+    if (m_landscapeSystem.Raycast(ActiveScene(), origin, direction, hit)) return true;
+    f32 planeY = 0.0f;
+    if (ActiveScene().IsValid(m_splinePlacement)) {
+        const auto& reg = ActiveScene().Registry();
+        const auto* spline = reg.try_get<Spline::SplineComponent>(m_splinePlacement);
+        const auto* tf = reg.try_get<TransformComponent>(m_splinePlacement);
+        if (spline && tf && !spline->points.empty()) planeY = tf->position.y + spline->points.back().y;
+    }
+    if (std::abs(direction.y) < 1e-5f) return false;
+    const f32 t = (planeY - origin.y) / direction.y;
+    if (t <= 0.0f) return false;
+    hit = origin + direction * t;
+    return true;
+}
+
+// ---- River / lake bodies shaping the landscape ----
+
+void EditorScreen::UpdateWaterBodyLandscapes() {
+    Scene& scene = ActiveScene();
+    if (m_splinePlacement != kNullEntity &&
+        (!scene.IsValid(m_splinePlacement) || m_selected != m_splinePlacement || m_runner.PlayScene() ||
+         m_levelMode != LevelMode::Selection))
+        EndSplinePlacement();
+    if (m_runner.PlayScene() || m_landscapeStrokeActive || m_landscapeSystem.Stroking()) return;
+    auto& reg = scene.Registry();
+    Fluid::MigrateLegacyShallowWaterSplines(scene);
+
+    Entity landEntity = kNullEntity;
+    for (Entity e : reg.view<LandscapeComponent, TransformComponent>()) {
+        landEntity = e;
+        break;
+    }
+    const u32 landId = landEntity == kNullEntity ? 0u : static_cast<u32>(entt::to_integral(landEntity));
+    // A point drag / scrub in progress re-shapes once it ends.
+    const bool editing = m_propSessionOpen || m_propSpinDrag;
+
+    auto restore = [&](WaterLandscapeState& st) {
+        if (!st.original.empty() && landEntity != kNullEntity && st.landscapeId == landId)
+            m_landscapeSystem.ApplyHeightPatch(scene, landEntity, st.x0, st.z0, st.w, st.h, st.original);
+        st.original.clear();
+        st.w = st.h = 0;
+    };
+
+    std::unordered_set<u32> seen;
+    for (auto [e, tf, c] : reg.view<const TransformComponent, Fluid::FluidShallowWaterComponent>().each()) {
+        const u32 id = static_cast<u32>(entt::to_integral(e));
+        seen.insert(id);
+        auto it = m_waterLandscape.find(id);
+        if (it == m_waterLandscape.end()) {
+            // First sight (scene load, undo of a delete): adopt what the body
+            // says it wrote; it is restored and re-shaped below.
+            WaterLandscapeState st;
+            Fluid::WaterLandscapeRect r;
+            std::vector<u16> original;
+            u32 patchLand = 0;
+            if (!c.landscapePatch.empty() &&
+                Fluid::DecodeWaterLandscapePatch(c.landscapePatch, patchLand, r, original)) {
+                st.landscapeId = patchLand;
+                st.x0 = r.x0; st.z0 = r.z0; st.w = r.w; st.h = r.h;
+                st.original = std::move(original);
+            }
+            it = m_waterLandscape.emplace(id, std::move(st)).first;
+        }
+        WaterLandscapeState& st = it->second;
+        const auto* spline = reg.try_get<const Spline::SplineComponent>(e);
+        const bool want = landEntity != kNullEntity && c.generated && c.affectLandscape && spline &&
+                          c.shape != static_cast<u32>(Fluid::ShallowWaterShape::Rectangle);
+        u64 key = 1;  // nothing applied
+        if (want) {
+            u64 h = 1469598103934665603ull;
+            auto mix = [&h](const void* data, usize size) {
+                const auto* b = static_cast<const u8*>(data);
+                for (usize i = 0; i < size; ++i) h = (h ^ b[i]) * 1099511628211ull;
+            };
+            for (const Math::Vec3& p : spline->points) mix(&p, sizeof(p));
+            mix(&tf.position, sizeof(tf.position));
+            const f32 params[5] = {c.width, c.depth, c.shoreWidth, c.bankFalloff, static_cast<f32>(c.shape)};
+            mix(params, sizeof(params));
+            const auto& land = reg.get<LandscapeComponent>(landEntity);
+            const auto& ltf = reg.get<TransformComponent>(landEntity);
+            mix(&ltf.position, sizeof(ltf.position));
+            mix(&ltf.rotationEuler, sizeof(ltf.rotationEuler));
+            mix(&ltf.scale, sizeof(ltf.scale));
+            const u32 layout[4] = {land.sectionSize, land.componentsX, land.componentsY, landId};
+            mix(layout, sizeof(layout));
+            mix(&land.quadSize, sizeof(land.quadSize));
+            mix(&land.heightScale, sizeof(land.heightScale));
+            key = h | 2u;
+        }
+        if (key == st.key) continue;
+        if (editing && e == m_selected) continue;
+        restore(st);
+        if (want) {
+            const auto& land = reg.get<LandscapeComponent>(landEntity);
+            const Math::Mat4 world = reg.get<TransformComponent>(landEntity).Matrix();
+            Fluid::WaterLandscapeRect r;
+            const Terrain::TerrainData* terrain = m_landscapeSystem.Terrain();
+            if (terrain && terrain->VertsX() == land.VertsX() && terrain->VertsY() == land.VertsY() &&
+                Fluid::ShallowWaterLandscapeRect(c, *spline, tf.position, land, world, r)) {
+                std::vector<u16> original(r.Count());
+                for (u32 j = 0; j < r.h; ++j)
+                    for (u32 i = 0; i < r.w; ++i)
+                        original[static_cast<usize>(j) * r.w + i] = terrain->RawHeight(r.x0 + i, r.z0 + j);
+                std::vector<u16> shaped = original;
+                Fluid::ShapeLandscapeForWaterBody(c, *spline, tf.position, land, world, r, shaped);
+                m_landscapeSystem.ApplyHeightPatch(scene, landEntity, r.x0, r.z0, r.w, r.h, shaped);
+                st.landscapeId = landId;
+                st.x0 = r.x0; st.z0 = r.z0; st.w = r.w; st.h = r.h;
+                st.original = std::move(original);
+            }
+        }
+        st.key = key;
+        c.landscapePatch = st.original.empty()
+                               ? std::string{}
+                               : Fluid::EncodeWaterLandscapePatch(st.landscapeId, {st.x0, st.z0, st.w, st.h},
+                                                                 st.original);
+    }
+    // Bodies that went away (deleted, component removed): give the landscape back.
+    for (auto it = m_waterLandscape.begin(); it != m_waterLandscape.end();) {
+        if (seen.count(it->first)) {
+            ++it;
+            continue;
+        }
+        restore(it->second);
+        it = m_waterLandscape.erase(it);
+    }
+}
+
 void EditorScreen::CreateLandscape() {
     auto view = ActiveScene().Registry().view<LandscapeComponent>();
     if (view.begin() != view.end()) {
@@ -4114,6 +4449,8 @@ void EditorScreen::CreateLandscape() {
     ls.streamingDistance = std::max(s.streamingDistance, 1.0f);
     ls.material = s.material;
     Editor::LandscapeSystem::InitializeFlat(ls);
+    // Every landscape collides: objects rest on and hit the terrain in play.
+    ActiveScene().Registry().emplace<TerrainColliderComponent>(entity);
     SelectOnly(entity);
     // Big landscapes need a far plane that reaches across them.
     const f32 span = std::max(ls.ExtentX() * s.scale.x, ls.ExtentY() * s.scale.z);
@@ -4244,6 +4581,7 @@ void EditorScreen::RestoreLandscape(const std::string& name, const TransformComp
     Entity e = ActiveScene().CreateEntity(UniqueEntityName(ActiveScene(), name));
     ActiveScene().Registry().get<TransformComponent>(e) = tf;
     ActiveScene().Registry().emplace_or_replace<LandscapeComponent>(e, ls);
+    ActiveScene().Registry().emplace_or_replace<TerrainColliderComponent>(e);
     SelectOnly(e);
     const f32 span = std::max(ls.ExtentX() * tf.scale.x, ls.ExtentY() * tf.scale.z);
     m_farZ = std::max(m_farZ, std::min(span * 2.0f, 200000.0f));
@@ -5161,6 +5499,9 @@ SceneView EditorScreen::BuildSceneView() {
     {
         SceneRenderer* renderer = m_renderer ? m_renderer->GetSceneRenderer() : nullptr;
         m_landscapeSystem.Update(ActiveScene(), renderer, eye);
+        // River / lake splines attached to the landscape (after Update: the
+        // terrain is in sync with the component).
+        UpdateWaterBodyLandscapes();
         auto landscapes = ActiveScene().Registry().view<const LandscapeComponent>();
         if (landscapes.begin() != landscapes.end()) {
             const auto& ls = landscapes.get<const LandscapeComponent>(*landscapes.begin());
@@ -5604,6 +5945,9 @@ SceneView EditorScreen::BuildSceneView() {
                 view.origin = region.grid.origin;
                 view.initialState = region.initialState.data();
                 view.bed = region.bed.data();
+                view.guide = region.guide.size() == region.bed.size() ? region.guide.data() : nullptr;
+                view.matchSplineRate = region.matchSplineRate;
+                view.removeOutsideRate = region.removeOutsideRate;
                 view.time = region.time;
                 view.maxWaveSpeed = region.maxWaveSpeed;
                 view.manning = region.params.manning;
@@ -5976,7 +6320,10 @@ SceneView EditorScreen::BuildSceneView() {
     }
     const bool proMeshMode = m_levelMode == LevelMode::ProMesh && !m_runner.PlayScene();
     if (proMeshMode) BuildProMeshOverlays();
-    if (!landscapeMode && !proMeshMode && ActiveScene().IsValid(m_selected) &&
+    // Editor authoring overlays (transform gizmo, camera/light frustums) belong
+    // to the edit view only: during Play the viewport shows the game camera, so
+    // they must not be drawn into the game view.
+    if (!m_runner.PlayScene() && !landscapeMode && !proMeshMode && ActiveScene().IsValid(m_selected) &&
         ActiveScene().Registry().all_of<TransformComponent>(m_selected)) {
         const auto& tf = ActiveScene().Registry().get<TransformComponent>(m_selected);
         GizmoTransform gt{tf.position, tf.rotationEuler, tf.scale};
@@ -5988,6 +6335,9 @@ SceneView EditorScreen::BuildSceneView() {
                 gt = {position, EulerYXZDegrees(rotation), scale};
             }
         }
+        // A selected spline point carries the gizmo instead of its actor.
+        Vec3 pointWorld;
+        if (SelectedSplinePoint(pointWorld)) gt = {pointWorld, {0.0f, 0.0f, 0.0f}, {1.0f, 1.0f, 1.0f}};
         const auto& lines = m_gizmo.BuildLines(gt, m_gizmoScale, m_view);
         m_overlayLines.assign(lines.begin(), lines.end());
 
@@ -6086,17 +6436,22 @@ SceneView EditorScreen::BuildSceneView() {
             }
         }
     }
-    // Selected Waterscape river / lake: its spline (control points, centre
-    // line and river banks) so the shape can be edited from the Inspector.
+    // Selected spline actor (river, lake, any Spline): its curve, the control
+    // points (dragged in the viewport) and, for a river, its banks; while
+    // points are being placed, a line to where the next click would land.
     if (!landscapeMode && !m_runner.PlayScene() && ActiveScene().IsValid(m_selected)) {
-        const auto* sw = ActiveScene().Registry().try_get<Fluid::FluidShallowWaterComponent>(m_selected);
-        const auto* stf = ActiveScene().Registry().try_get<TransformComponent>(m_selected);
-        if (sw && stf && sw->shape != static_cast<u32>(Fluid::ShallowWaterShape::Rectangle)) {
+        const auto& reg = ActiveScene().Registry();
+        const auto* spline = reg.try_get<Spline::SplineComponent>(m_selected);
+        const auto* stf = reg.try_get<TransformComponent>(m_selected);
+        if (spline && stf) {
             auto& dd = DebugDrawer();
-            const bool river = sw->shape == static_cast<u32>(Fluid::ShallowWaterShape::River);
-            const std::vector<Vec3> poly = Fluid::ShallowWaterSplinePolyline(*sw, stf->position);
+            const auto* sw = reg.try_get<Fluid::FluidShallowWaterComponent>(m_selected);
+            const bool river = sw && sw->shape == static_cast<u32>(Fluid::ShallowWaterShape::River);
+            const bool closed = spline->closed || (sw && sw->shape == static_cast<u32>(Fluid::ShallowWaterShape::Lake));
+            std::vector<Vec3> poly = Spline::SplineTessellate(spline->points, stf->position, closed, 12);
+            if (closed && poly.size() > 2) poly.push_back(poly.front());
             const Vec3 lineColor{0.25f, 0.8f, 1.0f}, bankColor{0.15f, 0.45f, 0.7f};
-            const f32 hw = 0.5f * std::max(sw->width, 0.2f);
+            const f32 hw = sw ? 0.5f * std::max(sw->width, 0.2f) : 0.0f;
             for (usize i = 0; i + 1 < poly.size(); ++i) {
                 dd.Line(poly[i], poly[i + 1], lineColor, DebugDraw::Mode::Overlay);
                 if (!river) continue;
@@ -6108,13 +6463,26 @@ SceneView EditorScreen::BuildSceneView() {
                 dd.Line(poly[i] + side, poly[i + 1] + side, bankColor, DebugDraw::Mode::Overlay);
                 dd.Line(poly[i] - side, poly[i + 1] - side, bankColor, DebugDraw::Mode::Overlay);
             }
-            for (usize i = 0; i < sw->splinePoints.size(); ++i) {
-                const Vec3 p = stf->position + sw->splinePoints[i];
-                const f32 s = 0.35f;
-                const Vec3 c = i == 0 && river ? Vec3{0.3f, 1.0f, 0.4f} : Vec3{1.0f, 0.85f, 0.2f};
+            for (usize i = 0; i < spline->points.size(); ++i) {
+                const Vec3 p = stf->position + spline->points[i];
+                const bool picked = m_splinePointOwner == m_selected && static_cast<i32>(i) == m_splinePoint;
+                const bool hot = picked || static_cast<i32>(i) == m_splineHandleHover;
+                const f32 s = hot ? 0.55f : 0.35f;
+                const Vec3 c = picked ? Vec3{1.0f, 0.45f, 0.1f}
+                             : hot    ? Vec3{1.0f, 1.0f, 1.0f}
+                                   : i == 0 && river ? Vec3{0.3f, 1.0f, 0.4f} : Vec3{1.0f, 0.85f, 0.2f};
                 dd.Line(p - Vec3{s, 0.0f, 0.0f}, p + Vec3{s, 0.0f, 0.0f}, c, DebugDraw::Mode::Overlay);
                 dd.Line(p - Vec3{0.0f, 0.0f, s}, p + Vec3{0.0f, 0.0f, s}, c, DebugDraw::Mode::Overlay);
                 dd.Line(p, p + Vec3{0.0f, 2.0f * s, 0.0f}, c, DebugDraw::Mode::Overlay);
+            }
+            if (m_splinePlacement == m_selected && m_placementHoverValid) {
+                const Vec3 h = m_placementHover;
+                const Vec3 c{0.4f, 1.0f, 0.6f};
+                dd.Line(h - Vec3{0.4f, 0.0f, 0.0f}, h + Vec3{0.4f, 0.0f, 0.0f}, c, DebugDraw::Mode::Overlay);
+                dd.Line(h - Vec3{0.0f, 0.0f, 0.4f}, h + Vec3{0.0f, 0.0f, 0.4f}, c, DebugDraw::Mode::Overlay);
+                dd.Line(h, h + Vec3{0.0f, 1.0f, 0.0f}, c, DebugDraw::Mode::Overlay);
+                if (!spline->points.empty())
+                    dd.Line(stf->position + spline->points.back(), h, c, DebugDraw::Mode::Overlay);
             }
         }
     }
@@ -6201,10 +6569,11 @@ void EditorScreen::BeginPlay() {
     LUMA_LOG_INFO("Scene", "Started Play in Editor");
 }
 
-// A scene with no camera is still playable: like a default pawn, Play gets a
-// transient camera at the editor viewpoint (the play copy only; the authored
-// scene is untouched). It gets a fly controller unless a player-controlled
-// character already owns the movement keys.
+// A scene with no camera still gets a view: Play spawns a transient camera at
+// the editor viewpoint (the play copy only; the authored scene is untouched).
+// The camera is static — the game view reflects the scene as authored, so
+// editor-style fly controls never bleed into it. A scene makes its camera
+// movable by authoring a ControllerComponent (or a player-controlled character).
 void EditorScreen::SpawnDefaultPlayCamera() {
     using namespace Math;
     Scene* play = m_runner.PlayScene();
@@ -6233,11 +6602,7 @@ void EditorScreen::SpawnDefaultPlayCamera() {
     cam.primary = true;
     reg.emplace_or_replace<CameraComponent>(e, cam);
 
-    bool playerCharacter = false;
-    for (Entity c : reg.view<const CharacterControllerComponent>())
-        playerCharacter |= reg.get<const CharacterControllerComponent>(c).playerControlled;
-    if (!playerCharacter) reg.emplace_or_replace<ControllerComponent>(e);
-    LUMA_LOG_INFO("Scene", "Scene has no camera; Play uses a transient camera at the editor view");
+    LUMA_LOG_INFO("Scene", "Scene has no camera; Play uses a static transient camera at the editor view");
 }
 
 void EditorScreen::StopPlay() {
@@ -7903,6 +8268,26 @@ void EditorScreen::HandleShortcuts(Slate::Context& ui) {
     constexpr int kKeyS = 83, kKeyD = 68, kKeyF = 70, kKeyC = 67, kKeyX = 88, kKeyV = 86;
     constexpr int kKeyZ = 90, kKeyY = 89;
     const bool ctrl = ui.ctrlDown();
+    // A selected spline point: Esc goes back to moving the whole actor.
+    if (m_splinePoint >= 0 && m_splinePlacement == kNullEntity && ui.keyEscape()) {
+        m_splinePoint = -1;
+        return;
+    }
+    // Spline point placement: Enter / Esc finish, Backspace drops the last
+    // point, and Delete never removes the actor being drawn.
+    if (m_splinePlacement != kNullEntity && !ctrl) {
+        constexpr int kKeyBackspace = 259;
+        if (ui.enterPressed() || ui.keyEscape()) {
+            EndSplinePlacement();
+            return;
+        }
+        if (ui.keyPressed(kKeyBackspace)) {
+            if (auto* spline = ActiveScene().Registry().try_get<Spline::SplineComponent>(m_splinePlacement))
+                if (!spline->points.empty()) spline->points.pop_back();
+            return;
+        }
+        if (ui.keyDelete()) return;
+    }
     // Undo / redo (Ctrl+Z, Ctrl+Shift+Z, Ctrl+Y). A focused text field keeps its
     // own in-field editing; the Material/Graph editors drive their own history
     // when hovered, so the global stack stays out of their way.
@@ -8802,6 +9187,8 @@ void EditorScreen::NewScene(SceneTemplate type) {
     }
     // Reset the authoring scene + editor state (mirrors LoadScene's teardown).
     ActiveScene().Registry().clear();
+    m_waterLandscape.clear();
+    m_splinePlacement = kNullEntity;
     m_selected = kNullEntity;
     m_selection.clear();
     m_history.Clear();

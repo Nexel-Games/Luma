@@ -71,6 +71,7 @@ struct PropertyMeta {
     f64 rangeMin = 0.0;
     f64 rangeMax = 0.0;
     bool readOnly = false;
+    bool hidden = false;                   // saved, but not shown in the Inspector
     bool color = false;                    // a Vec3 holding a linear 0..1 RGB color
     std::vector<std::string> enumNames;    // integer/enum values 0..N-1, shown as a combo
 };
@@ -173,6 +174,12 @@ public:
     }
     TypeBuilder& ReadOnly() {
         if (!m_info.m_props.empty()) m_info.m_props.back().meta.readOnly = true;
+        return *this;
+    }
+    // Saved with the object but never shown as an Inspector row (internal or
+    // legacy data, or data edited by a custom drawer / viewport tool).
+    TypeBuilder& Hidden() {
+        if (!m_info.m_props.empty()) m_info.m_props.back().meta.hidden = true;
         return *this;
     }
     TypeBuilder& DisplayName(std::string n) {

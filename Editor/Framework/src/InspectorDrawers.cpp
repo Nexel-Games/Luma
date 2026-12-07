@@ -310,6 +310,7 @@ std::vector<ReflectedRow> BuildReflectedRows(const ComponentDesc& desc,
     const TypeInfoBase& info = *desc.reflection;
     for (usize i = 0; i < info.PropertyCount(); ++i) {
         const PropertyMeta& meta = info.PropertyMetaAt(i);
+        if (meta.hidden) continue;
         ReflectedRow row;
         row.property = i;
         row.name = info.PropertyName(i);

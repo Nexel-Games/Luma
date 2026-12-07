@@ -637,6 +637,36 @@ private:
     std::vector<ShallowWaterView> m_shallowWaterViews;
     std::vector<Math::Vec4> m_shallowWaterReadback;
     std::vector<u32> m_shallowSourceCells;
+    // Spline point of the selected Waterscape river / lake under the pointer
+    // or being dragged in the viewport (-1 none): drawn highlighted.
+    i32 m_splineHandleHover = -1;
+    // Spline point clicked in the viewport: the transform gizmo moves it
+    // (Esc or clicking elsewhere goes back to the actor).
+    Entity m_splinePointOwner = kNullEntity;
+    i32 m_splinePoint = -1;
+    bool SelectedSplinePoint(Math::Vec3& world) const;
+    // Spline actors (Engine/Spline): registered with the engine components.
+    RegistrationSet m_splineRegistrations;
+    // Spline point placement ("Create New River Body", "Place Points"): the
+    // actor whose SplineComponent receives a point per viewport click, and
+    // where the pointer would place the next one (preview).
+    Entity m_splinePlacement = kNullEntity;
+    bool m_placementHoverValid = false;
+    Math::Vec3 m_placementHover{0.0f, 0.0f, 0.0f};
+    void BeginSplinePlacement(Entity e, bool clearPoints);
+    void EndSplinePlacement();
+    bool SplinePlacementHit(const Math::Vec3& origin, const Math::Vec3& direction, Math::Vec3& hit) const;
+    // River / lake bodies that shape the landscape: what each one actually
+    // wrote into the landscape (rect + the original heights it replaced), so a
+    // change (spline edit, undo, removal) restores those and re-shapes.
+    struct WaterLandscapeState {
+        u64 key = 0;           // inputs of the applied shape (0 = re-shape)
+        u32 landscapeId = 0;
+        u32 x0 = 0, z0 = 0, w = 0, h = 0;
+        std::vector<u16> original;
+    };
+    std::unordered_map<u32, WaterLandscapeState> m_waterLandscape;  // by entity value
+    void UpdateWaterBodyLandscapes();
     RegistrationSet m_lumeniteRegistrations;
     RegistrationSet m_lumeniteActorRegistrations;
     Lumenite::LumeniteSystem m_lumeniteSystem;

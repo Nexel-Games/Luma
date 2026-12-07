@@ -2,17 +2,25 @@
 #extension GL_GOOGLE_include_directive : require
 #include "ShallowWaterCommon.glsl"
 
-// One explicit step of the shallow-water equations (see ShallowWaterSolver.h):
-// HLL fluxes with hydrostatic reconstruction (Audusse et al. 2004), wall /
-// open edges, semi-implicit Manning friction, inflows, drains, bodies that
-// drag the water, and an advected foam field (white water made where the flow
-// converges - hydraulic jumps, the stagnation face of obstacles - where it
-// is supercritical (rapids) and where it shears (eddies behind obstacles)).
+// One stage of an SSP-RK2 (Heun) step of the shallow-water equations (see
+// ShallowWaterSolver.h - the CPU reference of the same scheme):
+// second-order MUSCL reconstruction (minmod; first order at shorelines) with
+// HLL fluxes and the second-order hydrostatic reconstruction (Audusse et al.
+// 2004), wall / open edges, semi-implicit Manning friction. The host runs two
+// dispatches per substep:
+//   stage 0: U1 = U + dt L(U)                     (base buffer -> other)
+//   stage 1: U  = (U + U1 + dt L(U1)) / 2         (other -> base, in place:
+//            each cell reads only its own base value)
+// Stage 1 also applies inflows, drains, bodies that drag the water and the
+// speed clamp. Foam (white water made where the flow converges - hydraulic
+// jumps, the stagnation face of obstacles - where it is supercritical
+// (rapids) and where it shears (eddies)) is advected in stage 0.
 layout(local_size_x = 8, local_size_y = 8) in;
 
 layout(std430, set = 0, binding = 0) buffer StateA { vec4 s[]; } stateA;
 layout(std430, set = 0, binding = 3) buffer StateB { vec4 s[]; } stateB;
 layout(std430, set = 0, binding = 1) readonly buffer Bed { float z[]; } bed;
+layout(std430, set = 0, binding = 4) readonly buffer Guide { vec2 g[]; } guide;  // see ShallowWaterView::guide
 layout(std140, set = 0, binding = 2) uniform Sources {
     vec4 sources[48];  // [3i] centre xy, half extents zw; [3i+1] x rate, yz velocity, w drain;
                        // [3i+2] xy box X axis, z cells covered, w 1 = nearest cell only
@@ -22,35 +30,35 @@ layout(std140, set = 0, binding = 2) uniform Sources {
 layout(push_constant) uniform Push {
     vec4 grid;    // x nx, y nz, z cell size, w dt
     vec4 origin;  // xy world xz of cell (0,0), z gravity, w Manning n
-    vec4 misc;    // x max speed, y foam amount, z foam decay (1/s), w -
-    uvec4 flags;  // x read buffer, y open edges, z source count, w mover count
+    vec4 misc;    // x max speed, y foam amount, z foam decay (1/s), w stage (0 / 1)
+    uvec4 flags;  // x base buffer, y open edges, z source count, w mover count
+    vec4 tune;    // x match-spline rate (1/s), y remove-outside rate (1/s), z guide present
 } pc;
 
 int NX() { return int(pc.grid.x); }
-// Ping-pong without descriptor-array indexing: branch on the push constant.
-vec4 ReadState(int idx) { return pc.flags.x == 0u ? stateA.s[idx] : stateB.s[idx]; }
-void WriteState(int idx, vec4 v) {
-    if (pc.flags.x == 0u) stateB.s[idx] = v; else stateA.s[idx] = v;
-}
 int NZ() { return int(pc.grid.y); }
+bool Stage1() { return pc.misc.w > 0.5; }
+// The buffer holding the state the fluxes are computed from: U in stage 0,
+// U1 (in the other buffer) in stage 1.
+bool InA() { return (pc.flags.x == 0u) != Stage1(); }
+vec4 ReadEval(int idx) { return InA() ? stateA.s[idx] : stateB.s[idx]; }
+vec4 ReadBase(int idx) { return pc.flags.x == 0u ? stateA.s[idx] : stateB.s[idx]; }
+void WriteOut(int idx, vec4 v) {
+    // Stage 0 writes the other buffer, stage 1 the base buffer.
+    if ((pc.flags.x == 0u) != Stage1()) stateB.s[idx] = v; else stateA.s[idx] = v;
+}
 
 struct Cell { float h, hu, hv, z; };
 
-Cell Load(int i, int j) {
-    vec4 v = ReadState(j * NX() + i);
-    return Cell(v.x, v.y, v.z, bed.z[j * NX() + i]);
-}
-
-// Neighbour of `self` at (i+di, j+dj), or the ghost cell beyond the edge.
-Cell Neighbour(Cell self, int i, int j, int di, int dj) {
-    int ni = i + di, nj = j + dj;
-    if (ni >= 0 && nj >= 0 && ni < NX() && nj < NZ()) return Load(ni, nj);
-    uint edge = di > 0 ? 1u : di < 0 ? 2u : dj > 0 ? 4u : 8u;
-    Cell g = self;
-    if ((pc.flags.y & edge) == 0u) {  // wall
-        if (di != 0) g.hu = -g.hu; else g.hv = -g.hv;
-    }
-    return g;
+// Cell (i, j), or the ghost beyond an edge: the edge cell, with the normal
+// momentum mirrored at a wall (copied at an open edge).
+Cell LoadAt(int i, int j) {
+    int ci = clamp(i, 0, NX() - 1), cj = clamp(j, 0, NZ() - 1);
+    vec4 v = ReadEval(cj * NX() + ci);
+    Cell c = Cell(v.x, v.y, v.z, bed.z[cj * NX() + ci]);
+    if (i != ci && (pc.flags.y & (i > ci ? 1u : 2u)) == 0u) c.hu = -c.hu;
+    if (j != cj && (pc.flags.y & (j > cj ? 4u : 8u)) == 0u) c.hv = -c.hv;
+    return c;
 }
 
 vec3 Hll(float hL, float unL, float utL, float hR, float unR, float utR, float g) {
@@ -66,20 +74,43 @@ vec3 Hll(float hL, float unL, float utL, float hR, float unR, float utR, float g
     return (sR * FL - sL * FR + sL * sR * (UR - UL)) / (sR - sL);
 }
 
-vec3 FaceFlux(Cell L, float unL, float utL, Cell R, float unR, float utR, float g, out float hLs, out float hRs) {
-    float zf = max(L.z, R.z);
-    hLs = max(0.0, L.h + L.z - zf);
-    hRs = max(0.0, R.h + R.z - zf);
-    return Hll(hLs, unL, utL, hRs, unR, utR, g);
+// ---- MUSCL (as ShallowWaterSolver.cpp) ----
+const float kSlopeDepth = 1e-3;  // thinner neighbours: first order (shorelines)
+
+float Minmod(float a, float b) { return a * b <= 0.0 ? 0.0 : (abs(a) < abs(b) ? a : b); }
+float Un(Cell q, bool xAxis) { return SwVel(q.h, xAxis ? q.hu : q.hv); }
+float Ut(Cell q, bool xAxis) { return SwVel(q.h, xAxis ? q.hv : q.hu); }
+
+// Limited slopes (h, eta, un, ut) of c between m and p.
+vec4 Slopes(Cell m, Cell c, Cell p, bool xAxis) {
+    if (m.h <= kSlopeDepth || c.h <= kSlopeDepth || p.h <= kSlopeDepth) return vec4(0.0);
+    return vec4(Minmod(c.h - m.h, p.h - c.h),
+                Minmod((c.h + c.z) - (m.h + m.z), (p.h + p.z) - (c.h + c.z)),
+                Minmod(Un(c, xAxis) - Un(m, xAxis), Un(p, xAxis) - Un(c, xAxis)),
+                Minmod(Ut(c, xAxis) - Ut(m, xAxis), Ut(p, xAxis) - Ut(c, xAxis)));
 }
 
-float FoamAt(vec2 p) {  // bilinear foam of the read buffer at grid coords p
+// Face state (h, z, un, ut) of c on its +axis (sign 1) or -axis (-1) face.
+vec4 AtFace(Cell c, vec4 s, float sign, bool xAxis) {
+    float h = max(c.h + 0.5 * sign * s.x, 0.0);
+    float eta = c.h + c.z + 0.5 * sign * s.y;
+    return vec4(h, eta - h, Un(c, xAxis) + 0.5 * sign * s.z, Ut(c, xAxis) + 0.5 * sign * s.w);
+}
+
+vec3 MusclFlux(vec4 L, vec4 R, float g, out float hLs, out float hRs) {
+    float zf = max(L.y, R.y);
+    hLs = max(0.0, L.x + L.y - zf);
+    hRs = max(0.0, R.x + R.y - zf);
+    return Hll(hLs, L.z, L.w, hRs, R.z, R.w, g);
+}
+
+float FoamAt(vec2 p) {  // bilinear foam of the base buffer at grid coords p
     p = clamp(p, vec2(0.0), vec2(NX() - 1, NZ() - 1));
     ivec2 i0 = ivec2(floor(p));
     ivec2 i1 = min(i0 + 1, ivec2(NX() - 1, NZ() - 1));
     vec2 t = p - vec2(i0);
-    float a = ReadState(i0.y * NX() + i0.x).w, b = ReadState(i0.y * NX() + i1.x).w;
-    float c = ReadState(i1.y * NX() + i0.x).w, d = ReadState(i1.y * NX() + i1.x).w;
+    float a = ReadBase(i0.y * NX() + i0.x).w, b = ReadBase(i0.y * NX() + i1.x).w;
+    float c = ReadBase(i1.y * NX() + i0.x).w, d = ReadBase(i1.y * NX() + i1.x).w;
     return mix(mix(a, b, t.x), mix(c, d, t.x), t.y);
 }
 
@@ -87,32 +118,30 @@ void main() {
     ivec2 id = ivec2(gl_GlobalInvocationID.xy);
     if (id.x >= NX() || id.y >= NZ()) return;
     int i = id.x, j = id.y;
+    int idx = j * NX() + i;
     float g = pc.origin.z, dx = pc.grid.z, dt = pc.grid.w, k = dt / dx;
 
-    Cell c = Load(i, j);
-    float u = SwVel(c.h, c.hu), v = SwVel(c.h, c.hv);
-    float half_ = 0.5 * g * c.h * c.h;
+    Cell c = LoadAt(i, j);
     vec3 du = vec3(0.0);
-    float hLs, hRs;
-    Cell e = Neighbour(c, i, j, 1, 0), w = Neighbour(c, i, j, -1, 0);
-    Cell n = Neighbour(c, i, j, 0, 1), s = Neighbour(c, i, j, 0, -1);
-    {   // x faces: normal u, tangential v; flux (mass, x-mom, z-mom)
-        vec3 Fe = FaceFlux(c, u, v, e, SwVel(e.h, e.hu), SwVel(e.h, e.hv), g, hLs, hRs);
-        float corrE = half_ - 0.5 * g * hLs * hLs;
-        vec3 Fw = FaceFlux(w, SwVel(w.h, w.hu), SwVel(w.h, w.hv), c, u, v, g, hLs, hRs);
-        float corrW = half_ - 0.5 * g * hRs * hRs;
-        du.x -= k * (Fe.x - Fw.x);
-        du.y -= k * ((Fe.y + corrE) - (Fw.y + corrW));
-        du.z -= k * (Fe.z - Fw.z);
-    }
-    {   // z faces: normal v, tangential u; flux (mass, z-mom, x-mom)
-        vec3 Fn = FaceFlux(c, v, u, n, SwVel(n.h, n.hv), SwVel(n.h, n.hu), g, hLs, hRs);
-        float corrN = half_ - 0.5 * g * hLs * hLs;
-        vec3 Fs = FaceFlux(s, SwVel(s.h, s.hv), SwVel(s.h, s.hu), c, v, u, g, hLs, hRs);
-        float corrS = half_ - 0.5 * g * hRs * hRs;
-        du.x -= k * (Fn.x - Fs.x);
-        du.z -= k * ((Fn.y + corrN) - (Fs.y + corrS));
-        du.y -= k * (Fn.z - Fs.z);
+    for (int axis = 0; axis < 2; ++axis) {
+        bool xAxis = axis == 0;
+        ivec2 d1 = xAxis ? ivec2(1, 0) : ivec2(0, 1);
+        Cell m2 = LoadAt(i - 2 * d1.x, j - 2 * d1.y), m1 = LoadAt(i - d1.x, j - d1.y);
+        Cell p1 = LoadAt(i + d1.x, j + d1.y), p2 = LoadAt(i + 2 * d1.x, j + 2 * d1.y);
+        vec4 sm = Slopes(m2, m1, c, xAxis), sc = Slopes(m1, c, p1, xAxis), sp = Slopes(c, p1, p2, xAxis);
+        vec4 cPlus = AtFace(c, sc, 1.0, xAxis), cMinus = AtFace(c, sc, -1.0, xAxis);
+        float hPlusS, hMinusS, unused;
+        vec3 Fp = MusclFlux(cPlus, AtFace(p1, sp, -1.0, xAxis), g, hPlusS, unused);
+        vec3 Fm = MusclFlux(AtFace(m1, sm, 1.0, xAxis), cMinus, g, unused, hMinusS);
+        // Hydrostatic corrections at both faces + the centred bed source.
+        float corrP = 0.5 * g * (cPlus.x * cPlus.x - hPlusS * hPlusS);
+        float corrM = 0.5 * g * (cMinus.x * cMinus.x - hMinusS * hMinusS);
+        float bedSource = g * 0.5 * (cMinus.x + cPlus.x) * (cPlus.y - cMinus.y);
+        du.x -= k * (Fp.x - Fm.x);
+        float normal = (Fp.y + corrP) - (Fm.y + corrM) + bedSource;
+        float tangential = Fp.z - Fm.z;
+        if (xAxis) { du.y -= k * normal; du.z -= k * tangential; }
+        else       { du.z -= k * normal; du.y -= k * tangential; }
     }
     vec3 o = vec3(max(c.h + du.x, 0.0), c.hu + du.y, c.hv + du.z);
     if (o.x <= kSwVelDepth) {
@@ -123,18 +152,55 @@ void main() {
         o.yz /= denom;
     }
 
-    // Foam: carried with the flow (semi-Lagrangian), made by the flow.
+    if (!Stage1()) {
+        // Foam: carried with the flow (semi-Lagrangian), made by the flow.
+        float u = SwVel(c.h, c.hu), v = SwVel(c.h, c.hv);
+        float foam = FoamAt(vec2(i, j) - vec2(u, v) * dt / dx);
+        float foamMade = 0.0;
+        // White water needs a body of water: a thin sheet running down a
+        // slope is supercritical everywhere but stays clear.
+        float body = smoothstep(0.05, 0.35, c.h);
+        if (c.h > 0.01) {
+            Cell e = LoadAt(i + 1, j), w = LoadAt(i - 1, j), n = LoadAt(i, j + 1), s = LoadAt(i, j - 1);
+            float div = (SwVel(e.h, e.hu) - SwVel(w.h, w.hu) + SwVel(n.h, n.hv) - SwVel(s.h, s.hv)) / (2.0 * dx);
+            float curl = (SwVel(e.h, e.hv) - SwVel(w.h, w.hv) - SwVel(n.h, n.hu) + SwVel(s.h, s.hu)) / (2.0 * dx);
+            float speed = length(vec2(u, v));
+            float froude = speed / sqrt(g * c.h);
+            foamMade += max(-div, 0.0) * 0.6 * body;                                    // converging: jumps, obstacles
+            foamMade += smoothstep(0.8, 1.6, froude) * min(speed, 5.0) * 0.35 * body;  // rapids
+            foamMade += max(abs(curl) - 1.5, 0.0) * 0.08 * body;                       // eddies (not bank shear)
+        }
+        foam = foam * exp(-pc.misc.z * dt) + foamMade * pc.misc.y * dt;
+        WriteOut(idx, vec4(o, foam));
+        return;
+    }
+
+    // Stage 1: average with the step's starting state, then the sources.
+    vec4 base = ReadBase(idx);
+    o = 0.5 * (base.xyz + o);
+    o.x = max(o.x, 0.0);
+    if (o.x <= kSwVelDepth) o.yz = vec2(0.0);
+    float foam = ReadEval(idx).w;  // advected in stage 0
     float foamMade = 0.0;
-    float foam = FoamAt(vec2(i, j) - vec2(u, v) * dt / dx);
-    if (c.h > 0.01) {
-        float ue = SwVel(e.h, e.hu), uw = SwVel(w.h, w.hu), vn = SwVel(n.h, n.hv), vs = SwVel(s.h, s.hv);
-        float div = (ue - uw + vn - vs) / (2.0 * dx);
-        float curl = (SwVel(e.h, e.hv) - SwVel(w.h, w.hv) - SwVel(n.h, n.hu) + SwVel(s.h, s.hu)) / (2.0 * dx);
-        float speed = length(vec2(u, v));
-        float froude = speed / sqrt(g * c.h);
-        foamMade += max(-div, 0.0) * 0.6;                                 // converging: jumps, obstacles
-        foamMade += smoothstep(0.8, 1.6, froude) * min(speed, 5.0) * 0.35;  // rapids
-        foamMade += max(abs(curl) - 0.6, 0.0) * 0.15;                    // eddies
+
+    // Spline guide (as Unreal's shallow-water river "match spline"): wet
+    // water relaxes towards the surface its spline asks for, and water that
+    // ran outside the body's shape drains away - the river keeps its level
+    // and course without invisible walls.
+    if (pc.tune.z > 0.5) {
+        vec2 gd = guide.g[idx];
+        if (gd.y > 1.5) {
+            // Sink: the river has reached a lake / the ocean, which takes
+            // its water (the lake gains it as an inflow).
+            o *= max(0.0, 1.0 - 20.0 * dt);
+        } else if (gd.y > 0.5) {
+            o *= max(0.0, 1.0 - pc.tune.y * dt);
+        } else if (gd.x > -1e29 && o.x > 0.01) {
+            float target = max(gd.x - bed.z[idx], 0.0);
+            float h = max(o.x + (target - o.x) * min(pc.tune.x * dt, 1.0), 0.0);
+            o.yz *= h / o.x;
+            o.x = h;
+        }
     }
 
     vec2 p = pc.origin.xy + vec2(i, j) * dx;
@@ -155,7 +221,7 @@ void main() {
             float cells = max(axc.z, 1.0);
             float dh = flow.x * dt / (cells * dx * dx);
             o += vec3(dh, dh * flow.y, dh * flow.z);
-            foamMade += 0.8;
+            foamMade += 0.3;
         }
     }
     for (uint q = 0u; q < pc.flags.w; ++q) {
@@ -171,7 +237,7 @@ void main() {
         float speed = length(o.yz) / o.x;
         if (speed > pc.misc.x) o.yz *= pc.misc.x / speed;
     }
-    foam = foam * exp(-pc.misc.z * dt) + foamMade * pc.misc.y * dt;
+    foam += foamMade * pc.misc.y * dt;
     foam = o.x > 0.01 ? clamp(foam, 0.0, 3.0) : 0.0;
-    WriteState(j * NX() + i, vec4(o, foam));
+    WriteOut(idx, vec4(o, foam));
 }

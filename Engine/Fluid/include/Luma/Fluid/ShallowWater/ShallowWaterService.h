@@ -12,6 +12,14 @@
 // what the GPU needs (grid, bed with obstacles, initial state, sources, clock)
 // and keeps the latest GPU read-back for gameplay and physics queries
 // (buoyancy floats bodies on it and lets the current carry them).
+namespace Luma::Spline {
+struct SplineComponent;
+}
+
+namespace Luma {
+struct LandscapeComponent;
+}
+
 namespace Luma::Fluid {
 
 struct FluidShallowWaterComponent;
@@ -24,6 +32,10 @@ struct ShallowWaterRegion {
     ShallowWaterGrid grid;
     ShallowWaterParams params;
     std::vector<f32> bed;                  // world bed heights, grid.Cells()
+    // River / lake spline guide (see ShallowWaterView::guide); empty = none.
+    std::vector<Math::Vec2> guide;
+    f32 matchSplineRate = 0.0f;
+    f32 removeOutsideRate = 0.0f;
     std::vector<Math::Vec4> initialState;  // (h, hu, hv, foam)
     std::vector<ShallowWaterSource> sources;
     f32 time = 0.0f;                       // simulated seconds since reset
@@ -35,13 +47,25 @@ struct ShallowWaterRegion {
     bool hasState = false;
     f32 maxWaveSpeed = 0.0f;  // m/s over `state` (or the initial state)
     f32 volume = 0.0f;        // m^3
+    // River start-up: it starts dry and its inflow is boosted until it holds
+    // primeVolume (its channel filled to the spline), so the water runs from
+    // the source to the end instead of collapsing from a pre-filled shape.
+    f32 primeVolume = 0.0f;
+    bool primed = true;
+    // River mouth (its last point): where it feeds a lake it ends in.
+    Math::Vec2 mouth{0.0f, 0.0f};
+    Math::Vec2 mouthDir{1.0f, 0.0f};
+    f32 mouthHalfWidth = 0.0f;
+    f32 mouthFlow = 0.0f;  // m^3/s, 0 = not a river
 };
 
 // Grid of a body: the rectangle centred on `position`, or the spline's bounds
 // (plus the river channel); cell size clamped to at most kMaxCellsPerSide
 // cells per side.
 inline constexpr u32 kShallowWaterMaxCellsPerSide = 1024;
-ShallowWaterGrid ShallowWaterGridFor(const FluidShallowWaterComponent& c, const Math::Vec3& position);
+// River / lake bodies take their shape from the actor's SplineComponent.
+ShallowWaterGrid ShallowWaterGridFor(const FluidShallowWaterComponent& c, const Spline::SplineComponent* spline,
+                                     const Math::Vec3& position);
 
 // Bed heights of a body: the landscape under it (followTerrain) or the floor
 // (position.y, tilted by floorSlope), shaped by its spline (river channel /
@@ -57,9 +81,44 @@ u64 ShallowWaterBedKey(Scene& scene, Entity region, const FluidShallowWaterCompo
                        const Math::Vec3& position, const ShallowWaterGrid& grid);
 // World polyline of a river / lake spline (Catmull-Rom through the points,
 // closed for lakes); empty for rectangles.
-std::vector<Math::Vec3> ShallowWaterSplinePolyline(const FluidShallowWaterComponent& c, const Math::Vec3& position);
+std::vector<Math::Vec3> ShallowWaterSplinePolyline(const FluidShallowWaterComponent& c,
+                                                   const Spline::SplineComponent* spline, const Math::Vec3& position);
 // Hash of the shape inputs (spline, widths, depths, terrain use).
-u64 ShallowWaterShapeKey(const FluidShallowWaterComponent& c, const Math::Vec3& position);
+u64 ShallowWaterShapeKey(const FluidShallowWaterComponent& c, const Spline::SplineComponent* spline,
+                         const Math::Vec3& position);
+// A body simulates when enabled and, for a river / lake, once its water body
+// was generated from a spline with enough points (2 for a river, 3 for a lake).
+bool ShallowWaterBodyActive(const Scene& scene, Entity e, const FluidShallowWaterComponent& c);
+// Scenes saved before splines were their own component: moves the body's
+// old `splinePoints` into a SplineComponent on the same actor (generated).
+void MigrateLegacyShallowWaterSplines(Scene& scene);
+
+// ---- Landscape shaping (river / lake bodies with affectLandscape) ----
+// The spline is attached to the landscape: inside a river channel the terrain
+// takes the channel's cross-section under the spline (raising the spline
+// raises the bed and banks, lowering it digs in); a lake's basin is cut inside
+// its shoreline. Over bankFalloff the shaped terrain blends back into the
+// original landscape. Heights are the landscape's raw u16 samples.
+struct WaterLandscapeRect {
+    u32 x0 = 0, z0 = 0, w = 0, h = 0;  // vertex rectangle (x0, z0 = first vertex)
+    [[nodiscard]] usize Count() const { return static_cast<usize>(w) * h; }
+};
+// The landscape vertices a body shapes; false when it shapes none (no spline,
+// off the landscape, or not a river / lake).
+bool ShallowWaterLandscapeRect(const FluidShallowWaterComponent& c, const Spline::SplineComponent& spline,
+                               const Math::Vec3& position, const LandscapeComponent& land,
+                               const Math::Mat4& landscapeWorld, WaterLandscapeRect& rect);
+// `heights` (rect.Count() raw samples, row-major): in = the original
+// landscape, out = shaped by the body.
+void ShapeLandscapeForWaterBody(const FluidShallowWaterComponent& c, const Spline::SplineComponent& spline,
+                                const Math::Vec3& position, const LandscapeComponent& land,
+                                const Math::Mat4& landscapeWorld, const WaterLandscapeRect& rect,
+                                std::vector<u16>& heights);
+// FluidShallowWaterComponent::landscapePatch <-> (landscape entity id, rect,
+// original heights).
+std::string EncodeWaterLandscapePatch(u32 landscapeId, const WaterLandscapeRect& rect, const std::vector<u16>& original);
+bool DecodeWaterLandscapePatch(const std::string& patch, u32& landscapeId, WaterLandscapeRect& rect,
+                               std::vector<u16>& original);
 
 class ShallowWaterService {
 public:

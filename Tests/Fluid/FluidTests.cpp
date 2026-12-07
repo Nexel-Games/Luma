@@ -1,4 +1,5 @@
 #include <cmath>
+#include <cstdio>
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -21,6 +22,9 @@
 #include <vector>
 #include "Luma/Scene/Components.h"
 #include "Luma/Scene/Scene.h"
+#include "Luma/Spline/Spline.h"
+#include "Luma/Terrain/TerrainData.h"
+#include "Luma/Terrain/TerrainIO.h"
 
 using namespace Luma;
 using namespace Luma::Fluid;
@@ -311,6 +315,30 @@ TEST_CASE("Shallow water: a dam break conserves volume between walls and runs at
     CHECK(solver.Depth(200, 1) == Catch::Approx(4.0f / 9.0f * h0).margin(0.04f));
 }
 
+TEST_CASE("Shallow water: the second-order scheme follows the dam-break profile closely", "[fluid][shallow]") {
+    // Ritter's analytic profile at t = 1 s; the L1 error of the depth measures
+    // how much the scheme smears the flow.
+    const ShallowWaterGrid g = SweGrid(200, 3, 0.1f);  // 20 m, coarse cells
+    std::vector<f32> bed(g.Cells(), 0.0f);
+    std::vector<Math::Vec3> state(g.Cells());
+    for (u32 j = 0; j < g.nz; ++j)
+        for (u32 i = 0; i < g.nx; ++i) state[g.Index(i, j)] = {i < 100 ? 1.0f : 0.0f, 0.0f, 0.0f};
+    ShallowWaterSolver solver;
+    solver.Reset(g, bed, state);
+    ShallowWaterParams params;
+    params.manning = 0.0f;
+    solver.Advance(1.0f, params, {}, {}, 4096);
+    const f32 c0 = std::sqrt(9.81f);
+    f64 error = 0.0;
+    for (u32 i = 0; i < g.nx; ++i) {
+        const f32 x = (i + 0.5f) * g.cellSize - 10.0f;
+        f32 exact = x < -c0 ? 1.0f : x > 2.0f * c0 ? 0.0f : (2.0f * c0 - x) * (2.0f * c0 - x) / (9.0f * 9.81f);
+        error += std::abs(solver.Depth(i, 1) - exact) * g.cellSize;
+    }
+    std::printf("dam-break L1 depth error %.4f m^2\n", error);
+    CHECK(error < 0.08);  // first-order scheme: 0.131, this one: 0.058
+}
+
 TEST_CASE("Shallow water: inflows add their volume, drains and open edges remove water", "[fluid][shallow]") {
     const ShallowWaterGrid g = SweGrid(40, 40, 0.25f);  // 10 x 10 m
     std::vector<f32> bed(g.Cells(), 0.0f);
@@ -349,7 +377,11 @@ TEST_CASE("Shallow water: an obstacle raises the water upstream of it", "[fluid]
         std::vector<f32> bed(g.Cells(), 0.0f);
         if (sill)
             for (u32 j = 0; j < g.nz; ++j)
-                for (u32 i = 70; i < 74; ++i) bed[g.Index(i, j)] = 0.15f;  // sill across the channel
+                // A weir across the channel, tall enough that the flow must
+                // go critical over it: the water has to back up to pass
+                // (a low bump in subcritical flow barely changes the level
+                // upstream once the scheme is not numerically dissipative).
+                for (u32 i = 70; i < 74; ++i) bed[g.Index(i, j)] = 0.25f;
         std::vector<Math::Vec3> state(g.Cells());
         for (usize k = 0; k < g.Cells(); ++k) state[k] = {std::max(0.3f - bed[k], 0.0f), 0.0f, 0.0f};
         ShallowWaterSolver solver;
@@ -438,13 +470,19 @@ TEST_CASE("Shallow water spline shapes: a river channel and a lake basin", "[flu
     const Entity river = scene.CreateEntity("River");
     auto& rc = scene.Registry().emplace<FluidShallowWaterComponent>(river);
     rc.shape = static_cast<u32>(ShallowWaterShape::River);
-    rc.splinePoints = {{-10.0f, 0.5f, 0.0f}, {0.0f, 0.25f, 0.0f}, {10.0f, 0.0f, 0.0f}};
+    Spline::SplineComponent riverSpline;
+    riverSpline.points = {{-10.0f, 0.5f, 0.0f}, {0.0f, 0.25f, 0.0f}, {10.0f, 0.0f, 0.0f}};
+    scene.Registry().emplace<Spline::SplineComponent>(river, riverSpline);
     rc.width = 4.0f;
     rc.depth = 1.0f;
     rc.cellSize = 0.25f;
     rc.riverFlow = 2.0f;
 
+    // No water until the body is generated from its spline.
     ShallowWaterService service;
+    service.Sync(scene, 0.1f);
+    CHECK(service.Regions().empty());
+    scene.Registry().get<FluidShallowWaterComponent>(river).generated = true;
     service.Sync(scene, 0.1f);
     REQUIRE(service.Regions().size() == 1);
     {
@@ -458,7 +496,11 @@ TEST_CASE("Shallow water spline shapes: a river channel and a lake basin", "[flu
         // Grid covers the spline plus the channel; centre line is 1 m deep.
         CHECK(g.origin.x < -10.0f);
         CHECK(r.bed[cellAt(0.0f, 0.0f)] == Catch::Approx(0.25f - 1.0f).margin(0.05f));
-        CHECK(r.initialState[cellAt(0.0f, 0.0f)].x == Catch::Approx(1.0f).margin(0.05f));
+        // A river starts dry and runs in from its source (no pre-filled wall
+        // of water collapsing); it is primed with the channel's volume.
+        CHECK(r.initialState[cellAt(0.0f, 0.0f)].x == 0.0f);
+        CHECK(r.primeVolume > 0.0f);
+        CHECK_FALSE(r.primed);
         // Banks shallower, outside the channel a dry wall.
         CHECK(r.initialState[cellAt(0.0f, 1.5f)].x < 0.6f);
         CHECK(r.initialState[cellAt(0.0f, 2.3f)].x == 0.0f);
@@ -466,16 +508,48 @@ TEST_CASE("Shallow water spline shapes: a river channel and a lake basin", "[flu
         // The river's flow comes in at the first point and leaves at the last.
         REQUIRE(r.sources.size() == 2);
         CHECK_FALSE(r.sources[0].drain);
-        CHECK(r.sources[0].rate == Catch::Approx(2.0f));
+        CHECK(r.sources[0].rate > 2.0f);  // the river's flow + the priming boost
         CHECK(r.sources[0].centre.x == Catch::Approx(-10.0f));
         CHECK(r.sources[0].velocity.x > 0.0f);
         CHECK(r.sources[1].drain);
         CHECK(r.sources[1].centre.x == Catch::Approx(10.0f));
     }
 
+    // Once the channel holds its water the inflow is the river's own flow.
+    {
+        const ShallowWaterRegion& r = service.Regions()[0];
+        std::vector<Math::Vec4> full(r.grid.Cells(), Math::Vec4{0.0f, 0.0f, 0.0f, 0.0f});
+        const f32 perCell = r.primeVolume / (r.grid.cellSize * r.grid.cellSize) / static_cast<f32>(full.size());
+        for (Math::Vec4& s : full) s.x = perCell;
+        service.SetReadback(r.identity, r.resetKey, full.data(), full.size());
+        service.Sync(scene, 0.1f);
+        CHECK(service.Regions()[0].primed);
+        CHECK(service.Regions()[0].sources[0].rate == Catch::Approx(2.0f));
+    }
+
+    // Other objects moving (a rock in the channel) reshape the bed under the
+    // running water but do not restart it; Regenerate Water does.
+    {
+        const Entity rock = scene.CreateEntity("Rock");
+        scene.Registry().get<TransformComponent>(rock).position = {2.0f, 0.0f, 0.0f};
+        scene.Registry().emplace<BoxColliderComponent>(rock);
+        const u64 before = service.Regions()[0].resetKey;
+        const u64 bedBefore = service.Regions()[0].bedKey;
+        service.Sync(scene, 0.1f);
+        scene.Registry().get<TransformComponent>(rock).position = {3.0f, 0.0f, 0.5f};
+        service.Sync(scene, 0.1f);
+        CHECK(service.Regions()[0].resetKey == before);
+        CHECK(service.Regions()[0].bedKey != bedBefore);
+        ++scene.Registry().get<FluidShallowWaterComponent>(river).regenerate;
+        service.Sync(scene, 0.1f);
+        CHECK(service.Regions()[0].resetKey != before);
+        scene.DestroyEntity(rock);
+        service.Sync(scene, 0.1f);
+    }
+
     // Bending the spline rebuilds the shape and restarts the water.
     const u64 resetKey = service.Regions()[0].resetKey;
-    scene.Registry().get<FluidShallowWaterComponent>(river).splinePoints[1] = {0.0f, 0.25f, 3.0f};
+    scene.Registry().get<Spline::SplineComponent>(river).points[1] = {0.0f, 0.25f, 3.0f};
     service.Sync(scene, 0.1f);
     CHECK(service.Regions()[0].resetKey != resetKey);
 
@@ -484,6 +558,7 @@ TEST_CASE("Shallow water spline shapes: a river channel and a lake basin", "[flu
     lakeScene.Registry().get<TransformComponent>(lake).position = {0.0f, 2.0f, 0.0f};
     auto& lc = lakeScene.Registry().emplace<FluidShallowWaterComponent>(lake);
     lc.shape = static_cast<u32>(ShallowWaterShape::Lake);
+    // Saved the old way (points on the component): moved onto a spline actor.
     lc.splinePoints = {{-6.0f, 0.0f, -6.0f}, {6.0f, 0.0f, -6.0f}, {6.0f, 0.0f, 6.0f}, {-6.0f, 0.0f, 6.0f}};
     lc.depth = 3.0f;
     lc.shoreWidth = 2.0f;
@@ -491,6 +566,11 @@ TEST_CASE("Shallow water spline shapes: a river channel and a lake basin", "[flu
     ShallowWaterService lakes;
     lakes.Sync(lakeScene, 0.1f);
     REQUIRE(lakes.Regions().size() == 1);
+    REQUIRE(lakeScene.Registry().all_of<Spline::SplineComponent>(lake));
+    CHECK(lakeScene.Registry().get<Spline::SplineComponent>(lake).points.size() == 4);
+    CHECK(lakeScene.Registry().get<Spline::SplineComponent>(lake).closed);
+    CHECK(lakeScene.Registry().get<FluidShallowWaterComponent>(lake).splinePoints.empty());
+    CHECK(lakeScene.Registry().get<FluidShallowWaterComponent>(lake).generated);
     const ShallowWaterRegion& r = lakes.Regions()[0];
     f32 y = 0.0f;
     Math::Vec3 v{};
@@ -556,3 +636,161 @@ TEST_CASE("Shallow water sources move, scale and rotate with their transform", "
     solver.Advance(2.0f, r.params, r.sources, {}, 4096);
     CHECK(solver.Volume() == Catch::Approx(v0 + 2.0f).epsilon(0.01));
 }
+
+TEST_CASE("Splines pass through their points and close for loops", "[spline]") {
+    Spline::SplineComponent s;
+    s.points = {{0.0f, 0.0f, 0.0f}, {4.0f, 1.0f, 0.0f}, {8.0f, 0.0f, 4.0f}};
+    const auto open = Spline::SplineTessellate(s, {10.0f, 0.0f, 0.0f}, 8);
+    REQUIRE(open.size() == 2 * 8 + 1);
+    CHECK(open.front().x == Catch::Approx(10.0f));
+    CHECK(open[8].x == Catch::Approx(14.0f));  // through the middle point
+    CHECK(open[8].y == Catch::Approx(1.0f));
+    CHECK(open.back().z == Catch::Approx(4.0f));
+    s.closed = true;
+    CHECK(Spline::SplineTessellate(s, {0.0f, 0.0f, 0.0f}, 8).size() == 3 * 8);
+    s.points.resize(1);
+    CHECK(Spline::SplineTessellate(s, {0.0f, 0.0f, 0.0f}, 8).empty());
+}
+
+TEST_CASE("A river spline shapes the landscape under it", "[fluid][shallow][landscape]") {
+    // 61 x 61 m flat landscape at y = 0 (1 m quads), centred on the origin.
+    LandscapeComponent land;
+    land.sectionSize = 15;
+    land.componentsX = 4;
+    land.componentsY = 4;
+    land.quadSize = 1.0f;
+    land.heightScale = 64.0f;
+    const Math::Mat4 world = Math::Mat4::Identity();
+    const u32 verts = land.VertsX();
+    const u16 flat = Terrain::kHeightMidpoint;
+    auto heightOf = [&](u16 raw) { return (static_cast<f32>(raw) - flat) / flat * land.heightScale; };
+
+    FluidShallowWaterComponent river;
+    river.shape = static_cast<u32>(ShallowWaterShape::River);
+    river.generated = true;
+    river.width = 6.0f;
+    river.depth = 2.0f;
+    river.bankFalloff = 4.0f;
+    Spline::SplineComponent spline;
+    spline.points = {{-10.0f, 0.0f, 0.0f}, {10.0f, 0.0f, 0.0f}};
+
+    WaterLandscapeRect rect;
+    REQUIRE(ShallowWaterLandscapeRect(river, spline, {0.0f, 0.0f, 0.0f}, land, world, rect));
+    CHECK(rect.x0 + rect.w <= verts);
+    std::vector<u16> heights(rect.Count(), flat);
+    ShapeLandscapeForWaterBody(river, spline, {0.0f, 0.0f, 0.0f}, land, world, rect, heights);
+    auto at = [&](f32 x, f32 z) {  // local metres -> sample in the rect
+        const u32 i = static_cast<u32>(std::lround(x + 30.0f)) - rect.x0;
+        const u32 j = static_cast<u32>(std::lround(z + 30.0f)) - rect.z0;
+        return heightOf(heights[static_cast<usize>(j) * rect.w + i]);
+    };
+    CHECK(at(0.0f, 0.0f) == Catch::Approx(-2.0f).margin(0.02f));  // channel bottom: depth under the spline
+    CHECK(at(0.0f, 2.0f) > at(0.0f, 0.0f));                       // rising towards the banks
+    CHECK(at(0.0f, 2.0f) < 0.0f);
+    CHECK(at(0.0f, 4.0f) > 0.0f);                                   // bank stands above the water
+    CHECK(at(0.0f, 8.0f) == Catch::Approx(0.0f).margin(0.01f));    // beyond the falloff: untouched
+
+    // Raising the spline raises the terrain (a river on a built-up bed).
+    std::vector<u16> raised(rect.Count(), flat);
+    ShapeLandscapeForWaterBody(river, spline, {0.0f, 3.0f, 0.0f}, land, world, rect, raised);
+    const f32 centre = heightOf(raised[static_cast<usize>(30 - rect.z0) * rect.w + (30 - rect.x0)]);
+    CHECK(centre == Catch::Approx(1.0f).margin(0.02f));  // 3 m surface - 2 m depth
+
+    // The replaced heights round-trip through the component's patch string.
+    const std::string patch = EncodeWaterLandscapePatch(7u, rect, heights);
+    u32 id = 0;
+    WaterLandscapeRect back;
+    std::vector<u16> decoded;
+    REQUIRE(DecodeWaterLandscapePatch(patch, id, back, decoded));
+    CHECK(id == 7u);
+    CHECK(back.x0 == rect.x0);
+    CHECK(back.w == rect.w);
+    CHECK(decoded == heights);
+    CHECK_FALSE(DecodeWaterLandscapePatch("garbage", id, back, decoded));
+}
+
+TEST_CASE("Shallow water beds follow a sculpted landscape", "[fluid][shallow][landscape]") {
+    Scene scene;
+    const Entity landEntity = scene.CreateEntity("Landscape");
+    scene.Registry().get<TransformComponent>(landEntity).position = {0.0f, 1.0f, 0.0f};
+    LandscapeComponent land;
+    land.sectionSize = 15;
+    land.componentsX = 2;
+    land.componentsY = 2;
+    land.quadSize = 1.0f;
+    land.heightScale = 64.0f;
+    const Terrain::TerrainConfig cfg{land.sectionSize, land.componentsX, land.componentsY, land.quadSize,
+                                     land.heightScale};
+    Terrain::TerrainData terrain(cfg);
+    for (u32 z = 0; z < cfg.VertsY(); ++z)
+        for (u32 x = 0; x < cfg.VertsX(); ++x)
+            terrain.SetWorldHeight(x, z, 0.2f * (static_cast<f32>(x) - 15.0f));  // slope along x
+    land.heightData = Terrain::TerrainIO::EncodeHeights(terrain.Heights());
+    scene.Registry().emplace<LandscapeComponent>(landEntity, land);
+
+    const Entity area = scene.CreateEntity("Area");
+    auto& water = scene.Registry().emplace<FluidShallowWaterComponent>(area);
+    water.shape = static_cast<u32>(ShallowWaterShape::Rectangle);
+    water.size = {10.0f, 10.0f};
+    water.cellSize = 0.5f;
+    water.initialDepth = 0.0f;
+    ShallowWaterService service;
+    service.Sync(scene, 0.1f);
+    REQUIRE(service.Regions().size() == 1);
+    const ShallowWaterRegion& r = service.Regions()[0];
+    const ShallowWaterGrid& g = r.grid;
+    // Every cell sits on the terrain: landscape y 1 + 0.2 per metre along x.
+    for (u32 i = 0; i < g.nx; i += 3) {
+        const f32 x = g.origin.x + static_cast<f32>(i) * g.cellSize;
+        CHECK(r.bed[g.Index(i, g.nz / 2)] == Catch::Approx(1.0f + 0.2f * x).margin(0.02f));
+    }
+}
+
+TEST_CASE("A river that ends in a lake feeds it", "[fluid][shallow]") {
+    Scene scene;
+    const Entity lake = scene.CreateEntity("Lake");
+    auto& lc = scene.Registry().emplace<FluidShallowWaterComponent>(lake);
+    lc.shape = static_cast<u32>(ShallowWaterShape::Lake);
+    lc.generated = true;
+    lc.cellSize = 0.5f;
+    Spline::SplineComponent shore;
+    shore.closed = true;
+    shore.points = {{0.0f, 0.0f, -5.0f}, {10.0f, 0.0f, -5.0f}, {10.0f, 0.0f, 5.0f}, {0.0f, 0.0f, 5.0f}};
+    scene.Registry().emplace<Spline::SplineComponent>(lake, shore);
+
+    const Entity river = scene.CreateEntity("River");
+    auto& rc = scene.Registry().emplace<FluidShallowWaterComponent>(river);
+    rc.shape = static_cast<u32>(ShallowWaterShape::River);
+    rc.generated = true;
+    rc.cellSize = 0.5f;
+    rc.width = 3.0f;
+    rc.riverFlow = 2.0f;
+    Spline::SplineComponent course;
+    course.points = {{-15.0f, 0.5f, 0.0f}, {-5.0f, 0.2f, 0.0f}, {3.0f, 0.0f, 0.0f}};  // ends 3 m into the lake
+    scene.Registry().emplace<Spline::SplineComponent>(river, course);
+
+    ShallowWaterService service;
+    service.Sync(scene, 0.1f);
+    REQUIRE(service.Regions().size() == 2);
+    const ShallowWaterRegion* lakeRegion = nullptr;
+    const ShallowWaterRegion* riverRegion = nullptr;
+    for (const ShallowWaterRegion& r : service.Regions()) (r.entity == lake ? lakeRegion : riverRegion) = &r;
+    REQUIRE(lakeRegion);
+    REQUIRE(riverRegion);
+    // The lake gains the river's flow where it enters.
+    bool fed = false;
+    for (const ShallowWaterSource& s : lakeRegion->sources)
+        if (!s.drain && s.rate == Catch::Approx(2.0f) && s.centre.x == Catch::Approx(3.0f)) fed = true;
+    CHECK(fed);
+    // Inside the lake the river's cells are sinks; upstream they are not.
+    REQUIRE(riverRegion->guide.size() == riverRegion->grid.Cells());
+    const ShallowWaterGrid& g = riverRegion->grid;
+    auto flagAt = [&](f32 x, f32 z) {
+        const u32 i = static_cast<u32>(std::lround((x - g.origin.x) / g.cellSize));
+        const u32 j = static_cast<u32>(std::lround((z - g.origin.y) / g.cellSize));
+        return riverRegion->guide[g.Index(i, j)].y;
+    };
+    CHECK(flagAt(2.0f, 0.0f) == 2.0f);
+    CHECK(flagAt(-8.0f, 0.0f) == 0.0f);
+}
+

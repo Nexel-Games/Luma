@@ -432,3 +432,91 @@ TEST_CASE("CRXSH integration: static collider geometry blocks play-world navigat
     REQUIRE(runtime->Navigation().Service().IsBuilt());
     REQUIRE_FALSE(runtime->Navigation().Service().IsReachable({-4, 0, 0}, {4, 0, 0}));
 }
+
+// ---- Terrain collider (landscape height field) ----
+#include <cmath>
+
+#include "Luma/Terrain/TerrainData.h"
+#include "Luma/Terrain/TerrainIO.h"
+
+namespace {
+
+// 15 x 15 vertex landscape (2 x 2 components of 7 quads, 1 m), centred on its
+// actor, with heights from `height(x, z)` (local metres).
+template <class F>
+Entity MakeLandscape(Scene& scene, const Math::Vec3& position, F&& height) {
+    Entity e = scene.CreateEntity("Landscape");
+    scene.Registry().get<TransformComponent>(e).position = position;
+    LandscapeComponent ls;
+    ls.sectionSize = 7;
+    ls.componentsX = 2;
+    ls.componentsY = 2;
+    ls.quadSize = 1.0f;
+    ls.heightScale = 64.0f;
+    const Terrain::TerrainConfig cfg{ls.sectionSize, ls.componentsX, ls.componentsY, ls.quadSize, ls.heightScale};
+    Terrain::TerrainData terrain(cfg);
+    for (u32 z = 0; z < cfg.VertsY(); ++z)
+        for (u32 x = 0; x < cfg.VertsX(); ++x)
+            terrain.SetWorldHeight(x, z, height(static_cast<f32>(x) - 7.0f, static_cast<f32>(z) - 7.0f));
+    ls.heightData = Terrain::TerrainIO::EncodeHeights(terrain.Heights());
+    scene.Registry().emplace<LandscapeComponent>(e, ls);
+    scene.Registry().emplace<TerrainColliderComponent>(e);
+    return e;
+}
+
+}  // namespace
+
+TEST_CASE("CRXSH integration: bodies rest on a landscape's terrain collider", "[crxsh][integration][terrain]") {
+    Scene scene;
+    // Raised terrain at y = 3 (actor at y = 1, heights 2), with a 1 m bump.
+    MakeLandscape(scene, {0.0f, 1.0f, 0.0f}, [](f32 x, f32 z) {
+        return 2.0f + ((std::abs(x - 4.0f) < 1.5f && std::abs(z) < 1.5f) ? 1.0f : 0.0f);
+    });
+    const Entity ball = MakeDynamicSphere(scene, 8.0f);  // over flat ground at x = 0
+    Entity crate = scene.CreateEntity("Crate");
+    scene.Registry().get<TransformComponent>(crate).position = {-3.0f, 9.0f, 2.0f};
+    RigidBodyComponent rb;
+    rb.motionType = BodyMotionType::Dynamic;
+    rb.mass = 2.0f;
+    scene.Registry().emplace<RigidBodyComponent>(crate, rb);
+    BoxColliderComponent box;
+    box.halfExtents = {0.5f, 0.5f, 0.5f};
+    scene.Registry().emplace<BoxColliderComponent>(crate, box);
+
+    PhysicsSceneSystem physics;
+    physics.OnPlayBegin(scene);
+    CHECK(physics.ActiveBodyCount(scene) == 3u);  // the landscape is a static body
+    for (int i = 0; i < 360; ++i) physics.FixedUpdate(scene, 1.0 / 60.0);
+
+    const auto& b = scene.Registry().get<TransformComponent>(ball);
+    CHECK_THAT(b.position.y, WithinAbs(3.5f, 0.12f));  // terrain 3 + radius 0.5
+    const auto& c = scene.Registry().get<TransformComponent>(crate);
+    CHECK_THAT(c.position.y, WithinAbs(3.5f, 0.12f));  // terrain 3 + half height 0.5
+
+    // The terrain answers raycasts (character grounding, picking), the bump included.
+    PhysicsRayHit hit;
+    REQUIRE(physics.Raycast(scene, {4.0f, 20.0f, 0.0f}, {0.0f, -1.0f, 0.0f}, 100.0f, hit));
+    CHECK_THAT(hit.point.y, WithinAbs(4.0f, 0.05f));
+    CHECK_THAT(hit.normal.y, WithinAbs(1.0f, 0.05f));
+    physics.OnPlayEnd(scene);
+}
+
+TEST_CASE("CRXSH integration: a sphere rolls down a terrain slope without falling through",
+          "[crxsh][integration][terrain]") {
+    Scene scene;
+    // Slope falling towards +x (0.3 m per m).
+    MakeLandscape(scene, {0.0f, 0.0f, 0.0f}, [](f32 x, f32) { return 4.0f - 0.3f * x; });
+    const Entity ball = MakeDynamicSphere(scene, 7.0f);
+    PhysicsSceneSystem physics;
+    physics.OnPlayBegin(scene);
+    for (int i = 0; i < 90; ++i) {
+        physics.FixedUpdate(scene, 1.0 / 60.0);
+        const auto& t = scene.Registry().get<TransformComponent>(ball);
+        if (std::abs(t.position.x) < 6.0f) {
+            const f32 ground = 4.0f - 0.3f * t.position.x;
+            CHECK(t.position.y > ground + 0.3f);  // never sinks into the terrain
+        }
+    }
+    CHECK(scene.Registry().get<TransformComponent>(ball).position.x > 0.2f);  // rolled downhill
+    physics.OnPlayEnd(scene);
+}

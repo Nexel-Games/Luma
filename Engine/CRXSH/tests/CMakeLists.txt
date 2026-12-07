@@ -17,7 +17,7 @@ if(TARGET Catch2::Catch2WithMain)
     add_executable(LumaCRXSHIntegrationTests CrxshIntegrationTests.cpp PhysicsDebugDrawTests.cpp
         PhysicsFluidCollidersTests.cpp)
     target_link_libraries(LumaCRXSHIntegrationTests
-        PRIVATE Luma::CRXSHEngine Luma::Scene Catch2::Catch2WithMain)
+        PRIVATE Luma::CRXSHEngine Luma::Scene Luma::Terrain Catch2::Catch2WithMain)
     set_target_properties(LumaCRXSHIntegrationTests PROPERTIES FOLDER "Tests")
     add_test(NAME LumaCRXSHIntegrationTests COMMAND LumaCRXSHIntegrationTests)
 

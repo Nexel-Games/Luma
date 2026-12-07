@@ -512,6 +512,14 @@ struct ShallowWaterView {
     Math::Vec2 origin{};                        // world xz of the centre of cell (0, 0)
     const Math::Vec4* initialState = nullptr;   // nx*nz (h, hu, hv, foam)
     const f32* bed = nullptr;                   // nx*nz world bed heights
+    // Optional spline guide per cell (uploaded with the bed): x = the water
+    // surface the spline asks for (< -1e29 = none), y = 1 outside the body's
+    // shape. Wet water is relaxed towards x at matchSplineRate (1/s) and water
+    // outside the shape drains at removeOutsideRate (1/s) - the river keeps
+    // the level its spline sets without walls.
+    const Math::Vec2* guide = nullptr;
+    f32 matchSplineRate = 0.0f;
+    f32 removeOutsideRate = 0.0f;
     f32 time = 0.0f;                            // simulated seconds since reset
     f32 maxWaveSpeed = 1.0f;                    // m/s, CFL estimate (max |u| + sqrt(g h))
     f32 manning = 0.02f;

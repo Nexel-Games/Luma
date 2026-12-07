@@ -53,7 +53,7 @@ private:
         bool allocated = false;
         bool used = false;
         u64 lastSeenFrame = 0;
-        GpuBuffer stateA, stateB, bed;
+        GpuBuffer stateA, stateB, bed, guide;
         std::array<GpuBuffer, kMaxSlots> staging{};
         std::array<GpuBuffer, kMaxSlots> readback{};
         std::array<GpuBuffer, kMaxSlots> sourcesUbo{};

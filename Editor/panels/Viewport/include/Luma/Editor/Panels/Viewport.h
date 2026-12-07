@@ -106,6 +106,13 @@ private:
     // Click-select tracking: a left press that ends without dragging picks.
     bool m_pickArmed = false;
     bool m_landscapeStroke = false;  // a landscape brush stroke is in progress
+    // Edit-handle drag (PanelContext::viewportHandles): grabbed index (-1
+    // none), the plane it slides on and the grab offset from the handle.
+    i32 m_handleDrag = -1;
+    bool m_placeArmed = false;  // placement mode: a left press waiting for its release
+    Math::Vec3 m_handlePlanePoint{};
+    Math::Vec3 m_handlePlaneNormal{0.0f, 1.0f, 0.0f};
+    Math::Vec3 m_handleGrabOffset{};
     bool m_meshPreviewing = false;  // a mesh drag is previewed in the viewport
     Slate::Vec2 m_pressPos{};
     bool m_altOrbit = false;  // Alt + left drag started an orbit

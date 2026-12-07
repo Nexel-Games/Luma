@@ -8,6 +8,8 @@
 #include "Luma/CRXSH/Engine/PhysicsConvert.h"
 #include "Luma/Scene/Components.h"
 #include "Luma/Scene/Scene.h"
+#include "Luma/Terrain/TerrainData.h"
+#include "Luma/Terrain/TerrainIO.h"
 
 #include <Luma/CRXSH/Collision/CollisionEvents.hpp>
 #include "Luma/RHI/MeshData.h"
@@ -53,6 +55,37 @@ void ApplyFilter(const entt::registry& reg, entt::entity e, CRXSH::Collision::Co
     if (const auto* c = reg.try_get<BoxColliderComponent>(e))      set(c->isTrigger, c->layer, c->collidesWith);
     else if (const auto* s = reg.try_get<SphereColliderComponent>(e))  set(s->isTrigger, s->layer, s->collidesWith);
     else if (const auto* p = reg.try_get<CapsuleColliderComponent>(e)) set(p->isTrigger, p->layer, p->collidesWith);
+    else if (const auto* t = reg.try_get<TerrainColliderComponent>(e)) set(false, t->layer, t->collidesWith);
+}
+
+// The landscape's heightmap as a kernel height field (entity scale baked in;
+// position and rotation are the body's transform). Null when it has no
+// usable height data.
+std::shared_ptr<const CRXSH::Collision::HeightfieldData> BuildTerrainHeightfield(const LandscapeComponent& land,
+                                                                                const Math::Vec3& scale) {
+    const Terrain::TerrainConfig config{land.sectionSize, land.componentsX, land.componentsY, land.quadSize,
+                                        land.heightScale};
+    if (config.VertsX() < 2 || config.VertsY() < 2 || land.heightData.empty()) return nullptr;
+    const usize count = static_cast<usize>(config.VertsX()) * config.VertsY();
+    auto raw = Terrain::TerrainIO::DecodeHeights(land.heightData, count);
+    if (!raw) return nullptr;
+    auto data = std::make_shared<CRXSH::Collision::HeightfieldData>();
+    const f32 mid = static_cast<f32>(Terrain::kHeightMidpoint);
+    data->samplesX = config.VertsX();
+    data->samplesZ = config.VertsY();
+    data->spacingX = config.quadSize * std::fabs(scale.x);
+    data->spacingZ = config.quadSize * std::fabs(scale.z);
+    data->heights.resize(count);
+    for (u32 z = 0; z < config.VertsY(); ++z)
+        for (u32 x = 0; x < config.VertsX(); ++x)
+        {
+            const usize k = static_cast<usize>(z) * config.VertsX() + x;
+            // Same mapping as TerrainData::WorldHeight (raw u16 around the midpoint).
+            data->heights[k] = (static_cast<f32>((*raw)[k]) - mid) / mid * config.heightScale * scale.y;
+        }
+    data->updateBounds();
+    if (data->spacingX <= 0.0f || data->spacingZ <= 0.0f) return nullptr;
+    return data;
 }
 
 // Builds the collider for an entity, baking entity scale into the shape. Returns
@@ -83,12 +116,24 @@ bool BuildCollider(const entt::registry& reg, entt::entity e, const Math::Vec3& 
         out.friction = cap->friction;
         out.restitution = cap->restitution;
         built = true;
+    } else if (const auto* terrain = reg.try_get<TerrainColliderComponent>(e)) {
+        const auto* land = reg.try_get<LandscapeComponent>(e);
+        if (terrain->enabled && land) {
+            if (auto data = BuildTerrainHeightfield(*land, scale)) {
+                out.shape = CRXSH::Collision::HeightfieldShape{std::move(data)};
+                out.friction = terrain->friction;
+                out.restitution = terrain->restitution;
+                built = true;
+            }
+        }
     }
     if (built) ApplyFilter(reg, e, out);
     return built;
 }
 
 bool HasAnyCollider(const entt::registry& reg, entt::entity e) {
+    if (const auto* terrain = reg.try_get<TerrainColliderComponent>(e))
+        if (terrain->enabled && reg.all_of<LandscapeComponent>(e)) return true;
     return reg.all_of<BoxColliderComponent>(e) || reg.all_of<SphereColliderComponent>(e) ||
            reg.all_of<CapsuleColliderComponent>(e);
 }

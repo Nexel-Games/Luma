@@ -48,6 +48,23 @@ public:
         const SphereShape& sB, const Math::Transform& tB,
         ContactManifold& outManifold);
 
+    // Shape A against a heightfield B (terrain). Normals point from A into
+    // the terrain; up to the 4 deepest contacts.
+    static bool testSphereHeightfield(
+        const SphereShape& sA, const Math::Transform& tA,
+        const HeightfieldShape& hB, const Math::Transform& tB,
+        ContactManifold& outManifold);
+
+    static bool testBoxHeightfield(
+        const BoxShape& bA, const Math::Transform& tA,
+        const HeightfieldShape& hB, const Math::Transform& tB,
+        ContactManifold& outManifold);
+
+    static bool testCapsuleHeightfield(
+        const CapsuleShape& cA, const Math::Transform& tA,
+        const HeightfieldShape& hB, const Math::Transform& tB,
+        ContactManifold& outManifold);
+
     static bool testCollision(
         const ColliderDesc& colA, const Math::Transform& tA,
         const ColliderDesc& colB, const Math::Transform& tB,

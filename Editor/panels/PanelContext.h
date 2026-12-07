@@ -65,6 +65,11 @@ struct PanelContext {
     // Scene + ECS the panels drive.
     Scene* scene = nullptr;
     bool canSave = true;
+    // True while Play-in-editor is running. The viewport then shows the game
+    // camera, so editor-only viewport controls (orbit/pan/zoom navigation, the
+    // transform gizmo, click-to-pick selection) are suppressed — they must not
+    // bleed into the game view.
+    bool playing = false;
     Entity* selected = nullptr;        // outliner sets, inspector + gizmo read
 
     // Orbit camera (viewport + inspector preview).
@@ -114,6 +119,37 @@ struct PanelContext {
     std::function<void(bool committed)> onProMeshGizmoEnd;
     std::function<void(const Math::Vec3& origin, const Math::Vec3& direction, bool additive)>
         onProMeshPickRay;
+
+    // Edit handles of the selected actor drawn in the viewport (e.g. the
+    // control points of a Waterscape river / lake spline), in world space. The
+    // viewport hit-tests them before the transform gizmo; a left-drag moves
+    // the grabbed handle across the horizontal plane through it (Ctrl: up and
+    // down on a camera-facing vertical plane) and reports every new position.
+    // The change goes through the Inspector's property-edit undo (one step per
+    // drag). onViewportHandleHover reports the hovered / dragged index (-1 none)
+    // so the owner can highlight it.
+    std::function<std::vector<Math::Vec3>()> viewportHandles;
+    std::function<void(u32 index, const Math::Vec3& world)> onViewportHandleMoved;
+    std::function<void(i32 index)> onViewportHandleHover;
+    // A handle was clicked (it becomes the selected sub-element, e.g. one
+    // spline point).
+    std::function<void(i32 index)> onViewportHandleSelect;
+    // Selected sub-element of the selected actor: while subTargetPosition
+    // returns true the transform gizmo sits on it and moves it (translate
+    // only) instead of the actor; onSubTargetMoved gets each new world
+    // position (one undo step per drag, through the property-edit signal).
+    std::function<bool(Math::Vec3& world)> subTargetPosition;
+    std::function<void(const Math::Vec3& world)> onSubTargetMoved;
+
+    // Point placement (spline tools, e.g. "Create New River Body"): while
+    // placementActive() is true a left click in the viewport (released without
+    // dragging) calls onPlacementClick with the pointer ray instead of picking
+    // an actor, and onPlacementHover gets the ray every frame (zero direction =
+    // pointer outside the view) for a preview. The gizmo and edit handles are
+    // off meanwhile; the owner ends the mode (Enter / Esc / a button).
+    std::function<bool()> placementActive;
+    std::function<void(const Math::Vec3& origin, const Math::Vec3& direction)> onPlacementClick;
+    std::function<void(const Math::Vec3& origin, const Math::Vec3& direction)> onPlacementHover;
 
     // Content Browser right-click menu "GET > Import to Current Folder":
     // opens a native file picker and imports the chosen files into `folder`

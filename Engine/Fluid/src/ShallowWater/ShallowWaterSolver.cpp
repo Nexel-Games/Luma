@@ -27,13 +27,57 @@ Math::Vec3 Hll(f32 hL, f32 unL, f32 utL, f32 hR, f32 unR, f32 utR, f32 g) {
     return (FL * sR - FR * sL + (UR - UL) * (sL * sR)) * (1.0f / (sR - sL));
 }
 
-// Hydrostatic reconstruction at the face between L and R (normal L -> R):
-// returns the face flux; hLs / hRs are the reconstructed depths.
-Math::Vec3 FaceFlux(const Cell& L, f32 unL, f32 utL, const Cell& R, f32 unR, f32 utR, f32 g, f32& hLs, f32& hRs) {
+// ---- Second order (MUSCL) ----
+// Depth below which a cell's slopes are zero (first order at shorelines, so
+// wet/dry fronts stay positive and a lake at rest stays at rest).
+constexpr f32 kSlopeDepth = 1e-3f;
+
+f32 Minmod(f32 a, f32 b) {
+    if (a * b <= 0.0f) return 0.0f;
+    return std::abs(a) < std::abs(b) ? a : b;
+}
+
+// Limited slopes of a cell along one axis (per cell width): depth, surface
+// (eta = h + z) and the normal / tangential velocities.
+struct Slope {
+    f32 h = 0.0f, eta = 0.0f, un = 0.0f, ut = 0.0f;
+};
+
+// The state at one face of a cell (sign +1: the face towards +axis).
+struct FaceState {
+    f32 h = 0.0f, z = 0.0f, un = 0.0f, ut = 0.0f;
+};
+
+Slope Slopes(const Cell& m, const Cell& c, const Cell& p, bool xAxis) {
+    Slope s;
+    if (m.h <= kSlopeDepth || c.h <= kSlopeDepth || p.h <= kSlopeDepth) return s;
+    auto un = [xAxis](const Cell& q) { return Vel(q.h, xAxis ? q.hu : q.hv); };
+    auto ut = [xAxis](const Cell& q) { return Vel(q.h, xAxis ? q.hv : q.hu); };
+    s.h = Minmod(c.h - m.h, p.h - c.h);
+    s.eta = Minmod((c.h + c.z) - (m.h + m.z), (p.h + p.z) - (c.h + c.z));
+    s.un = Minmod(un(c) - un(m), un(p) - un(c));
+    s.ut = Minmod(ut(c) - ut(m), ut(p) - ut(c));
+    return s;
+}
+
+FaceState AtFace(const Cell& c, const Slope& s, f32 sign, bool xAxis) {
+    FaceState f;
+    f.h = std::max(c.h + 0.5f * sign * s.h, 0.0f);
+    const f32 eta = c.h + c.z + 0.5f * sign * s.eta;
+    f.z = eta - f.h;
+    f.un = Vel(c.h, xAxis ? c.hu : c.hv) + 0.5f * sign * s.un;
+    f.ut = Vel(c.h, xAxis ? c.hv : c.hu) + 0.5f * sign * s.ut;
+    return f;
+}
+
+// Flux through the face between L (a cell's + face) and R (the next cell's
+// - face) with hydrostatic reconstruction; hLs / hRs are the reconstructed
+// depths.
+Math::Vec3 MusclFlux(const FaceState& L, const FaceState& R, f32 g, f32& hLs, f32& hRs) {
     const f32 zf = std::max(L.z, R.z);
     hLs = std::max(0.0f, L.h + L.z - zf);
     hRs = std::max(0.0f, R.h + R.z - zf);
-    return Hll(hLs, unL, utL, hRs, unR, utR, g);
+    return Hll(hLs, L.un, L.ut, hRs, R.un, R.ut, g);
 }
 
 }  // namespace
@@ -103,69 +147,90 @@ f32 ShallowWaterSolver::MaxStableStep(const ShallowWaterParams& params) const {
     return kCourant * m_grid.cellSize / std::max(speed, 0.5f);
 }
 
+void ShallowWaterSolver::Evaluate(const std::vector<Math::Vec3>& in, std::vector<Math::Vec3>& out, f32 dt,
+                                  const ShallowWaterParams& params) const {
+    const ShallowWaterGrid& g = m_grid;
+    const f32 grav = params.gravity, dx = g.cellSize, k = dt / dx;
+    const i32 nx = static_cast<i32>(g.nx), nz = static_cast<i32>(g.nz);
+    // Cell (i, j), or the ghost beyond an edge (the edge cell; a wall mirrors
+    // the normal momentum, an open edge copies it).
+    auto load = [&](i32 i, i32 j) {
+        const i32 ci = std::clamp(i, 0, nx - 1), cj = std::clamp(j, 0, nz - 1);
+        const usize idx = g.Index(static_cast<u32>(ci), static_cast<u32>(cj));
+        Cell c{in[idx].x, in[idx].y, in[idx].z, m_bed[idx]};
+        if (i != ci) {
+            const u32 edge = i > ci ? kShallowEdgePosX : kShallowEdgeNegX;
+            if (!(params.openEdges & edge)) c.hu = -c.hu;
+        }
+        if (j != cj) {
+            const u32 edge = j > cj ? kShallowEdgePosZ : kShallowEdgeNegZ;
+            if (!(params.openEdges & edge)) c.hv = -c.hv;
+        }
+        return c;
+    };
+
+    for (i32 j = 0; j < nz; ++j)
+        for (i32 i = 0; i < nx; ++i) {
+            const Cell c = load(i, j);
+            Math::Vec3 du{0.0f, 0.0f, 0.0f};
+            for (int axis = 0; axis < 2; ++axis) {
+                const bool xAxis = axis == 0;
+                const i32 di = xAxis ? 1 : 0, dj = xAxis ? 0 : 1;
+                const Cell m2 = load(i - 2 * di, j - 2 * dj), m1 = load(i - di, j - dj);
+                const Cell p1 = load(i + di, j + dj), p2 = load(i + 2 * di, j + 2 * dj);
+                const Slope sm = Slopes(m2, m1, c, xAxis), sc = Slopes(m1, c, p1, xAxis), sp = Slopes(c, p1, p2, xAxis);
+                const FaceState cPlus = AtFace(c, sc, 1.0f, xAxis), cMinus = AtFace(c, sc, -1.0f, xAxis);
+                f32 hPlusS = 0.0f, hMinusS = 0.0f, unused = 0.0f;
+                // + face: c | p1.   - face: m1 | c.
+                const Math::Vec3 Fp = MusclFlux(cPlus, AtFace(p1, sp, -1.0f, xAxis), grav, hPlusS, unused);
+                const Math::Vec3 Fm = MusclFlux(AtFace(m1, sm, 1.0f, xAxis), cMinus, grav, unused, hMinusS);
+                // Hydrostatic corrections at both faces + the centred bed
+                // source between them (second-order well-balanced, Audusse
+                // et al. 2004).
+                const f32 corrP = 0.5f * grav * (cPlus.h * cPlus.h - hPlusS * hPlusS);
+                const f32 corrM = 0.5f * grav * (cMinus.h * cMinus.h - hMinusS * hMinusS);
+                const f32 bedSource = grav * 0.5f * (cMinus.h + cPlus.h) * (cPlus.z - cMinus.z);
+                const f32 mass = Fp.x - Fm.x;
+                const f32 normal = (Fp.y + corrP) - (Fm.y + corrM) + bedSource;
+                const f32 tangential = Fp.z - Fm.z;
+                du.x -= k * mass;
+                if (xAxis) {
+                    du.y -= k * normal;
+                    du.z -= k * tangential;
+                } else {
+                    du.z -= k * normal;
+                    du.y -= k * tangential;
+                }
+            }
+            Math::Vec3 o{std::max(c.h + du.x, 0.0f), c.hu + du.y, c.hv + du.z};
+            if (o.x <= kVelocityDepth) {
+                o.y = o.z = 0.0f;
+            } else {
+                // Manning friction, semi-implicit (cannot reverse the flow).
+                const f32 speed = std::sqrt(o.y * o.y + o.z * o.z) / o.x;
+                const f32 n2 = params.manning * params.manning;
+                const f32 denom = 1.0f + dt * grav * n2 * speed / std::pow(o.x, 4.0f / 3.0f);
+                o.y /= denom;
+                o.z /= denom;
+            }
+            out[g.Index(static_cast<u32>(i), static_cast<u32>(j))] = o;
+        }
+}
+
 void ShallowWaterSolver::Step(f32 dt, const ShallowWaterParams& params, const std::vector<ShallowWaterSource>& sources,
                               const std::vector<ShallowWaterMover>& movers) {
     const ShallowWaterGrid& g = m_grid;
     if (g.Cells() == 0 || dt <= 0.0f) return;
-    const f32 grav = params.gravity, dx = g.cellSize, k = dt / dx;
-    auto load = [&](i32 i, i32 j) {
-        const Math::Vec3& s = m_state[g.Index(static_cast<u32>(i), static_cast<u32>(j))];
-        return Cell{s.x, s.y, s.z, m_bed[g.Index(static_cast<u32>(i), static_cast<u32>(j))]};
-    };
-    // Neighbour (or ghost) of `self` at (i + di, j + dj).
-    auto neighbour = [&](const Cell& self, i32 i, i32 j, i32 di, i32 dj) {
-        const i32 ni = i + di, nj = j + dj;
-        if (ni >= 0 && nj >= 0 && ni < static_cast<i32>(g.nx) && nj < static_cast<i32>(g.nz)) return load(ni, nj);
-        const u32 edge = di > 0 ? kShallowEdgePosX : di < 0 ? kShallowEdgeNegX : dj > 0 ? kShallowEdgePosZ : kShallowEdgeNegZ;
-        Cell ghost = self;
-        if (!(params.openEdges & edge)) {  // wall: mirror the normal momentum
-            if (di != 0) ghost.hu = -ghost.hu;
-            else ghost.hv = -ghost.hv;
-        }
-        return ghost;
-    };
-
-    for (u32 j = 0; j < g.nz; ++j)
-        for (u32 i = 0; i < g.nx; ++i) {
-            const i32 ii = static_cast<i32>(i), jj = static_cast<i32>(j);
-            const Cell c = load(ii, jj);
-            const f32 u = Vel(c.h, c.hu), v = Vel(c.h, c.hv);
-            const f32 half = 0.5f * grav * c.h * c.h;
-            Math::Vec3 du{0.0f, 0.0f, 0.0f};
-            f32 hLs = 0.0f, hRs = 0.0f;
-            {  // x faces: normal u, tangential v; flux (mass, x-mom, z-mom)
-                const Cell e = neighbour(c, ii, jj, 1, 0), w = neighbour(c, ii, jj, -1, 0);
-                const Math::Vec3 Fe = FaceFlux(c, u, v, e, Vel(e.h, e.hu), Vel(e.h, e.hv), grav, hLs, hRs);
-                const f32 corrE = half - 0.5f * grav * hLs * hLs;
-                const Math::Vec3 Fw = FaceFlux(w, Vel(w.h, w.hu), Vel(w.h, w.hv), c, u, v, grav, hLs, hRs);
-                const f32 corrW = half - 0.5f * grav * hRs * hRs;
-                du.x -= k * (Fe.x - Fw.x);
-                du.y -= k * ((Fe.y + corrE) - (Fw.y + corrW));
-                du.z -= k * (Fe.z - Fw.z);
-            }
-            {  // z faces: normal v, tangential u; flux (mass, z-mom, x-mom)
-                const Cell n = neighbour(c, ii, jj, 0, 1), s = neighbour(c, ii, jj, 0, -1);
-                const Math::Vec3 Fn = FaceFlux(c, v, u, n, Vel(n.h, n.hv), Vel(n.h, n.hu), grav, hLs, hRs);
-                const f32 corrN = half - 0.5f * grav * hLs * hLs;
-                const Math::Vec3 Fs = FaceFlux(s, Vel(s.h, s.hv), Vel(s.h, s.hu), c, v, u, grav, hLs, hRs);
-                const f32 corrS = half - 0.5f * grav * hRs * hRs;
-                du.x -= k * (Fn.x - Fs.x);
-                du.z -= k * ((Fn.y + corrN) - (Fs.y + corrS));
-                du.y -= k * (Fn.z - Fs.z);
-            }
-            Math::Vec3 out{std::max(c.h + du.x, 0.0f), c.hu + du.y, c.hv + du.z};
-            if (out.x <= kVelocityDepth) {
-                out.y = out.z = 0.0f;
-            } else {
-                // Manning friction, semi-implicit (cannot reverse the flow).
-                const f32 speed = std::sqrt(out.y * out.y + out.z * out.z) / out.x;
-                const f32 n2 = params.manning * params.manning;
-                const f32 denom = 1.0f + dt * grav * n2 * speed / std::pow(out.x, 4.0f / 3.0f);
-                out.y /= denom;
-                out.z /= denom;
-            }
-            m_next[g.Index(i, j)] = out;
-        }
+    const f32 dx = g.cellSize;
+    // SSP-RK2 (Heun): U1 = U + dt L(U); U' = (U + U1 + dt L(U1)) / 2.
+    m_stage.resize(g.Cells());
+    Evaluate(m_state, m_stage, dt, params);
+    Evaluate(m_stage, m_next, dt, params);
+    for (usize c = 0; c < g.Cells(); ++c) {
+        Math::Vec3& s = m_next[c];
+        s = (m_state[c] + s) * 0.5f;
+        if (s.x <= kVelocityDepth) s.y = s.z = 0.0f;
+    }
 
     // Sources, drains and movers.
     std::vector<u32> covered;

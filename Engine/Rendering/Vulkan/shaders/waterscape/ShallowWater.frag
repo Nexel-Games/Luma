@@ -133,7 +133,9 @@ void main() {
 
     // ---- Foam ----
     float contactWidth = max(sw.contact.x, 0.01) * (1.0 + 0.6 * smoothstep(0.3, 2.0, speed));
-    float contactFoam = sw.contact.y * (1.0 + speed) * (1.0 - smoothstep(0.0, contactWidth, depthBelow));
+    // (Not on thin sheets running over the ground: those stay clear.)
+    float contactFoam = sw.contact.y * (1.0 + 0.25 * speed) * (1.0 - smoothstep(0.0, contactWidth, depthBelow)) *
+                        smoothstep(0.03, 0.25, vDepth);
     float density = (vFoam * sw.origin.z + contactFoam) * film;
     // The lace slides with the current like the ripples.
     float lace0 = max(bubbleWalls(p0 * 2.6), bubbleWalls(p0 * 7.5 + 3.7) * 0.7);

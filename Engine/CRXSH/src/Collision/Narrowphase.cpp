@@ -1,6 +1,7 @@
 #include <Luma/CRXSH/Collision/Narrowphase.hpp>
 #include <algorithm>
 #include <cmath>
+#include <vector>
 
 namespace Luma::CRXSH::Collision {
 
@@ -57,7 +58,114 @@ void closestPointsSegments(
     c2 = p2 + d2 * t;
 }
 
+// A sphere (local centre c, radius r) against a heightfield, in the
+// heightfield's local frame. The terrain is locally its tangent plane, found
+// by stepping from the sample under the centre towards the nearest surface
+// point (exact on flat ground, close on slopes). n = surface normal (out of
+// the terrain), depth > 0 when penetrating.
+bool sphereAgainstHeightfield(const HeightfieldData& d, const Math::Vec3& c, Real r, Math::Vec3& n, Real& depth,
+                              Math::Vec3& surfacePoint) {
+    Real h = 0.0f;
+    if (!d.sample(c.x, c.z, h, n)) return false;
+    Math::Vec3 surf{c.x, h, c.z};
+    for (int it = 0; it < 3; ++it) {
+        const Real dist = (c - surf).dot(n);
+        const Math::Vec3 foot = c - n * dist;  // nearest point of the tangent plane
+        Real h2 = 0.0f;
+        Math::Vec3 n2;
+        if (!d.sample(foot.x, foot.z, h2, n2)) break;
+        surf = Math::Vec3{foot.x, h2, foot.z};
+        n = n2;
+    }
+    const Real dist = (c - surf).dot(n);
+    if (dist >= r) return false;
+    depth = r - dist;
+    surfacePoint = c - n * dist;
+    return true;
+}
+
+struct HeightfieldContact {
+    Math::Vec3 position;
+    Math::Vec3 normal;  // from the shape into the terrain (world)
+    Real depth;
+};
+
+// Adds the deepest (up to 4) contacts to the manifold.
+bool addDeepest(std::vector<HeightfieldContact>& contacts, ContactManifold& outManifold) {
+    if (contacts.empty()) return false;
+    std::sort(contacts.begin(), contacts.end(),
+              [](const HeightfieldContact& a, const HeightfieldContact& b) { return a.depth > b.depth; });
+    const size_t count = std::min<size_t>(contacts.size(), 4);
+    for (size_t i = 0; i < count; ++i) {
+        ContactPoint pt;
+        pt.position = contacts[i].position;
+        pt.normal = contacts[i].normal;
+        pt.penetrationDepth = contacts[i].depth;
+        outManifold.addPoint(pt);
+    }
+    return true;
+}
+
+void sphereContacts(const HeightfieldData& d, const Math::Transform& tB, const Math::Vec3& worldCentre, Real r,
+                    std::vector<HeightfieldContact>& out) {
+    const Math::Vec3 c = tB.inverseTransformPoint(worldCentre);
+    Math::Vec3 n;
+    Real depth = 0.0f;
+    Math::Vec3 surface;
+    if (!sphereAgainstHeightfield(d, c, r, n, depth, surface)) return;
+    out.push_back({tB.transformPoint(surface), -tB.transformVector(n), depth});
+}
+
 } // namespace
+
+bool Narrowphase::testSphereHeightfield(
+    const SphereShape& sA, const Math::Transform& tA,
+    const HeightfieldShape& hB, const Math::Transform& tB,
+    ContactManifold& outManifold) {
+    if (!hB.data || !hB.data->valid()) return false;
+    std::vector<HeightfieldContact> contacts;
+    sphereContacts(*hB.data, tB, tA.position, sA.radius, contacts);
+    return addDeepest(contacts, outManifold);
+}
+
+bool Narrowphase::testCapsuleHeightfield(
+    const CapsuleShape& cA, const Math::Transform& tA,
+    const HeightfieldShape& hB, const Math::Transform& tB,
+    ContactManifold& outManifold) {
+    if (!hB.data || !hB.data->valid()) return false;
+    const Math::Vec3 axis = tA.rotation.rotate(Math::Vec3::unitY()) * cA.halfHeight;
+    std::vector<HeightfieldContact> contacts;
+    sphereContacts(*hB.data, tB, tA.position - axis, cA.radius, contacts);
+    sphereContacts(*hB.data, tB, tA.position, cA.radius, contacts);
+    sphereContacts(*hB.data, tB, tA.position + axis, cA.radius, contacts);
+    return addDeepest(contacts, outManifold);
+}
+
+bool Narrowphase::testBoxHeightfield(
+    const BoxShape& bA, const Math::Transform& tA,
+    const HeightfieldShape& hB, const Math::Transform& tB,
+    ContactManifold& outManifold) {
+    if (!hB.data || !hB.data->valid()) return false;
+    const HeightfieldData& d = *hB.data;
+    // Points on the box surface (corners, edge midpoints, face centres) under
+    // the terrain, pushed out along the surface normal.
+    std::vector<HeightfieldContact> contacts;
+    const Math::Vec3 h = bA.halfExtents;
+    for (int ix = -1; ix <= 1; ++ix)
+        for (int iy = -1; iy <= 1; ++iy)
+            for (int iz = -1; iz <= 1; ++iz) {
+                if (ix == 0 && iy == 0 && iz == 0) continue;
+                const Math::Vec3 world = tA.transformPoint(Math::Vec3{h.x * ix, h.y * iy, h.z * iz});
+                const Math::Vec3 local = tB.inverseTransformPoint(world);
+                Real height = 0.0f;
+                Math::Vec3 n;
+                if (!d.sample(local.x, local.z, height, n)) continue;
+                const Real gap = height - local.y;
+                if (gap <= 0.0f) continue;
+                contacts.push_back({world, -tB.transformVector(n), gap * n.y});
+            }
+    return addDeepest(contacts, outManifold);
+}
 
 bool Narrowphase::testSphereSphere(
     const SphereShape& sA, const Math::Transform& tA,
@@ -391,6 +499,35 @@ bool Narrowphase::testCollision(
                 return testCapsuleSphere(shapeA, worldA, shapeB, worldB, outManifold);
             } else if constexpr (std::is_same_v<TypeA, SphereShape> && std::is_same_v<TypeB, CapsuleShape>) {
                 const bool hit = testCapsuleSphere(shapeB, worldB, shapeA, worldA, outManifold);
+                if (hit) {
+                    for (uint8_t i = 0; i < outManifold.pointCount; ++i) {
+                        outManifold.points[i].normal = -outManifold.points[i].normal;
+                    }
+                }
+                return hit;
+            } else if constexpr (std::is_same_v<TypeB, HeightfieldShape> &&
+                                 !std::is_same_v<TypeA, HeightfieldShape> &&
+                                 !std::is_same_v<TypeA, PlaneShape> &&
+                                 !std::is_same_v<TypeA, std::shared_ptr<CompoundShape>>) {
+                if constexpr (std::is_same_v<TypeA, SphereShape>) {
+                    return testSphereHeightfield(shapeA, worldA, shapeB, worldB, outManifold);
+                } else if constexpr (std::is_same_v<TypeA, BoxShape>) {
+                    return testBoxHeightfield(shapeA, worldA, shapeB, worldB, outManifold);
+                } else {
+                    return testCapsuleHeightfield(shapeA, worldA, shapeB, worldB, outManifold);
+                }
+            } else if constexpr (std::is_same_v<TypeA, HeightfieldShape> &&
+                                 !std::is_same_v<TypeB, HeightfieldShape> &&
+                                 !std::is_same_v<TypeB, PlaneShape> &&
+                                 !std::is_same_v<TypeB, std::shared_ptr<CompoundShape>>) {
+                bool hit = false;
+                if constexpr (std::is_same_v<TypeB, SphereShape>) {
+                    hit = testSphereHeightfield(shapeB, worldB, shapeA, worldA, outManifold);
+                } else if constexpr (std::is_same_v<TypeB, BoxShape>) {
+                    hit = testBoxHeightfield(shapeB, worldB, shapeA, worldA, outManifold);
+                } else {
+                    hit = testCapsuleHeightfield(shapeB, worldB, shapeA, worldA, outManifold);
+                }
                 if (hit) {
                     for (uint8_t i = 0; i < outManifold.pointCount; ++i) {
                         outManifold.points[i].normal = -outManifold.points[i].normal;

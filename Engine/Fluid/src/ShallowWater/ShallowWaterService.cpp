@@ -11,6 +11,7 @@
 #include "Luma/Fluid/Components/FluidComponents.h"
 #include "Luma/Math/MathUtils.h"
 #include "Luma/Scene/Components.h"
+#include "Luma/Spline/Spline.h"
 #include "Luma/Terrain/TerrainData.h"
 #include "Luma/Terrain/TerrainIO.h"
 
@@ -72,37 +73,65 @@ ShallowWaterSource SourceBox(const TransformComponent& tf, const Math::Vec3& hal
     return s;
 }
 
-ShallowWaterShape ShapeOf(const FluidShallowWaterComponent& c) {
+const std::vector<Math::Vec3>& PointsOf(const Spline::SplineComponent* spline) {
+    static const std::vector<Math::Vec3> kNone;
+    return spline ? spline->points : kNone;
+}
+
+ShallowWaterShape ShapeOf(const FluidShallowWaterComponent& c, const Spline::SplineComponent* spline) {
     const auto shape = static_cast<ShallowWaterShape>(c.shape);
-    if (shape == ShallowWaterShape::River && c.splinePoints.size() >= 2) return shape;
-    if (shape == ShallowWaterShape::Lake && c.splinePoints.size() >= 3) return shape;
+    if (shape == ShallowWaterShape::River && PointsOf(spline).size() >= 2) return shape;
+    if (shape == ShallowWaterShape::Lake && PointsOf(spline).size() >= 3) return shape;
     return ShallowWaterShape::Rectangle;
 }
 
-Math::Vec3 CatmullRom(const Math::Vec3& p0, const Math::Vec3& p1, const Math::Vec3& p2, const Math::Vec3& p3, f32 t) {
-    const f32 t2 = t * t, t3 = t2 * t;
-    return (p1 * 2.0f + (p2 - p0) * t + (p0 * 2.0f - p1 * 5.0f + p2 * 4.0f - p3) * t2 +
-            (p1 * 3.0f - p0 - p2 * 3.0f + p3) * t3) * 0.5f;
+// World polyline through the spline points (Catmull-Rom), closed for lakes.
+std::vector<Math::Vec3> SplinePolyline(const Spline::SplineComponent* spline, const Math::Vec3& position,
+                                       bool closed) {
+    return Spline::SplineTessellate(PointsOf(spline), position, closed, 12);
 }
 
-// World polyline through the spline points (Catmull-Rom), closed for lakes.
-std::vector<Math::Vec3> SplinePolyline(const FluidShallowWaterComponent& c, const Math::Vec3& position, bool closed) {
-    const std::vector<Math::Vec3>& p = c.splinePoints;
-    const usize n = p.size();
-    std::vector<Math::Vec3> out;
-    if (n < 2) return out;
-    auto at = [&](i64 i) {
-        if (closed) return position + p[static_cast<usize>(((i % static_cast<i64>(n)) + n) % n)];
-        return position + p[static_cast<usize>(std::clamp<i64>(i, 0, static_cast<i64>(n) - 1))];
-    };
-    const usize segments = closed ? n : n - 1;
-    constexpr int kPerSegment = 12;
-    for (usize s = 0; s < segments; ++s)
-        for (int k = 0; k < kPerSegment; ++k)
-            out.push_back(CatmullRom(at(static_cast<i64>(s) - 1), at(static_cast<i64>(s)), at(static_cast<i64>(s) + 1),
-                                     at(static_cast<i64>(s) + 2), static_cast<f32>(k) / kPerSegment));
-    if (!closed) out.push_back(at(static_cast<i64>(n) - 1));
+// ---- Connected water bodies ----
+// Generated lakes of the scene (world shoreline polygons, xz), other than
+// `except`.
+struct LakeShape {
+    Entity entity{};
+    std::vector<Math::Vec2> poly;
+};
+
+std::vector<LakeShape> GatherLakes(Scene& scene, Entity except) {
+    std::vector<LakeShape> out;
+    auto& reg = scene.Registry();
+    for (auto [e, tf, c] : reg.view<const TransformComponent, const FluidShallowWaterComponent>().each()) {
+        if (e == except || !c.enabled || !c.generated || c.shape != static_cast<u32>(ShallowWaterShape::Lake)) continue;
+        const auto* spline = reg.try_get<const Spline::SplineComponent>(e);
+        if (!spline || spline->points.size() < 3) continue;
+        LakeShape lake;
+        lake.entity = e;
+        for (const Math::Vec3& p : SplinePolyline(spline, tf.position, true)) lake.poly.push_back({p.x, p.z});
+        out.push_back(std::move(lake));
+    }
     return out;
+}
+
+bool InsidePolygon(const std::vector<Math::Vec2>& poly, f32 x, f32 z) {
+    bool inside = false;  // even-odd rule
+    for (usize s = 0, t = poly.size() - 1; s < poly.size(); t = s++) {
+        const Math::Vec2& a = poly[s];
+        const Math::Vec2& b = poly[t];
+        if ((a.y > z) != (b.y > z) && x < (b.x - a.x) * (z - a.y) / (b.y - a.y) + a.x) inside = !inside;
+    }
+    return inside;
+}
+
+// Sea level of an enabled ocean (false = none).
+bool SeaLevel(Scene& scene, f32& level) {
+    for (auto [e, tf, ocean] : scene.Registry().view<const TransformComponent, const FluidOceanComponent>().each()) {
+        if (!ocean.enabled) continue;
+        level = tf.position.y;
+        return true;
+    }
+    return false;
 }
 
 // Decoded landscapes (cached per entity by revision: decoding is not free).
@@ -136,7 +165,11 @@ std::vector<LandscapeSampler> GatherLandscapes(Scene& scene, Hasher* key) {
             const usize count = static_cast<usize>(config.VertsX()) * config.VertsY();
             auto heights = Terrain::TerrainIO::DecodeHeights(land.heightData, count);
             auto terrain = std::make_shared<Terrain::TerrainData>(config);
-            if (heights) terrain->Adopt(config, std::move(*heights), {}, {});
+            // (TerrainData::Adopt needs weight layers; set the heights directly.)
+            if (heights)
+                for (u32 y = 0; y < config.VertsY(); ++y)
+                    for (u32 x = 0; x < config.VertsX(); ++x)
+                        terrain->SetRawHeight(x, y, (*heights)[static_cast<usize>(y) * config.VertsX() + x]);
             entry = {land.revision, land.heightData.size(), heights ? std::move(terrain) : nullptr};
         }
         if (!entry.terrain) continue;
@@ -169,19 +202,23 @@ bool TerrainHeight(const std::vector<LandscapeSampler>& landscapes, f32 x, f32 z
 
 }  // namespace
 
-ShallowWaterGrid ShallowWaterGridFor(const FluidShallowWaterComponent& c, const Math::Vec3& position) {
+ShallowWaterGrid ShallowWaterGridFor(const FluidShallowWaterComponent& c, const Spline::SplineComponent* spline,
+                                      const Math::Vec3& position) {
     ShallowWaterGrid grid;
     // Extent: the rectangle, or the spline's bounds plus the channel / a margin.
     f32 cx = position.x, cz = position.z, sx = std::max(c.size.x, 0.5f), sz = std::max(c.size.y, 0.5f);
-    const ShallowWaterShape shape = ShapeOf(c);
+    const ShallowWaterShape shape = ShapeOf(c, spline);
     if (shape != ShallowWaterShape::Rectangle) {
-        const std::vector<Math::Vec3> poly = SplinePolyline(c, position, shape == ShallowWaterShape::Lake);
+        const std::vector<Math::Vec3> poly = SplinePolyline(spline, position, shape == ShallowWaterShape::Lake);
         f32 x0 = 1e30f, x1 = -1e30f, z0 = 1e30f, z1 = -1e30f;
         for (const Math::Vec3& p : poly) {
             x0 = std::min(x0, p.x); x1 = std::max(x1, p.x);
             z0 = std::min(z0, p.z); z1 = std::max(z1, p.z);
         }
-        const f32 pad = (shape == ShallowWaterShape::River ? 0.5f * std::max(c.width, 0.2f) : 0.0f) +
+        // A body cut into the landscape also simulates its banks (water can
+        // spill onto them) out to the bank falloff.
+        const f32 banks = (c.affectLandscape && c.generated) ? std::min(std::max(c.bankFalloff, 0.0f), 8.0f) : 0.0f;
+        const f32 pad = (shape == ShallowWaterShape::River ? 0.5f * std::max(c.width, 0.2f) : 0.0f) + banks +
                         2.0f * std::max(c.cellSize, 0.02f);
         cx = 0.5f * (x0 + x1);
         cz = 0.5f * (z0 + z1);
@@ -197,34 +234,48 @@ ShallowWaterGrid ShallowWaterGridFor(const FluidShallowWaterComponent& c, const 
     return grid;
 }
 
-std::vector<Math::Vec3> ShallowWaterSplinePolyline(const FluidShallowWaterComponent& c, const Math::Vec3& position) {
-    const ShallowWaterShape shape = ShapeOf(c);
+std::vector<Math::Vec3> ShallowWaterSplinePolyline(const FluidShallowWaterComponent& c,
+                                                   const Spline::SplineComponent* spline, const Math::Vec3& position) {
+    const ShallowWaterShape shape = ShapeOf(c, spline);
     if (shape == ShallowWaterShape::Rectangle) return {};
-    std::vector<Math::Vec3> poly = SplinePolyline(c, position, shape == ShallowWaterShape::Lake);
+    std::vector<Math::Vec3> poly = SplinePolyline(spline, position, shape == ShallowWaterShape::Lake);
     if (shape == ShallowWaterShape::Lake && !poly.empty()) poly.push_back(poly.front());
     return poly;
 }
 
-u64 ShallowWaterShapeKey(const FluidShallowWaterComponent& c, const Math::Vec3& position) {
+u64 ShallowWaterShapeKey(const FluidShallowWaterComponent& c, const Spline::SplineComponent* spline,
+                         const Math::Vec3& position) {
     Hasher h;
-    h.U(static_cast<u64>(ShapeOf(c)));
+    h.U(static_cast<u64>(ShapeOf(c, spline)));
     h.V3(position);
-    for (const Math::Vec3& p : c.splinePoints) h.V3(p);
+    for (const Math::Vec3& p : PointsOf(spline)) h.V3(p);
     h.F(c.width); h.F(c.depth); h.F(c.shoreWidth); h.F(c.initialDepth);
     h.F(c.floorSlope.x); h.F(c.floorSlope.y);
     h.U(c.followTerrain ? 1u : 0u);
+    h.U((c.affectLandscape && c.generated) ? 1u : 0u);
     return h.value;
 }
 
 u64 ShallowWaterBedKey(Scene& scene, Entity region, const FluidShallowWaterComponent& c,
                        const Math::Vec3& position, const ShallowWaterGrid& grid) {
+    const auto* spline = scene.Registry().try_get<const Spline::SplineComponent>(region);
     // Everything the bed depends on, cheap to evaluate every frame: the shape,
     // the grid, the landscapes (by revision) and the static colliders.
     auto& reg = scene.Registry();
     Hasher h;
-    h.U(ShallowWaterShapeKey(c, position));
+    h.U(ShallowWaterShapeKey(c, spline, position));
     h.U(grid.nx); h.U(grid.nz); h.F(grid.cellSize); h.F(grid.origin.x); h.F(grid.origin.y);
     h.U(c.collidersShapeBed ? 1u : 0u);
+    if (c.shape == static_cast<u32>(ShallowWaterShape::River)) {
+        // A river ends in the lakes / ocean it reaches (its sink cells).
+        for (auto [e, tf, other] : reg.view<const TransformComponent, const FluidShallowWaterComponent>().each()) {
+            if (e == region || other.shape != static_cast<u32>(ShallowWaterShape::Lake)) continue;
+            h.U(ShallowWaterShapeKey(other, reg.try_get<const Spline::SplineComponent>(e), tf.position));
+            h.U(other.generated ? 1u : 0u);
+        }
+        f32 sea = 0.0f;
+        if (SeaLevel(scene, sea)) h.F(sea);
+    }
     if (c.followTerrain) GatherLandscapes(scene, &h);
     if (!c.collidersShapeBed) return h.value;
     for (auto [e, tf, box] : reg.view<const TransformComponent, const BoxColliderComponent>().each()) {
@@ -249,13 +300,14 @@ void BuildShallowWaterBed(Scene& scene, Entity region, const FluidShallowWaterCo
                           const Math::Vec3& position, const ShallowWaterGrid& grid, std::vector<f32>& bed,
                           u64* key, std::vector<f32>* level) {
     auto& reg = scene.Registry();
+    const auto* spline = reg.try_get<const Spline::SplineComponent>(region);
     const usize cells = grid.Cells();
     bed.resize(cells);
     constexpr f32 kNoWater = -1e30f;  // no NaN: the build may use fast floating point
     std::vector<f32> fill(cells, kNoWater);   // initial water surface per cell
     std::vector<u8> wall(cells, 0);           // outside the body's shape
     Hasher h;
-    h.U(ShallowWaterShapeKey(c, position));
+    h.U(ShallowWaterShapeKey(c, spline, position));
     h.U(grid.nx); h.U(grid.nz); h.F(grid.cellSize); h.F(grid.origin.x); h.F(grid.origin.y);
     h.U(c.collidersShapeBed ? 1u : 0u);
     const std::vector<LandscapeSampler> landscapes =
@@ -310,27 +362,33 @@ void BuildShallowWaterBed(Scene& scene, Entity region, const FluidShallowWaterCo
         }
     };
 
-    const ShallowWaterShape shape = ShapeOf(c);
+    const ShallowWaterShape shape = ShapeOf(c, spline);
+    const bool shapesLandscape = c.affectLandscape && c.generated;
     const f32 depth = std::max(c.depth, 0.0f);
     if (shape == ShallowWaterShape::River) {
         // Channel: parabolic cross-section under the spline (the surface).
-        const std::vector<Math::Vec3> poly = SplinePolyline(c, position, false);
+        const std::vector<Math::Vec3> poly = SplinePolyline(spline, position, false);
         const f32 hw = 0.5f * std::max(c.width, 0.2f);
         std::vector<f32> dist, surface;
         distances(poly, false, hw + dx, dist, &surface);
         for (usize k = 0; k < cells; ++k) {
             if (dist[k] > hw) {
-                wall[k] = 1;
+                // A river cut into the landscape has real banks: outside the
+                // channel the water meets the terrain itself (it can spill
+                // over, as real water does); elsewhere invisible walls hold it.
+                if (shapesLandscape && onTerrain[k]) bed[k] = ground[k];
+                else wall[k] = 1;
                 continue;
             }
             const f32 q = dist[k] / hw;
             const f32 channel = surface[k] - depth * (1.0f - q * q);
-            bed[k] = onTerrain[k] ? std::min(ground[k], channel) : channel;
+            // A body that shapes the landscape already cut its channel into it.
+            bed[k] = onTerrain[k] ? (shapesLandscape ? ground[k] : std::min(ground[k], channel)) : channel;
             fill[k] = surface[k];
         }
     } else if (shape == ShallowWaterShape::Lake) {
         // Basin inside the closed shoreline, deepening over shoreWidth.
-        std::vector<Math::Vec3> poly = SplinePolyline(c, position, true);
+        std::vector<Math::Vec3> poly = SplinePolyline(spline, position, true);
         const f32 surfaceY = position.y;
         const f32 shore = std::max(c.shoreWidth, 0.0f);
         std::vector<f32> dist;
@@ -347,12 +405,13 @@ void BuildShallowWaterBed(Scene& scene, Entity region, const FluidShallowWaterCo
                 }
                 const usize k = grid.Index(i, j);
                 if (!inside) {
-                    wall[k] = 1;
+                    if (shapesLandscape && onTerrain[k]) bed[k] = ground[k];
+                    else wall[k] = 1;
                     continue;
                 }
                 const f32 ramp = shore > 1e-4f ? std::min(dist[k] / shore, 1.0f) : 1.0f;
                 const f32 basin = surfaceY - depth * ramp;
-                bed[k] = onTerrain[k] ? std::min(ground[k], basin) : basin;
+                bed[k] = onTerrain[k] ? (shapesLandscape ? ground[k] : std::min(ground[k], basin)) : basin;
                 fill[k] = surfaceY;
             }
         }
@@ -482,11 +541,41 @@ void BuildShallowWaterBed(Scene& scene, Entity region, const FluidShallowWaterCo
     if (key) *key = ShallowWaterBedKey(scene, region, c, position, grid);
 }
 
+void MigrateLegacyShallowWaterSplines(Scene& scene) {
+    auto& reg = scene.Registry();
+    std::vector<Entity> legacy;
+    for (auto [e, c] : reg.view<FluidShallowWaterComponent>().each())
+        if (!c.splinePoints.empty()) legacy.push_back(e);
+    for (Entity e : legacy) {
+        auto& c = reg.get<FluidShallowWaterComponent>(e);
+        if (!reg.all_of<Spline::SplineComponent>(e)) {
+            Spline::SplineComponent spline;
+            spline.points = c.splinePoints;
+            spline.closed = c.shape == static_cast<u32>(ShallowWaterShape::Lake);
+            reg.emplace<Spline::SplineComponent>(e, std::move(spline));
+        }
+        c.splinePoints.clear();
+        c.generated = true;           // it was simulated before: keep it that way
+        c.affectLandscape = false;    // and leave its landscape as it was (opt in)
+    }
+}
+
+bool ShallowWaterBodyActive(const Scene& scene, Entity e, const FluidShallowWaterComponent& c) {
+    if (!c.enabled) return false;
+    const auto shape = static_cast<ShallowWaterShape>(c.shape);
+    if (shape == ShallowWaterShape::Rectangle) return true;
+    // River / lake: only once the user generated it from a finished spline.
+    const auto* spline = scene.Registry().try_get<const Spline::SplineComponent>(e);
+    return c.generated && spline && ShapeOf(c, spline) == shape;
+}
+
 void ShallowWaterService::Sync(Scene& scene, f32 seconds) {
     auto& reg = scene.Registry();
+    MigrateLegacyShallowWaterSplines(scene);
     std::vector<ShallowWaterRegion> next;
     for (auto [e, tf, c] : reg.view<const TransformComponent, FluidShallowWaterComponent>().each()) {
-        if (!c.enabled) continue;
+        if (!ShallowWaterBodyActive(scene, e, c)) continue;
+        const auto* spline = reg.try_get<const Spline::SplineComponent>(e);
         Hasher id;
         id.U(reinterpret_cast<uintptr_t>(&scene));
         id.U(static_cast<u64>(entt::to_integral(e)));
@@ -497,19 +586,61 @@ void ShallowWaterService::Sync(Scene& scene, f32 seconds) {
         region.entity = e;
         region.identity = id.value;
 
-        const ShallowWaterGrid grid = ShallowWaterGridFor(c, tf.position);
+        const ShallowWaterGrid grid = ShallowWaterGridFor(c, spline, tf.position);
+        const bool river = ShapeOf(c, spline) == ShallowWaterShape::River;
+        // The bed is rebuilt only when something it depends on changed.
+        const u64 bedKey = ShallowWaterBedKey(scene, e, c, tf.position, grid);
         Hasher reset;
         reset.U(grid.nx); reset.U(grid.nz); reset.F(grid.cellSize);
         reset.F(grid.origin.x); reset.F(grid.origin.y);
         reset.F(c.initialVelocity.x); reset.F(c.initialVelocity.y);
-        reset.U(ShallowWaterShapeKey(c, tf.position));
+        reset.U(ShallowWaterShapeKey(c, spline, tf.position));
+        // The water restarts only when the body itself changes (its shape,
+        // position, settings, Regenerate Water) - not when other objects move
+        // (they reshape the bed under the running water). A river that shapes
+        // the landscape also runs again once its own landscape edit was
+        // applied (after a point drag ends), not into the old ground.
+        reset.U(c.regenerate);
+        if (river && c.affectLandscape && c.generated) {
+            Hasher patch;
+            patch.Bytes(c.landscapePatch.data(), c.landscapePatch.size());
+            reset.U(patch.value);
+        }
         const bool resetChanged = reset.value != region.resetKey;
 
-        // The bed is rebuilt only when something it depends on changed.
-        const u64 bedKey = ShallowWaterBedKey(scene, e, c, tf.position, grid);
         std::vector<f32> fillLevel;
-        if (resetChanged || bedKey != region.bedKey || region.bed.size() != grid.Cells())
+        if (resetChanged || bedKey != region.bedKey || region.bed.size() != grid.Cells()) {
             BuildShallowWaterBed(scene, e, c, tf.position, grid, region.bed, nullptr, &fillLevel);
+            // Spline guide for the GPU (river / lake): the surface the spline
+            // asks for inside the shape; outside it (open terrain) the water
+            // drains; walls need nothing.
+            region.guide.clear();
+            if (ShapeOf(c, spline) != ShallowWaterShape::Rectangle && fillLevel.size() == grid.Cells()) {
+                f32 topFill = -1e30f;
+                for (const f32 f : fillLevel) topFill = std::max(topFill, f);
+                region.guide.resize(grid.Cells());
+                // A river flowing into a lake / the ocean: its cells there are
+                // sinks (the water leaves this region quickly and the lake
+                // gains it), so the two surfaces do not overlap or pile up.
+                const std::vector<LakeShape> lakes = river ? GatherLakes(scene, e) : std::vector<LakeShape>{};
+                f32 sea = 0.0f;
+                const bool hasSea = river && SeaLevel(scene, sea);
+                for (usize k = 0; k < grid.Cells(); ++k) {
+                    const bool inside = fillLevel[k] > -1e29f;
+                    const bool wall = !inside && region.bed[k] > topFill + 25.0f;
+                    f32 flag = (!inside && !wall) ? 1.0f : 0.0f;
+                    if (!wall && river) {
+                        const f32 x = grid.origin.x + static_cast<f32>(k % grid.nx) * grid.cellSize;
+                        const f32 z = grid.origin.y + static_cast<f32>(k / grid.nx) * grid.cellSize;
+                        bool sink = hasSea && region.bed[k] < sea - 0.05f;
+                        for (const LakeShape& lake : lakes)
+                            if (!sink && InsidePolygon(lake.poly, x, z)) sink = true;
+                        if (sink) flag = 2.0f;
+                    }
+                    region.guide[k] = {inside && flag < 1.5f ? fillLevel[k] : -1e30f, flag};
+                }
+            }
+        }
         region.bedKey = bedKey;
         region.grid = grid;
         if (resetChanged) {
@@ -520,15 +651,22 @@ void ShallowWaterService::Sync(Scene& scene, f32 seconds) {
             region.initialState.assign(grid.Cells(), Math::Vec4{0.0f, 0.0f, 0.0f, 0.0f});
             // Fill to the body's still surface (river: the spline; lake: the
             // actor's height; rectangle: floor + initialDepth). Obstacles
-            // above it stay dry.
+            // above it stay dry. A river instead starts dry and runs from its
+            // source down to its end: its inflow is boosted until it holds
+            // that volume (no collapsing wall of water after an edit).
+            f64 fillVolume = 0.0;
             for (u32 j = 0; j < grid.nz; ++j)
                 for (u32 i = 0; i < grid.nx; ++i) {
                     const usize k = grid.Index(i, j);
                     if (k >= fillLevel.size() || fillLevel[k] < -1e29f) continue;
                     const f32 hgt = std::max(fillLevel[k] - region.bed[k], 0.0f);
                     if (hgt <= ShallowWaterSolver::kDryDepth) continue;
+                    fillVolume += hgt;
+                    if (river) continue;
                     region.initialState[k] = {hgt, hgt * c.initialVelocity.x, hgt * c.initialVelocity.y, 0.0f};
                 }
+            region.primeVolume = river ? static_cast<f32>(fillVolume * grid.cellSize * grid.cellSize) : 0.0f;
+            region.primed = !river;
             region.maxWaveSpeed = ShallowWaterMaxWaveSpeed(region.initialState.data(), region.initialState.size());
             f64 vol = 0.0;
             for (const Math::Vec4& s : region.initialState) vol += s.x;
@@ -538,6 +676,12 @@ void ShallowWaterService::Sync(Scene& scene, f32 seconds) {
         region.params.manning = std::max(c.bedRoughness, 0.0f);
         region.params.openEdges = (c.openPosX ? kShallowEdgePosX : 0u) | (c.openNegX ? kShallowEdgeNegX : 0u) |
                                   (c.openPosZ ? kShallowEdgePosZ : 0u) | (c.openNegZ ? kShallowEdgeNegZ : 0u);
+        // A body on real (shaped) terrain: water that runs off the banks leaves
+        // the region instead of piling up against its border.
+        if (ShapeOf(c, spline) != ShallowWaterShape::Rectangle && c.affectLandscape && c.generated)
+            region.params.openEdges = kShallowEdgePosX | kShallowEdgeNegX | kShallowEdgePosZ | kShallowEdgeNegZ;
+        region.matchSplineRate = std::max(c.matchSplineRate, 0.0f);
+        region.removeOutsideRate = std::max(c.removeOutsideRate, 0.0f);
         region.surfaceMaterial = c.surfaceMaterial;
         region.foamAmount = std::max(c.foamAmount, 0.0f);
         region.foamColor = c.foamColor;
@@ -551,10 +695,11 @@ void ShallowWaterService::Sync(Scene& scene, f32 seconds) {
         auto inside = [&](const Math::Vec3& p) { return p.x >= minX && p.x <= maxX && p.z >= minZ && p.z <= maxZ; };
         // River: its flow enters at the first spline point (moving along the
         // spline) and leaves at the last.
-        if (ShapeOf(c) == ShallowWaterShape::River && c.riverFlow > 0.0f) {
-            const Math::Vec3 a = tf.position + c.splinePoints.front();
-            const Math::Vec3 a1 = tf.position + c.splinePoints[1];
-            const Math::Vec3 b = tf.position + c.splinePoints.back();
+        if (!region.primed && region.volume >= 0.9f * region.primeVolume) region.primed = true;
+        if (river && (c.riverFlow > 0.0f || !region.primed)) {
+            const Math::Vec3 a = tf.position + spline->points.front();
+            const Math::Vec3 a1 = tf.position + spline->points[1];
+            const Math::Vec3 b = tf.position + spline->points.back();
             const f32 hw = 0.5f * std::max(c.width, 0.2f);
             Math::Vec2 dir{a1.x - a.x, a1.z - a.z};
             const f32 len = std::sqrt(dir.x * dir.x + dir.y * dir.y);
@@ -562,17 +707,35 @@ void ShallowWaterService::Sync(Scene& scene, f32 seconds) {
             ShallowWaterSource in;
             in.centre = {a.x, a.z};
             in.halfExtents = {std::max(0.5f * hw, dx), std::max(0.5f * hw, dx)};
-            in.rate = c.riverFlow;
-            const f32 speed = std::clamp(c.riverFlow / std::max(c.width * std::max(c.depth, 0.2f), 0.05f), 0.2f, 4.0f);
+            // Priming: fill the channel in about kPrimeSeconds, then the
+            // river's own flow.
+            // The boost never exceeds what the channel carries at a brisk
+            // 1.5 m/s, so priming does not flood the banks.
+            constexpr f32 kPrimeSeconds = 40.0f;
+            const f32 capacity = std::max(c.width, 0.2f) * std::max(c.depth, 0.2f) * 0.5f * 1.5f;
+            const f32 boost = region.primed ? 0.0f : std::min(region.primeVolume / kPrimeSeconds, capacity);
+            in.rate = std::max(c.riverFlow, 0.0f) + boost;
+            const f32 speed = std::clamp(in.rate / std::max(c.width * std::max(c.depth, 0.2f), 0.05f), 0.2f, 2.5f);
             in.velocity = {dir.x * speed, dir.y * speed};
             in.axis = dir;
             region.sources.push_back(in);
             ShallowWaterSource out;
             out.centre = {b.x, b.z};
-            out.halfExtents = {std::max(0.6f * hw, dx), std::max(0.6f * hw, dx)};
-            out.rate = 6.0f;
+            // The end takes the whole channel width, so water does not pile
+            // up and spill where the river stops.
+            const Math::Vec3 b0 = tf.position + spline->points[spline->points.size() - 2];
+            Math::Vec2 endDir{b.x - b0.x, b.z - b0.z};
+            const f32 endLen = std::sqrt(endDir.x * endDir.x + endDir.y * endDir.y);
+            endDir = endLen > 1e-4f ? Math::Vec2{endDir.x / endLen, endDir.y / endLen} : Math::Vec2{1.0f, 0.0f};
+            out.halfExtents = {std::max(hw, dx), std::max(hw, dx)};
+            out.axis = endDir;
+            out.rate = 10.0f;
             out.drain = true;
             region.sources.push_back(out);
+            region.mouth = {b.x, b.z};
+            region.mouthDir = endDir;
+            region.mouthHalfWidth = hw;
+            region.mouthFlow = std::max(c.riverFlow, 0.0f);
         }
         for (auto [se, stf, em] : reg.view<const TransformComponent, const FluidEmitterComponent>().each()) {
             if (!em.enabled || em.flowRate <= 0.0f || !inside(stf.position)) continue;
@@ -592,7 +755,212 @@ void ShallowWaterService::Sync(Scene& scene, f32 seconds) {
         }
         next.push_back(std::move(region));
     }
+    // Rivers ending in a lake feed it: the lake gains the river's flow where
+    // the river enters (the river's own water there drains as a sink).
+    for (ShallowWaterRegion& riverRegion : next) {
+        if (riverRegion.mouthFlow <= 0.0f) continue;
+        const std::vector<LakeShape> lakes = GatherLakes(scene, riverRegion.entity);
+        for (ShallowWaterRegion& lakeRegion : next) {
+            if (&lakeRegion == &riverRegion) continue;
+            bool feeds = false;
+            for (const LakeShape& lake : lakes)
+                if (lake.entity == lakeRegion.entity && InsidePolygon(lake.poly, riverRegion.mouth.x, riverRegion.mouth.y))
+                    feeds = true;
+            if (!feeds) continue;
+            ShallowWaterSource in;
+            in.centre = riverRegion.mouth;
+            const f32 half = std::max(riverRegion.mouthHalfWidth, lakeRegion.grid.cellSize);
+            in.halfExtents = {half, half};
+            in.axis = riverRegion.mouthDir;
+            in.rate = riverRegion.mouthFlow;
+            in.velocity = riverRegion.mouthDir * 0.5f;
+            lakeRegion.sources.push_back(in);
+        }
+    }
     m_regions = std::move(next);
+}
+
+// ---- Landscape shaping ----
+namespace {
+
+struct LandscapeFrame {
+    Terrain::TerrainConfig config;
+    Math::Mat4 localFromWorld;
+    f32 scaleXZ = 1.0f;  // world metres per local metre (horizontal)
+    f32 scaleY = 1.0f;   // world metres per local metre (vertical)
+};
+
+LandscapeFrame FrameOf(const LandscapeComponent& land, const Math::Mat4& landscapeWorld) {
+    LandscapeFrame f;
+    f.config = Terrain::TerrainConfig{land.sectionSize, land.componentsX, land.componentsY, land.quadSize,
+                                      land.heightScale};
+    f.localFromWorld = Math::Inverse(landscapeWorld);
+    auto length = [](f32 x, f32 y, f32 z) { return std::sqrt(x * x + y * y + z * z); };
+    const f32 sx = length(landscapeWorld.m[0], landscapeWorld.m[1], landscapeWorld.m[2]);
+    const f32 sz = length(landscapeWorld.m[8], landscapeWorld.m[9], landscapeWorld.m[10]);
+    f.scaleXZ = std::max(0.5f * (sx + sz), 1e-4f);
+    f.scaleY = std::max(length(landscapeWorld.m[4], landscapeWorld.m[5], landscapeWorld.m[6]), 1e-4f);
+    return f;
+}
+
+// The body's spline in landscape-local space (heights included), closed for lakes.
+std::vector<Math::Vec3> LocalPolyline(const FluidShallowWaterComponent& c, const Spline::SplineComponent& spline,
+                                      const Math::Vec3& position, const LandscapeFrame& f, bool& lake) {
+    lake = c.shape == static_cast<u32>(ShallowWaterShape::Lake);
+    std::vector<Math::Vec3> poly = SplinePolyline(&spline, position, lake);
+    // A lake's surface is the actor's height (as its water).
+    if (lake)
+        for (Math::Vec3& p : poly) p.y = position.y;
+    for (Math::Vec3& p : poly) p = TransformPoint(f.localFromWorld, p);
+    return poly;
+}
+
+f32 Smooth01(f32 t) {
+    t = std::clamp(t, 0.0f, 1.0f);
+    return t * t * (3.0f - 2.0f * t);
+}
+
+}  // namespace
+
+bool ShallowWaterLandscapeRect(const FluidShallowWaterComponent& c, const Spline::SplineComponent& spline,
+                               const Math::Vec3& position, const LandscapeComponent& land,
+                               const Math::Mat4& landscapeWorld, WaterLandscapeRect& rect) {
+    rect = {};
+    const ShallowWaterShape shape = ShapeOf(c, &spline);
+    if (shape == ShallowWaterShape::Rectangle) return false;
+    const LandscapeFrame f = FrameOf(land, landscapeWorld);
+    if (f.config.VertsX() < 2 || f.config.VertsY() < 2 || f.config.quadSize <= 0.0f) return false;
+    bool lake = false;
+    const std::vector<Math::Vec3> poly = LocalPolyline(c, spline, position, f, lake);
+    if (poly.size() < 2) return false;
+    const f32 reach = (lake ? 0.0f : 0.5f * std::max(c.width, 0.2f)) / f.scaleXZ +
+                      std::max(c.bankFalloff, 0.0f) / f.scaleXZ + f.config.quadSize;
+    f32 x0 = 1e30f, x1 = -1e30f, z0 = 1e30f, z1 = -1e30f;
+    for (const Math::Vec3& p : poly) {
+        x0 = std::min(x0, p.x); x1 = std::max(x1, p.x);
+        z0 = std::min(z0, p.z); z1 = std::max(z1, p.z);
+    }
+    const f32 halfX = f.config.ExtentX() * 0.5f, halfZ = f.config.ExtentY() * 0.5f, q = f.config.quadSize;
+    const i64 i0 = std::max<i64>(0, static_cast<i64>(std::floor((x0 - reach + halfX) / q)));
+    const i64 i1 = std::min<i64>(f.config.VertsX() - 1, static_cast<i64>(std::ceil((x1 + reach + halfX) / q)));
+    const i64 j0 = std::max<i64>(0, static_cast<i64>(std::floor((z0 - reach + halfZ) / q)));
+    const i64 j1 = std::min<i64>(f.config.VertsY() - 1, static_cast<i64>(std::ceil((z1 + reach + halfZ) / q)));
+    if (i1 < i0 || j1 < j0) return false;
+    rect = {static_cast<u32>(i0), static_cast<u32>(j0), static_cast<u32>(i1 - i0 + 1), static_cast<u32>(j1 - j0 + 1)};
+    return true;
+}
+
+void ShapeLandscapeForWaterBody(const FluidShallowWaterComponent& c, const Spline::SplineComponent& spline,
+                                const Math::Vec3& position, const LandscapeComponent& land,
+                                const Math::Mat4& landscapeWorld, const WaterLandscapeRect& rect,
+                                std::vector<u16>& heights) {
+    if (heights.size() != rect.Count() || rect.Count() == 0) return;
+    const LandscapeFrame f = FrameOf(land, landscapeWorld);
+    bool lake = false;
+    const std::vector<Math::Vec3> poly = LocalPolyline(c, spline, position, f, lake);
+    if (poly.size() < 2) return;
+    const f32 mid = static_cast<f32>(Terrain::kHeightMidpoint);
+    const f32 heightScale = std::max(f.config.heightScale, 1e-3f);
+    auto toLocal = [&](u16 raw) { return (static_cast<f32>(raw) - mid) / mid * heightScale; };
+    auto toRaw = [&](f32 y) {
+        return static_cast<u16>(std::clamp(std::round(mid + y / heightScale * mid), 0.0f, 65535.0f));
+    };
+    // Sizes in landscape-local metres.
+    const f32 hw = 0.5f * std::max(c.width, 0.2f) / f.scaleXZ;
+    const f32 depth = std::max(c.depth, 0.0f) / f.scaleY;
+    const f32 bank = std::max(c.bankFalloff, 0.0f) / f.scaleXZ;
+    const f32 shore = std::max(c.shoreWidth, 0.0f) / f.scaleXZ;
+    // Banks stand clearly above the water (a third of the depth, at least
+    // 0.3 m), so a river at its spline level does not spill over them.
+    const f32 freeboard = std::min(std::max(0.3f / f.scaleY, 0.35f * depth), depth);
+    const usize segs = lake ? poly.size() : poly.size() - 1;
+    const f32 halfX = f.config.ExtentX() * 0.5f, halfZ = f.config.ExtentY() * 0.5f, q = f.config.quadSize;
+
+    for (u32 j = 0; j < rect.h; ++j) {
+        const f32 z = static_cast<f32>(rect.z0 + j) * q - halfZ;
+        for (u32 i = 0; i < rect.w; ++i) {
+            const f32 x = static_cast<f32>(rect.x0 + i) * q - halfX;
+            // Nearest point of the spline (xz) and its height.
+            f32 best = 1e30f, surface = poly.front().y;
+            for (usize s = 0; s < segs; ++s) {
+                const Math::Vec3& a = poly[s];
+                const Math::Vec3& b = poly[(s + 1) % poly.size()];
+                const f32 ex = b.x - a.x, ez = b.z - a.z, len2 = ex * ex + ez * ez;
+                const f32 px = x - a.x, pz = z - a.z;
+                const f32 t = len2 > 1e-12f ? std::clamp((px * ex + pz * ez) / len2, 0.0f, 1.0f) : 0.0f;
+                const f32 qx = px - t * ex, qz = pz - t * ez;
+                const f32 d2 = qx * qx + qz * qz;
+                if (d2 < best) {
+                    best = d2;
+                    surface = a.y + t * (b.y - a.y);
+                }
+            }
+            const f32 d = std::sqrt(best);
+            u16& raw = heights[static_cast<usize>(j) * rect.w + i];
+            const f32 original = toLocal(raw);
+            f32 target = original;
+            if (!lake) {
+                if (d <= hw) {
+                    const f32 r = d / hw;  // channel: parabolic, bottom `depth` under the surface
+                    target = surface + freeboard - (depth + freeboard) * (1.0f - r * r);
+                } else if (bank > 1e-5f && d < hw + bank) {
+                    target = surface + freeboard + (original - surface - freeboard) * Smooth01((d - hw) / bank);
+                } else {
+                    continue;
+                }
+            } else {
+                bool inside = false;  // even-odd rule
+                for (usize s = 0, t = poly.size() - 1; s < poly.size(); t = s++) {
+                    const Math::Vec3& a = poly[s];
+                    const Math::Vec3& b = poly[t];
+                    if ((a.z > z) != (b.z > z) && x < (b.x - a.x) * (z - a.z) / (b.z - a.z) + a.x) inside = !inside;
+                }
+                if (inside) {
+                    const f32 ramp = shore > 1e-4f ? std::min(d / shore, 1.0f) : 1.0f;
+                    target = surface + freeboard - (depth + freeboard) * ramp;
+                } else if (bank > 1e-5f && d < bank) {
+                    target = surface + freeboard + (original - surface - freeboard) * Smooth01(d / bank);
+                } else {
+                    continue;
+                }
+            }
+            raw = toRaw(target);
+        }
+    }
+}
+
+std::string EncodeWaterLandscapePatch(u32 landscapeId, const WaterLandscapeRect& rect, const std::vector<u16>& original) {
+    if (rect.Count() == 0 || original.size() != rect.Count()) return {};
+    return std::to_string(landscapeId) + "," + std::to_string(rect.x0) + "," + std::to_string(rect.z0) + "," +
+           std::to_string(rect.w) + "," + std::to_string(rect.h) + ";" + Terrain::TerrainIO::EncodeHeights(original);
+}
+
+bool DecodeWaterLandscapePatch(const std::string& patch, u32& landscapeId, WaterLandscapeRect& rect,
+                               std::vector<u16>& original) {
+    const usize semi = patch.find(';');
+    if (semi == std::string::npos) return false;
+    u32 v[5] = {};
+    usize at = 0;
+    for (int k = 0; k < 5; ++k) {
+        const usize end = k < 4 ? patch.find(',', at) : semi;
+        if (end == std::string::npos || end > semi || end == at) return false;
+        u64 value = 0;
+        for (usize i = at; i < end; ++i) {
+            if (patch[i] < '0' || patch[i] > '9') return false;
+            value = value * 10 + static_cast<u64>(patch[i] - '0');
+            if (value > 0xFFFFFFFFull) return false;
+        }
+        v[k] = static_cast<u32>(value);
+        at = end + 1;
+    }
+    WaterLandscapeRect r{v[1], v[2], v[3], v[4]};
+    if (r.Count() == 0) return false;
+    auto heights = Terrain::TerrainIO::DecodeHeights(patch.substr(semi + 1), r.Count());
+    if (!heights) return false;
+    landscapeId = v[0];
+    rect = r;
+    original = std::move(*heights);
+    return true;
 }
 
 void ShallowWaterService::SetReadback(u64 identity, u64 resetKey, const Math::Vec4* state, usize count) {

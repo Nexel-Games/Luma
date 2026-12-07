@@ -64,7 +64,14 @@ template <> const TypeInfo<Fluid::FluidShallowWaterComponent>& GetTypeInfo<Fluid
         using C = Fluid::FluidShallowWaterComponent;
         b.Property("enabled", &C::enabled).Category("Shallow Water");
         b.Property("shape", &C::shape).Category("Shape").Enum({"Rectangle", "River", "Lake"}).Tooltip("River: open spline with a carved channel. Lake: closed spline shoreline with a basin. Rectangle: Size.");
-        b.Property("splinePoints", &C::splinePoints).Category("Shape").DisplayName("Spline Points").Tooltip("Relative to the actor. River: along the water surface, upstream first. Lake: the shoreline (its height is the actor's).");
+        b.Property("splinePoints", &C::splinePoints).Category("Shape").Hidden();
+        b.Property("generated", &C::generated).Category("Shape").Hidden();
+        b.Property("affectLandscape", &C::affectLandscape).Category("Landscape").DisplayName("Shape Landscape").Tooltip("The spline shapes the landscape under it: raising the spline raises the terrain, lowering it digs the channel / basin in.");
+        b.Property("bankFalloff", &C::bankFalloff).Category("Landscape").DisplayName("Bank Falloff (m)").Range(0.0, 200.0).Tooltip("Distance over which the shaped terrain blends back into the landscape.");
+        b.Property("landscapePatch", &C::landscapePatch).Category("Landscape").Hidden();
+        b.Property("regenerate", &C::regenerate).Category("Shallow Water").Hidden();
+        b.Property("matchSplineRate", &C::matchSplineRate).Category("Shape").DisplayName("Match Spline (1/s)").Range(0.0, 10.0).Tooltip("River / lake: how fast the running water settles to the level its spline sets (0 = free).");
+        b.Property("removeOutsideRate", &C::removeOutsideRate).Category("Shape").DisplayName("Drain Outside Shape (1/s)").Range(0.0, 50.0).Tooltip("River / lake: water that spills out of its shape onto the terrain drains away at this rate (0 = it stays).");
         b.Property("width", &C::width).Category("Shape").DisplayName("River Width (m)").Range(0.2, 500.0);
         b.Property("depth", &C::depth).Category("Shape").DisplayName("Depth (m)").Range(0.0, 200.0).Tooltip("River channel / lake basin depth below the water surface.");
         b.Property("shoreWidth", &C::shoreWidth).Category("Shape").DisplayName("Shore Width (m)").Range(0.0, 500.0).Tooltip("Lake: distance from the shoreline to full depth.");

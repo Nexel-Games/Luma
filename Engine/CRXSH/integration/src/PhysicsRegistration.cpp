@@ -42,6 +42,10 @@ RegistrationSet RegisterCrxshPhysics(ComponentRegistry& components, SceneSystemR
     set.Add(components.Register<CapsuleColliderComponent>(PhysicsComponent(
         "CapsuleCollider", "Capsule Collider", "A capsule collision shape for physics.",
         "Cylinder")));
+    set.Add(components.Register<TerrainColliderComponent>(PhysicsComponent(
+        "TerrainCollider", "Terrain Collider",
+        "Collision for the landscape on this actor: objects rest on and collide with the terrain.",
+        "Landscape")));
     set.Add(components.Register<JointComponent>(PhysicsComponent(
         "Joint", "Physics Joint",
         "Constrains this body to another body or the world (distance, hinge, slider, ball-socket).",

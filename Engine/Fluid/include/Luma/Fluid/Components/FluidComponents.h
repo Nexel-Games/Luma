@@ -84,14 +84,17 @@ struct FluidBuoyancyComponent {
 };
 
 // Shallow water: a water body of depth-averaged water simulated on the GPU
-// (shallow-water equations) and drawn as particle fluid - rivers, lakes,
-// ponds, floods, dam breaks. Its shape is a spline (River: open spline with a
-// carved channel; Lake: closed spline with a basin) or a plain rectangle.
-// The bed is the landscape under it (or the floor at the entity's height),
-// shaped by the spline and raised by the static colliders inside it (rocks,
-// banks, dams), so water flows downhill and around obstacles. Water Sources /
-// Drains add and remove water; floating bodies ride the current and drag the
-// water. Spline points are relative to the entity (its rotation is ignored).
+// (shallow-water equations) and drawn as a surface with ocean-style optics -
+// rivers, lakes, ponds, floods, dam breaks. A river / lake takes its shape
+// from the SplineComponent on the same actor, which the user places by
+// clicking in the viewport ("Create New River / Lake Body"), then "Generate
+// Water Body" turns on the water (and, with affectLandscape, carves the
+// landscape under the spline: raising the spline raises the terrain, lowering
+// it digs in). A rectangle needs no spline. The bed is the landscape under the
+// body (or the floor at the entity's height), shaped by the spline and raised
+// by the static colliders inside it (rocks, banks, dams), so water flows
+// downhill and around obstacles. Water Sources / Drains add and remove water;
+// floating bodies ride the current and drag the water.
 enum class ShallowWaterShape : u32 { Rectangle = 0, River = 1, Lake = 2 };
 
 struct FluidShallowWaterComponent {
@@ -99,8 +102,19 @@ struct FluidShallowWaterComponent {
     u32 shape = static_cast<u32>(ShallowWaterShape::River);
     // River: the spline runs along the water surface, upstream first. Lake:
     // the closed spline is the shoreline at the entity's height (the surface).
-    std::vector<Math::Vec3> splinePoints{{-12.0f, 0.4f, 0.0f}, {-4.0f, 0.2f, 3.0f}, {4.0f, 0.0f, -2.0f},
-                                         {12.0f, -0.2f, 1.0f}};
+    // Legacy: points saved on the component before SplineComponent existed;
+    // moved onto the actor's SplineComponent on load (always empty after).
+    std::vector<Math::Vec3> splinePoints;
+    bool generated = false;              // river / lake: the water body was generated from its spline
+    bool affectLandscape = true;         // carve / raise the landscape along the spline
+    f32 bankFalloff = 6.0f;              // m over which the shaped terrain blends back into the landscape
+    // Landscape heights this body replaced (restored before re-shaping and
+    // when the body is removed): "landscapeEntityId,x0,z0,w,h;" + encoded u16
+    // heights (Terrain::TerrainIO). Empty = the landscape is untouched.
+    std::string landscapePatch;
+    u32 regenerate = 0;                  // bumped by "Regenerate Water": restarts the simulation
+    f32 matchSplineRate = 0.5f;          // 1/s: running water relaxes to the level its spline sets
+    f32 removeOutsideRate = 0.5f;        // 1/s: water that spilled outside the shape drains away
     f32 width = 5.0f;                    // river channel width (m)
     f32 depth = 1.2f;                    // river channel / lake basin depth below the surface (m)
     f32 shoreWidth = 3.0f;               // lake: distance from the shore to full depth (m)

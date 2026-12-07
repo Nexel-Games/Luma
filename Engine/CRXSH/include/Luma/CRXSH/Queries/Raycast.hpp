@@ -44,6 +44,12 @@ public:
         const Ray& ray, const Collision::BoxShape& box,
         const Math::Transform& transform, RaycastHit& outHit);
 
+    // Terrain: marches the ray through the heightfield's box and refines the
+    // first crossing of the surface. A ray starting under it hits at 0.
+    static bool intersectHeightfield(
+        const Ray& ray, const Collision::HeightfieldShape& heightfield,
+        const Math::Transform& transform, RaycastHit& outHit);
+
     static bool intersectCollider(
         const Ray& ray, const Collision::ColliderDesc& collider,
         const Math::Transform& transform, RaycastHit& outHit);

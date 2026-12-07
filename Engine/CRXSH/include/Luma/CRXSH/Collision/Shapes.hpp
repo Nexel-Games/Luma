@@ -5,6 +5,8 @@
 #include <Luma/CRXSH/Math/Vec3.hpp>
 #include <Luma/CRXSH/Math/Transform.hpp>
 #include <Luma/CRXSH/Math/AABB.hpp>
+#include <algorithm>
+#include <cmath>
 #include <variant>
 #include <vector>
 #include <memory>
@@ -16,7 +18,8 @@ enum class ShapeType : uint8_t {
     Box,
     Plane,
     Capsule,
-    Compound
+    Compound,
+    Heightfield
 };
 
 struct SphereShape {
@@ -57,9 +60,69 @@ struct CapsuleShape {
     }
 };
 
+// Regular grid of heights (terrain), static only. Local frame: centred on the
+// origin in x / z (x in [-extentX/2, extentX/2]), heights along +y. The
+// surface between samples is bilinear, as the engine's terrain samples it.
+// Everything below the surface is solid.
+struct HeightfieldData {
+    uint32_t samplesX{0};
+    uint32_t samplesZ{0};
+    Real spacingX{1.0f};
+    Real spacingZ{1.0f};
+    std::vector<Real> heights;  // samplesX * samplesZ, row-major (z * samplesX + x)
+    Real minHeight{0.0f};
+    Real maxHeight{0.0f};
+
+    [[nodiscard]] bool valid() const noexcept {
+        return samplesX >= 2 && samplesZ >= 2 && heights.size() == static_cast<size_t>(samplesX) * samplesZ;
+    }
+    [[nodiscard]] Real extentX() const noexcept { return static_cast<Real>(samplesX - 1) * spacingX; }
+    [[nodiscard]] Real extentZ() const noexcept { return static_cast<Real>(samplesZ - 1) * spacingZ; }
+    [[nodiscard]] Real at(uint32_t x, uint32_t z) const noexcept {
+        return heights[static_cast<size_t>(z) * samplesX + x];
+    }
+    void updateBounds() noexcept {
+        if (heights.empty()) { minHeight = maxHeight = 0.0f; return; }
+        const auto [lo, hi] = std::minmax_element(heights.begin(), heights.end());
+        minHeight = *lo;
+        maxHeight = *hi;
+    }
+    // Surface height and (unit) normal at local (x, z); false outside the grid.
+    bool sample(Real x, Real z, Real& height, Math::Vec3& normal) const noexcept {
+        if (!valid()) return false;
+        const Real gx = (x + extentX() * 0.5f) / spacingX;
+        const Real gz = (z + extentZ() * 0.5f) / spacingZ;
+        const Real maxX = static_cast<Real>(samplesX - 1), maxZ = static_cast<Real>(samplesZ - 1);
+        if (!(gx >= 0.0f && gx <= maxX && gz >= 0.0f && gz <= maxZ)) return false;
+        const uint32_t x0 = std::min(static_cast<uint32_t>(gx), samplesX - 2);
+        const uint32_t z0 = std::min(static_cast<uint32_t>(gz), samplesZ - 2);
+        const Real fx = gx - static_cast<Real>(x0), fz = gz - static_cast<Real>(z0);
+        const Real h00 = at(x0, z0), h10 = at(x0 + 1, z0), h01 = at(x0, z0 + 1), h11 = at(x0 + 1, z0 + 1);
+        height = (h00 * (1.0f - fx) + h10 * fx) * (1.0f - fz) + (h01 * (1.0f - fx) + h11 * fx) * fz;
+        const Real dhdx = ((h10 - h00) * (1.0f - fz) + (h11 - h01) * fz) / spacingX;
+        const Real dhdz = ((h01 - h00) * (1.0f - fx) + (h11 - h10) * fx) / spacingZ;
+        normal = Math::Vec3{-dhdx, 1.0f, -dhdz}.safeNormalize(Math::Vec3::unitY());
+        return true;
+    }
+};
+
+struct HeightfieldShape {
+    std::shared_ptr<const HeightfieldData> data;
+
+    [[nodiscard]] Math::AABB computeLocalAABB() const noexcept {
+        if (!data || !data->valid()) return Math::AABB{Math::Vec3{0.0f}, Math::Vec3{0.0f}};
+        const Real hx = data->extentX() * 0.5f, hz = data->extentZ() * 0.5f;
+        // Everything under the surface is solid: extend the box downwards so
+        // bodies that tunnel below are still found and pushed back up.
+        const Real below = std::max(Real(10.0f), (data->maxHeight - data->minHeight));
+        return Math::AABB{Math::Vec3{-hx, data->minHeight - below, -hz}, Math::Vec3{hx, data->maxHeight, hz}};
+    }
+};
+
 struct CompoundShape;
 
-using ShapeData = std::variant<SphereShape, BoxShape, PlaneShape, CapsuleShape, std::shared_ptr<CompoundShape>>;
+using ShapeData = std::variant<SphereShape, BoxShape, PlaneShape, CapsuleShape, std::shared_ptr<CompoundShape>,
+                               HeightfieldShape>;
 
 struct CompoundChild {
     ShapeData shape{SphereShape{0.5f}};
@@ -82,6 +145,8 @@ struct CompoundShape {
                 childAABB = std::get<PlaneShape>(child.shape).computeLocalAABB();
             } else if (std::holds_alternative<CapsuleShape>(child.shape)) {
                 childAABB = std::get<CapsuleShape>(child.shape).computeLocalAABB();
+            } else if (std::holds_alternative<HeightfieldShape>(child.shape)) {
+                childAABB = std::get<HeightfieldShape>(child.shape).computeLocalAABB();
             }
             combined.encapsulate(childAABB.transformed(child.localTransform));
         }
@@ -116,6 +181,8 @@ struct ColliderDesc {
             if (comp) {
                 localAABB = comp->computeLocalAABB();
             }
+        } else if (std::holds_alternative<HeightfieldShape>(shape)) {
+            localAABB = std::get<HeightfieldShape>(shape).computeLocalAABB();
         }
         return localAABB.transformed(combined);
     }
