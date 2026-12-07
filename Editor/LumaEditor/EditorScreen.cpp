@@ -2988,6 +2988,77 @@ void EditorScreen::OpenRigBuilder() {
     m_windows.Open(std::move(desc), m_windowWorkArea);
 }
 
+void EditorScreen::DrawProMeshTools(Slate::Context& ui, const Rect& body,
+                                    Editor::Panels::PanelContext& ctx) {
+    RefreshProMeshPanel();
+    m_proMeshPanel.Draw(ui, body, ctx);
+    int slot = -1;
+    std::string path;
+    if (m_proMeshPanel.ConsumeCreatePrimitive()) {
+        CreateProMeshPrimitive(m_proMeshPanel.PrimitiveKindSel(),
+                               m_proMeshPanel.PrimitiveSettings());
+    }
+    if (m_proMeshPanel.ConsumeApplyTool()) ApplyProMeshTool();
+    if (m_proMeshPanel.ConsumeSelectAll()) ProMeshSelectAll();
+    if (m_proMeshPanel.ConsumeClearSelection()) ProMeshClearSelection();
+    if (m_proMeshPanel.ConsumeConvertToStaticMesh()) ProMeshConvertToStaticMesh();
+    if (m_proMeshPanel.ConsumeAddMaterialSlot()) ProMeshAddMaterialSlot();
+    if (m_proMeshPanel.ConsumeRemoveMaterialSlot(slot)) ProMeshRemoveMaterialSlot(slot);
+    if (m_proMeshPanel.ConsumeAssignMaterialSlot(slot)) ProMeshAssignMaterialSlot(slot);
+    if (m_proMeshPanel.ConsumeSetMaterialPath(slot, path)) ProMeshSetMaterialPath(slot, path);
+}
+
+void EditorScreen::OpenProMeshWindow() {
+    const std::string id = "promesh-window";
+    // Entering ProMesh mode drives the shared viewport's picking / gizmo against
+    // the editable geometry and sets up the modelling target + overlays.
+    SetLevelMode(LevelMode::ProMesh);
+    if (m_windows.Has(id)) {
+        m_windows.Focus(id);
+        return;
+    }
+
+    // Every panel body draws an existing editor panel through the shared panel
+    // context, so the workspace operates on the live scene. The viewport is the
+    // level-editor viewport itself (the mirror): because the main dock is not
+    // drawn while this window is the active docked tab, the shared ViewportPanel
+    // is drawn only here, and main.cpp sizes the scene render to its rect.
+    m_proMeshWindow.drawViewport = [this](Slate::Context& ui, const Rect& r) {
+        auto ctx = BuildPanelContext();
+        m_viewportPanel.Draw(ui, r, ctx);
+    };
+    m_proMeshWindow.drawTools = [this](Slate::Context& ui, const Rect& r) {
+        auto ctx = BuildPanelContext();
+        DrawProMeshTools(ui, r, ctx);
+    };
+    m_proMeshWindow.drawOutliner = [this](Slate::Context& ui, const Rect& r) {
+        auto ctx = BuildPanelContext();
+        m_outlinerPanel.Draw(ui, r, ctx);
+    };
+    m_proMeshWindow.drawInspector = [this](Slate::Context& ui, const Rect& r) {
+        auto ctx = BuildPanelContext();
+        m_inspectorPanel.Draw(ui, r, ctx);
+    };
+    // Reset the property-edit frame so a stale snapshot from the last Home frame
+    // cannot push a bogus undo while this window owns the editor surface.
+    m_proMeshWindow.beginFrame = [this] { BeginPropertyEditFrame(); };
+    m_proMeshWindow.iconViewport = m_icons.tabViewport;
+    m_proMeshWindow.iconOutliner = m_icons.tabOutliner;
+    m_proMeshWindow.iconInspector = m_icons.tabDetails;
+
+    Editor::AssetWindowDesc desc;
+    desc.id = id;
+    desc.title = "ProMesh";
+    desc.icon = m_icons.tabViewport;
+    desc.draw = [this](Slate::Context& ui, const Rect& area) { m_proMeshWindow.Draw(ui, area); };
+    desc.requestClose = [] { return true; };
+    desc.onClosed = [this] {
+        if (m_levelMode == LevelMode::ProMesh) SetLevelMode(LevelMode::Selection);
+    };
+    m_windows.Open(std::move(desc), m_windowWorkArea);
+    m_windows.Dock(id);  // start as the active docked workspace, not floating
+}
+
 std::optional<std::filesystem::path> EditorScreen::PrefabFile(const std::string& prefab) const {
     return m_assetPaths.ToFile(prefab, {"lprefab"});
 }
@@ -7100,25 +7171,7 @@ void EditorScreen::RegisterEditorUi() {
             "Modelling tools for the editable ProMesh actor.", "outliner", Slate::DockDir::Left,
             0.22f,
             [this](Slate::Context& c, const Rect& r, Editor::Panels::PanelContext& ctx) {
-                RefreshProMeshPanel();
-                m_proMeshPanel.Draw(c, r, ctx);
-                int slot = -1;
-                std::string path;
-                if (m_proMeshPanel.ConsumeCreatePrimitive()) {
-                    CreateProMeshPrimitive(m_proMeshPanel.PrimitiveKindSel(),
-                                           m_proMeshPanel.PrimitiveSettings());
-                }
-                if (m_proMeshPanel.ConsumeApplyTool()) ApplyProMeshTool();
-                if (m_proMeshPanel.ConsumeSelectAll()) ProMeshSelectAll();
-                if (m_proMeshPanel.ConsumeClearSelection()) ProMeshClearSelection();
-                if (m_proMeshPanel.ConsumeConvertToStaticMesh()) ProMeshConvertToStaticMesh();
-                if (m_proMeshPanel.ConsumeAddMaterialSlot()) ProMeshAddMaterialSlot();
-                if (m_proMeshPanel.ConsumeRemoveMaterialSlot(slot))
-                    ProMeshRemoveMaterialSlot(slot);
-                if (m_proMeshPanel.ConsumeAssignMaterialSlot(slot))
-                    ProMeshAssignMaterialSlot(slot);
-                if (m_proMeshPanel.ConsumeSetMaterialPath(slot, path))
-                    ProMeshSetMaterialPath(slot, path);
+                DrawProMeshTools(c, r, ctx);
             });
         proMesh.openByDefault = false;
         reg.Add(panels.Register(std::move(proMesh)));
@@ -8029,11 +8082,15 @@ void EditorScreen::Draw(Slate::Context& ui, f32 width, f32 height) {
         landscape.shortcut = "Shift+2";
         modeMenu.AddEntry("Landscape", Slate::Icon::Plane,
                           [this] { SetLevelMode(LevelMode::Landscape); }, landscape);
+        modeMenu.EndSection();
+        // ProMesh is no longer a level sub-mode: it is its own dockable
+        // workspace window (opened below), so it leaves the mode dropdown.
+        modeMenu.BeginSection("Modelling");
         Slate::MenuEntryOptions proMesh;
-        proMesh.checked = m_levelMode == LevelMode::ProMesh;
+        proMesh.checked = m_windows.Has("promesh-window");
         proMesh.shortcut = "Shift+3";
-        modeMenu.AddEntry("ProMesh", Slate::Icon::Cube,
-                          [this] { SetLevelMode(LevelMode::ProMesh); }, proMesh);
+        modeMenu.AddEntry("Open ProMesh", Slate::Icon::Cube,
+                          [this] { OpenProMeshWindow(); }, proMesh);
         modeMenu.EndSection();
         Slate::MenuOptions options;
         options.minWidth = 220.0f;
@@ -8307,7 +8364,7 @@ void EditorScreen::HandleShortcuts(Slate::Context& ui) {
     if (!ctrl && ui.shiftDown()) {
         if (ui.keyPressed(49)) { SetLevelMode(LevelMode::Selection); return; }
         if (ui.keyPressed(50)) { SetLevelMode(LevelMode::Landscape); return; }
-        if (ui.keyPressed(51)) { SetLevelMode(LevelMode::ProMesh); return; }
+        if (ui.keyPressed(51)) { OpenProMeshWindow(); return; }
     }
     if (ctrl && ui.keyPressed(kKeyS)) {
         const bool overMaterialEditor =

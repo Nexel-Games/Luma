@@ -65,6 +65,7 @@
 #include "Luma/CodeEditor/CodeEditorWindow.h"
 #include "Luma/EditorPlugins/PluginsWindow.h"
 #include "RigBuilderWindow.h"
+#include "ProMeshWindow.h"
 #include "Luma/Plugins/PluginManager.h"
 #include "Luma/CRXSH/Engine/DeformableRenderBridge.h"
 #include "Luma/Waterscape/Render/WaterRenderBridge.h"
@@ -354,6 +355,12 @@ private:
     void RefreshProMeshPanel();
     void CreateProMeshPrimitive(ProMesh::PrimitiveKind kind, const ProMesh::PrimitiveParams& params);
     void CreateProMeshActor();
+    // Opens (or focuses) the ProMesh workspace window and enters ProMesh mode.
+    void OpenProMeshWindow();
+    // Draws the ProMesh tool rail and applies any tool the panel requested this
+    // frame. Shared by the docked tools panel and the ProMesh workspace window.
+    void DrawProMeshTools(Slate::Context& ui, const Slate::Rect& body,
+                          Editor::Panels::PanelContext& ctx);
     // Runs the panel's active tool on the target; one undoable step. `selection`
     // is converted to the operation's expected element kind.
     void ApplyProMeshTool();
@@ -553,6 +560,7 @@ private:
     EditorPlugins::PluginsWindow m_pluginsWindow;
     CodeEditor::CodeEditorWindow m_codeEditor;
     RigBuilderWindow m_rigBuilder;
+    ProMeshWindow m_proMeshWindow;
     std::string m_title;
 
     Scene m_authoringScene;

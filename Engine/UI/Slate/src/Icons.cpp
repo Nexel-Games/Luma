@@ -14,7 +14,7 @@ constexpr u32 kSlots = static_cast<u32>(Icon::Count) - 1;
 // Luma icon packs: core ("Luma_Icons/") and utility ("Luma_Icons_V2/").
 constexpr bool IsFullColor(std::string_view source) {
     return source.starts_with("Luma_Icons/") || source.starts_with("Luma_Icons_V2/") ||
-           source.starts_with("Luma_Landscape/");
+           source.starts_with("Luma_Landscape/") || source.starts_with("Luma_ProMesh/");
 }
 
 // Per slot: true for Luma icon pack artwork (drawn in its own colours).
@@ -52,7 +52,8 @@ bool IsFullColorTexture(TextureHandle texture) {
 }
 
 bool IsLumaIconPath(std::string_view path) {
-    for (std::string_view pack : {"Luma_Icons/", "Luma_Icons\\", "Luma_Icons_V2/", "Luma_Icons_V2\\"}) {
+    for (std::string_view pack : {"Luma_Icons/", "Luma_Icons\\", "Luma_Icons_V2/", "Luma_Icons_V2\\",
+                                  "Luma_ProMesh/", "Luma_ProMesh\\"}) {
         if (path.find(pack) != std::string_view::npos) return true;
     }
     return false;

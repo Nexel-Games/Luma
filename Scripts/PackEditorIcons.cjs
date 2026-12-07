@@ -18,7 +18,8 @@ async function pack() {
         // Luma icon pack sources live beside Icons/ (Content/Editor/Luma_Icons,
         // Luma_Icons_V2, Luma_Landscape).
         const sourceRoot = source.startsWith("ThirdParty/") ? path.resolve(__dirname, "..")
-                         : (source.startsWith("Luma_Icons") || source.startsWith("Luma_Landscape"))
+                         : (source.startsWith("Luma_Icons") || source.startsWith("Luma_Landscape")
+                            || source.startsWith("Luma_ProMesh"))
                              ? path.resolve(icons, "..") : icons;
         const tile = sharp(path.join(sourceRoot, source))
             .resize(cell - 2, cell - 2, { fit: "contain", background: "#00000000" })
