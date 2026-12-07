@@ -18,6 +18,8 @@ const TypeInfo<SphereColliderComponent>& GetTypeInfo<SphereColliderComponent>();
 template <>
 const TypeInfo<CapsuleColliderComponent>& GetTypeInfo<CapsuleColliderComponent>();
 template <>
+const TypeInfo<MeshColliderComponent>& GetTypeInfo<MeshColliderComponent>();
+template <>
 const TypeInfo<TerrainColliderComponent>& GetTypeInfo<TerrainColliderComponent>();
 template <>
 const TypeInfo<JointComponent>& GetTypeInfo<JointComponent>();

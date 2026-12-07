@@ -47,6 +47,9 @@ public:
                 return computeCapsuleInertia(s.radius, s.halfHeight, mass);
             } else if constexpr (std::is_same_v<Type, std::shared_ptr<Collision::CompoundShape>>) {
                 return Math::Vec3{mass, mass, mass};
+            } else if constexpr (std::is_same_v<Type, Collision::ConvexShape>) {
+                // Approximate the hull by the inertia of its local AABB.
+                return computeBoxInertia(s.computeLocalAABB().halfExtents(), mass);
             } else {
                 return Math::Vec3::one();
             }

@@ -63,6 +63,19 @@ struct SphereColliderComponent {
     u32 collidesWith = 0xFFFFFFFFu;
 };
 
+// A convex-hull collider generated from the entity's ProMesh geometry. The hull
+// is (re)built from the live mesh vertices when play starts, so editing or
+// extruding the mesh automatically updates the collision with no extra sync. A
+// non-convex mesh collides as its convex hull. Needs a ProMeshComponent on the
+// same entity to supply the geometry.
+struct MeshColliderComponent {
+    f32 friction = 0.5f;
+    f32 restitution = 0.0f;
+    bool isTrigger = false;
+    u32 layer = 1;
+    u32 collidesWith = 0xFFFFFFFFu;
+};
+
 enum class CapsuleAxis : u8 { X = 0, Y, Z };
 
 struct CapsuleColliderComponent {

@@ -83,6 +83,10 @@ public:
 
     ProMeshCategory Category() const { return m_category; }
     ProMeshTool Tool() const { return m_tool; }
+    // True only after the user explicitly clicks a tool. Switching categories no
+    // longer auto-selects a tool, so nothing is active (or highlighted) until a
+    // deliberate click.
+    bool ToolActive() const { return m_toolActive; }
     ProMesh::SelectionMode SelectionMode() const { return m_selMode; }
 
     void SetStats(const ProMeshPanelStats& stats);
@@ -116,6 +120,20 @@ public:
     }
     void SetToolModeActive(bool active) { m_toolModeActive = active; }
     void SetSelectionMode(ProMesh::SelectionMode mode) { m_selMode = mode; }
+
+    // Parametric primitive editing. EditorScreen pushes the selected primitive's
+    // kind + live parameters each frame (stamp = entity id, so switching targets
+    // re-syncs the edit buffer without clobbering an in-progress edit). The panel
+    // raises an edit when the user changes a shape property; EditorScreen rebuilds
+    // the mesh (one undo step) and feeds the derived values back next frame.
+    void SetParametricTarget(bool has, ProMesh::PrimitiveKind kind,
+                             const ProMesh::PrimitiveParams& params, u64 stamp);
+    bool ConsumeParametricEdit(ProMesh::PrimitiveParams& out) {
+        if (!m_paramDirty) return false;
+        out = m_paramEdit;
+        m_paramDirty = false;
+        return true;
+    }
 
     // One-shot operations raised by buttons this frame.
     bool ConsumeApplyTool() { return Consume(m_applyTool); }
@@ -158,6 +176,9 @@ private:
                       const ProMeshTool* tools, int count);
     // Parameters + Apply for the active tool (when it belongs to this category).
     void DrawActiveToolParams(Slate::Context& ui, const Slate::Rect& body, f32& y);
+    // Per-kind shape properties for the selected parametric primitive. Returns
+    // true if nothing was drawn (no parametric target).
+    void DrawParametricProps(Slate::Context& ui, const Slate::Rect& body, f32& y);
 
     void DrawCreate(Slate::Context& ui, const Slate::Rect& body, f32& y);
     void DrawModel(Slate::Context& ui, const Slate::Rect& body, f32& y);
@@ -170,6 +191,7 @@ private:
 
     ProMeshCategory m_category = ProMeshCategory::Create;
     ProMeshTool m_tool = ProMeshTool::Select;
+    bool m_toolActive = false;  // a tool is chosen only by explicit click
     ProMesh::SelectionMode m_selMode = ProMesh::SelectionMode::Face;
     bool m_enterTool = false;  // a tool button was clicked this frame
     ProMeshTool m_enterToolWhich = ProMeshTool::Select;
@@ -201,7 +223,15 @@ private:
     int m_setMaterial = -1;
     std::string m_setMaterialPath;
 
+    // Parametric primitive edit buffer (fed by EditorScreen each frame).
+    bool m_hasParametric = false;
+    ProMesh::PrimitiveKind m_paramKind = ProMesh::PrimitiveKind::Empty;
+    ProMesh::PrimitiveParams m_paramEdit{};
+    u64 m_paramStamp = 0;      // identity of the synced target
+    bool m_paramDirty = false;  // a property changed this frame
+
     bool m_openDimensions = true, m_openStats = true, m_openMaterials = true;
+    bool m_openPrimProps = true;
     f32 m_scroll = 0.0f;
 };
 

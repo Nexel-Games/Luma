@@ -73,12 +73,29 @@ Engine/Rendering/Vulkan/  ✅ instance→device→swapchain→memory→shader→
 Engine/Rendering/Mesh/    🟡 primitive meshes + PBR material data
 Engine/Rendering/Grid/    ✅ analytic infinite grid pass
 Engine/UI/Slate/    🟡 Context, DrawList, Font, Image, DockSpace, Types (docking + theme)
-Editor/LumaEditor/  🟡 EditorScreen (viewport/outliner/inspector/console), splash, menu bar
+Engine/UI/Runtime/  🟡 screen-space Canvas/HUD: .lcanvas assets, renderer, screen-space layout
+Engine/UI/Scene/    🟡 CanvasComponent + CanvasSceneSystem (instantiates HUD on play)
+Engine/VFS/         ✅ virtual file system, well-known mounts, poll file watcher (+tests)
+Engine/Serialization/ 🟡 SerialValue tree + JSON archive + reflection/property registry
+Engine/Input/       🟡 Enhanced-Input-style: actions/axes, bindings, devices (kbd/mouse/pad), rebinding, InputInstance/PlayerManager
+Engine/CRXSH/       🟡 custom rigid-body SDK: bodies/colliders/solver, raycasts, triggers, joints, character controller, vehicle, heightfield, debug draw
+Engine/Scene/Animation* 🟡 skeletal AnimationSystem/Graph/Instance, blueprint compiler, state machines, pose blending
+Engine/Rig/         🟡 rig core, bone mapping, retargeting
+Engine/XGraph/      🟡 node-graph gameplay scripting (state-machine / third-person / framework nodes)
+Engine/Audio/       🟡 miniaudio decode + editor preview only (no runtime mixer)
+Engine/AssetImport/ 🟡 Interchange-style import (glTF/FBX/OBJ, images, audio) + .meta + reimport
+Engine/ProMesh/     🟡 editable mesh (verts/edges/faces), operations, primitives, picking, render mesh
+Engine/Spline/      🟡 SplineComponent (Catmull-Rom tessellation)
+Engine/Fluid/       🟡 Waterscape plugin: GPU PBF/shallow-water, spline water bodies (off by default)
+Engine/ProjectSettings/ 🟡 extensible per-project settings registry (JSON-backed)
+Engine/Packaging/   🟡 cook/stage standalone build + LumaBoot.json manifest (+smoke test)
+Engine/Plugins/     🟡 compiled-in plugin registry + per-project enable + package policy
+Editor/LumaEditor/  🟡 EditorScreen (viewport/outliner/inspector/console), splash, menu bar, ProMesh window
 Editor/ProjectBrowser/ 🟡 project list + creation
 Editor/Gizmo/       🟡 translate gizmo only
-Runtime/Sandbox/    ✅ runtime host (window + renderer + loop)
-Tests/              🟡 Core + Project tests (Catch2 via ctest)
-Templates/          🟡 4 thumbnails (Empty/FP/TP/TopDown); no data-driven template packages
+Runtime/Sandbox/    🟡 runtime host: mounts project, loads startup scene, runs SceneRunner, renders HUD (no world render yet)
+Tests/              🟡 Core/Project/Serialization/Scene/Math/Slate/Memory/CRXSH/Packaging (Catch2 via ctest)
+Templates/          🟡 4 thumbnails (Empty/FP/TP/TopDown); packages generate no content yet
 Config/, Content/, Scripts/, cmake/, docs/
 ```
 
@@ -86,7 +103,37 @@ Config/, Content/, Scripts/, cmake/, docs/
 > shadows/sky) plus early **M4/M5/M6** (ECS, Slate docking, editor panels, project
 > browser) already exist. This tracker supersedes the old M0–M7 roadmap.
 
-> **Status reconciliation (2026-12-06, source audit).** Several markers below are stale — the code is ahead of them. Implemented-in-code since last update (treat as 🟡 PARTIAL pending build/runtime verification, not ✅): **3.6 Animation** (skeletal import, retargeting, LABG state machines, blend spaces, root motion), **5.8 Play/Simulation** (`SceneRunner` begin/tick/pause/step with authoring-scene isolation), **5.4 Content Browser** (folder tree + asset grid, thumbnails, drag-drop, import), **2.7 Camera** (play renders through the primary `CameraComponent`), **3.3 Input** (action maps + rebinding authored; keyboard/mouse wired into PIE), **3.4 Physics** (raycasts, triggers, kinematic character controller, joints), and **AI & Navigation** (uniform grid + A\* with obstacles/links/agents — not a navmesh). Still genuinely missing/weak: a runtime **audio** engine, **gamepad / `InputInstance` dispatch in play**, arbitrary **mesh/convex physics colliders** (CRXSH terrain-heightfield collision is implemented but uncommitted), and a **world-rendering standalone runtime** (8.1). The three clearest section markers (3.6, 5.4, 5.8) are updated below; the rest are listed here rather than re-editing every box. Beta-gating source of truth: `docs/ReleaseAudit/PUBLIC_BETA_ROADMAP.md`.
+> **Status reconciliation (2026-12-07, source audit).** Many markers below are stale — the
+> code is well ahead of them. Verified present in the current tree (treat as 🟡 PARTIAL
+> pending build/runtime verification, **not** ✅):
+> - **3.3 Input** — a full Unreal-"Enhanced-Input"-style module (`Engine/Input`): action/axis
+>   assets, bindings, composites, interactions, processors, control schemes, conflict
+>   detection, rebinding/overrides, keyboard/mouse/**gamepad** devices,
+>   `InputInstance`/`PlayerManager`/context stack, serialization. (Not yet dispatched through
+>   `InputInstance` in editor Play — PIE still uses raw keyboard/mouse.)
+> - **3.4 Physics** — `Engine/CRXSH` now has raycasts/overlaps, trigger + collision events, a
+>   kinematic **character controller**, **joints**, a **raycast vehicle**, physics **debug
+>   draw**, and a **heightfield / Terrain Collider** (committed `c8db8804`, auto-added to
+>   landscapes). Still missing: convex hulls derived from arbitrary mesh assets.
+> - **3.6 Animation** — skeletal animation in `Engine/Scene` (AnimationSystem/Graph/Instance,
+>   blueprint compiler, state machines, pose blending) + `Engine/Rig` (rig core, bone mapping,
+>   retargeting) + CRXSH `AnimatedCharacter`.
+> - **Scripting** — `Engine/XGraph` node-graph gameplay scripting (state-machine /
+>   third-person / framework node libraries, type registry).
+> - **5.4 Content Browser**, **5.8 Play/Simulation** (`SceneRunner` begin/tick/pause/step with
+>   authoring-scene isolation), **2.7 Camera** (Play renders through the primary
+>   `CameraComponent`; no default fly controller on it).
+> - **New systems not previously tracked:** screen-space **Canvas / HUD UI**
+>   (`Engine/UI/Runtime` + `Engine/UI/Scene`: `.lcanvas` assets, CanvasComponent, text
+>   outline/shadow/background) — and it is the one thing the **standalone runtime now renders**
+>   (`Runtime/Sandbox/main.cpp` composites HUD over the clear color); **ProMesh** in-editor
+>   modeling (`Engine/ProMesh` + an Unreal Modeling-Mode panel); **Engine/Spline** (Catmull-Rom)
+>   feeding Waterscape spline water bodies.
+>
+> Still genuinely missing/weak: **world (3D scene) rendering in the standalone runtime**
+> (main.cpp still submits no world geometry — "lands in M3+"), exe-relative renderer asset
+> paths (8.1), a runtime **audio** engine, `InputInstance` dispatch in Play, and convex/mesh
+> physics colliders. Beta-gating source of truth: `docs/ReleaseAudit/PUBLIC_BETA_ROADMAP.md`.
 
 ---
 ---
@@ -417,15 +464,20 @@ Components: Name, Transform, MeshRenderer, Light, Environment.
   _(reflection + auto-serialize ✅ for current components; Inspector wiring is 5.3)_
 - **Log:** _2026-08-11 — Name/Transform/MeshRenderer/Light/Environment reflected._
 
-### 3.3 Input  ·  🟡 PARTIAL
-Event-based input exists (`Event.h`/`Events.h`, Slate consumes it). No action mapping.
+### 3.3 Input  ·  🟡 PARTIAL  *(full module in code 2026-12; Play-mode dispatch unverified)*
+Event-based input plus a full `Engine/Input` module (Unreal "Enhanced Input" style).
 - [x] Raw keyboard/mouse events through the platform/event system
-- [ ] Input **abstraction**: Actions, Axes, Bindings, Contexts, Modifiers
-- [ ] Gamepad/controller support
+- [x] Input **abstraction**: Actions, Axes, Bindings, Composites, Interactions, Processors,
+      Control Schemes, Context stack, rebinding/overrides, conflict detection — authored as
+      `InputActionAsset`s and serialized
+- [x] Gamepad/controller support (`Devices/GamepadDevice` + `DeviceManager`, `VirtualDevice`)
+- [ ] Play dispatch through `InputInstance`/`PlayerManager` wired into editor PIE (today PIE
+      reads raw keyboard/mouse; the runtime instance pipeline isn't driven on Play)
 - [ ] Templates consume the input system (not ad-hoc key checks)
 - **DoD:** a rebindable "Jump"/"MoveForward" action fires from key or pad; edit vs play
-  input contexts don't collide.
-- **Log:** _raw events done; action-mapping layer pending._
+  input contexts don't collide. _(module ✅; Play wiring pending)_
+- **Log:** _2026-12-07 — `Engine/Input` module audited present (actions/bindings/devices/
+  rebinding/runtime); `InputInstance` not yet referenced from `EditorScreen`._
 
 ### 3.4 Physics (CRXSH engine)  ·  🟡 PARTIAL  *(rigid-body core + ECS integration)*
 - [x] `Engine/CRXSH` — custom rigid-body engine (`Luma::CRXSH`), engine-agnostic
@@ -440,13 +492,20 @@ Event-based input exists (`Event.h`/`Events.h`, Slate consumes it). No action ma
       `Luma::PhysicsSettings` config (gravity/iterations/sleeping).
 - [x] Tests under `Tests/CRXSH` for collision, GJK/EPA, inertia and the solver
       (falling box rests on static ground; restitution bounce).
-- [ ] Raycasts, overlap queries, triggers (flagged, not yet solved), constraints
-      (joints), character controller.
-- [ ] Mesh-derived convex hulls from mesh assets; physics debug draw in viewport.
+- [x] Raycasts + overlap queries (`Queries/Raycast`), trigger + collision events
+      (`Collision/CollisionEvents`, `Engine/PhysicsEvents`), constraints/**joints**
+      (`Dynamics/Joints`), kinematic **character controller** (`Gameplay/CharacterController`),
+      **raycast vehicle** (`Vehicles/RaycastVehicle`).
+- [x] Physics **debug draw** in the viewport (`integration/PhysicsDebugDraw`).
+- [x] **Heightfield / Terrain Collider** (`c8db8804`) — heightfield shape + Terrain Collider
+      component auto-added to new and loaded landscapes.
+- [ ] Convex hulls derived from arbitrary mesh assets (static-mesh colliders).
 - **DoD (met for core):** a dynamic body falls onto static geometry and rests,
   observable in the editor viewport on Play.
 - **Log:** CRXSH rigid-body engine + ECS physics integration landed (box/sphere/
-  capsule/convex, SI solver, per-session worlds).
+  capsule/convex, SI solver, per-session worlds). _2026-12-07 — audited: queries,
+  trigger/collision events, joints, character controller, raycast vehicle, debug draw and a
+  heightfield Terrain Collider all present; mesh-derived convex hulls still pending._
 
 ### 3.5 Audio  ·  🟡 PARTIAL  *(decode + editor preview only)*
 - [x] `Engine/Audio` (`Luma::Audio`, miniaudio): WAV/MP3 decode, waveform peaks, one-shot
@@ -457,13 +516,17 @@ Event-based input exists (`Event.h`/`Events.h`, Slate consumes it). No action ma
 - **DoD:** a positioned sound attenuates/pans with the listener; a music bus controls volume.
 - **Log:** _(pending)_
 
-### 3.6 Animation  ·  🟡 PARTIAL  *(implemented in code 2026-12; runtime/packaged parity unverified)*
-- [ ] Skeletal animation (skinning path in the renderer 2.5)
-- [ ] Animation clips, graphs, state machines, blend trees
-- [ ] Retargeting + animation events architecture
-- [ ] `Animator` component
+### 3.6 Animation  ·  🟡 PARTIAL  *(implemented in code 2026-12; renderer-skinning/packaged parity unverified)*
+Lives in `Engine/Scene` (Animation*) + `Engine/Rig` + CRXSH `AnimatedCharacter`.
+- [x] Skeletal animation runtime (`AnimationSystem`, `AnimationInstance`, pose blending)
+- [x] Animation clips, graphs, state machines, blend trees (`AnimationGraph`,
+      `AnimationBlueprintDocument`/`Compiler`, `AnimationStateMachine*`, `AnimationPoseBlending`)
+- [x] Retargeting (`Engine/Rig`: `RigCore`, `BoneMapping`, `Retarget`, `Migration`)
+- [ ] Skinning path in the renderer (2.5) verified end-to-end; animation-event dispatch
+- [ ] `Animator`/animation component surfaced + Inspector/editor parity confirmed
 - **DoD:** a skeletal mesh plays a clip; a 2-state machine blends on a parameter.
-- **Log:** _(pending)_
+- **Log:** _2026-12-07 — animation runtime + rig/retarget + anim-blueprint graph audited
+  present in code; GPU skinning + event dispatch + packaged parity unverified (no runtime run)._
 
 ---
 ---
@@ -565,6 +628,20 @@ Rich theme + SemiBold UI font already in place.
 - **DoD:** the editor is navigable by keyboard; status isn't conveyed by color alone.
 - **Log:** _(pending)_
 
+### 4.11 Screen-space Canvas / HUD UI  ·  🟡 PARTIAL  *(new 2026-12; runtime-rendered)*
+A game-facing UI layer separate from editor Slate: `Engine/UI/Runtime`
+(`CanvasAsset` `.lcanvas`, `CanvasInstance`, `CanvasRenderer`, `CanvasScreenSpace`,
+`CanvasService`) + `Engine/UI/Scene` (`CanvasComponent`, `CanvasSceneSystem`).
+- [x] `.lcanvas` asset + serializer; CanvasComponent instantiated on play by the scene system
+- [x] Screen-space render path with runtime font/texture resolution; drawn by the editor
+      game view **and the standalone runtime** (`Runtime/Sandbox/main.cpp`)
+- [x] Text effects: outline, drop shadow, background fill (authored in the canvas inspector)
+- [ ] World-space canvases; full widget parity with Slate; layout anchoring polish
+- **DoD:** a HUD authored as a `.lcanvas` renders over gameplay in both the editor and a
+  packaged build. _(screen-space ✅ in code; world-space + parity pending.)_
+- **Log:** _2026-12-07 — audited present; screen-space HUD is the one thing the standalone
+  runtime currently renders (world/3D rendering still absent)._
+
 ---
 ---
 
@@ -660,10 +737,15 @@ Editor references a console; core Log exists.
 - **Log:** _translate done; rotate/scale/snapping pending._
 
 ### 5.8 Play / Simulation System  ·  🟡 PARTIAL  *(SceneRunner play/pause/stop/step + scene isolation in code)*
-- [ ] Edit / Play / Simulate modes; Play/Pause/Stop/Step controls
-- [ ] Runtime state isolated from authoring scene (3.1 tie-in)
+- [x] Edit / Play modes with Play/Pause/Stop/Step via `SceneRunner` (begin/tick/pause/step)
+- [x] Runtime state isolated from the authoring scene (play copies the scene; stop restores)
+- [ ] Standalone runtime parity — the editor plays through scene systems, but
+      `Runtime/Sandbox` composites only the screen-space HUD, not world geometry (8.1)
+- [ ] Full input dispatch in Play through `InputInstance` (3.3), not raw keys
 - **DoD:** press Play → game ticks (physics/input/anim); Stop → authored scene restored.
-- **Log:** _(pending)_
+  _(editor Play ✅; standalone world render + full input dispatch pending)_
+- **Log:** _2026-12-07 — `SceneRunner` begin/tick/pause/step with authoring-scene isolation
+  audited present; it also drives the standalone runtime (HUD-only render)._
 
 ### 5.9 Editor Workspace / Layouts  ·  🟡 PARTIAL
 Dockable panels + branded menu bar exist.
@@ -708,6 +790,19 @@ details/properties + preview, compiled into `EvaluateMaterial`.
   (graph materials render everywhere; Phase-1 showcase previews match their
   goldens). Open: decals, UI, light functions, volumes, cloth/hair/eye
   shading; the visual graph editor (next)._
+
+### 5.11 ProMesh — In-Editor Modeling  ·  🟡 PARTIAL  *(new 2026-12)*
+`Engine/ProMesh` (`EditableMesh`, `Operations`, `Primitives`, `Picking`, `RenderMesh`)
++ an Unreal Modeling-Mode-style panel (`Editor/panels/ProMesh`, `ProMeshWindow`).
+- [x] Editable mesh with Object/Vertex/Edge/Face selection modes and picking
+- [x] Tool categories (Create / XForm / Model / Mesh / Normals / UVs / Materials / Details);
+      operations such as Extrude / Inset / Duplicate / Delete, applied with one undo step
+- [x] In-viewport primitive placement (Create grid); standalone ProMesh workspace window
+- [ ] Full tool parity (bevel/boolean/weld/retopo), UV/material editing depth, asset export
+      path (editable mesh → `.lmesh` asset) verified end-to-end
+- **DoD:** model/edit a mesh in the editor, commit it to a `.lmesh` asset, and place it.
+- **Log:** _2026-12-07 — ProMesh module + Modeling-Mode panel + standalone window audited
+  present (Stage 1 + Create grid + in-viewport placement); deeper tools/export pending._
 
 ---
 ---
@@ -874,19 +969,24 @@ standalone runnable build; profiler + crash reporting work; plugins load; docs e
 ---
 ---
 
-# Cross-cutting: Scripting (spans Phases 3/5/7)  ·  🔲 TODO
+# Cross-cutting: Scripting (spans Phases 3/5/7)  ·  🟡 PARTIAL  *(XGraph node-graph in code)*
 
 Not tied to one phase — the gameplay scripting layer that binds entities, components,
 input, physics, audio, animation, AI, scenes, and serialization.
-- [ ] Choose runtime (modular): native modules first, later a scripting language
-- [ ] `ScriptComponent` + lifecycle hooks (init/update/events)
-- [ ] Editor integration (attach scripts, edit exposed properties)
+- [x] `Engine/XGraph` node-graph runtime: type registry, builtin node libraries
+      (state-machine / third-person / framework nodes), generated registry catalog
+- [ ] Choose/confirm the modular runtime story end-to-end (native-first; language later)
+- [ ] `ScriptComponent` + lifecycle hooks (init/update/events) surfaced on entities
+- [ ] Editor integration (attach graphs/scripts, edit exposed properties) verified
 - **DoD:** a script drives an entity's behavior in play mode using input + physics.
+  _(XGraph node runtime ✅ in code; component/editor wiring + play-mode proof pending.)_
 
-# Cross-cutting: AI & Navigation (spans Phase 3/7)  ·  🔲 TODO
-- [ ] Navigation mesh generation + pathfinding; agents; behavior systems; perception
-- [ ] AI controllers not coupled to a specific game template
+# Cross-cutting: AI & Navigation (spans Phase 3/7)  ·  🟡 PARTIAL  *(grid A\*, not a navmesh)*
+- [x] Pathfinding present: uniform **grid + A\*** with obstacles, links and agents
+- [ ] Navigation **mesh** generation (Recast-style) — current pather is a grid, not a navmesh
+- [ ] Behavior systems; perception; AI controllers not coupled to a game template
 - **DoD:** an agent paths around obstacles on a generated navmesh.
+  _(grid pathing ✅; true navmesh generation pending.)_
 
 # Cross-cutting: Testing  ·  🟡 PARTIAL
 Catch2 via ctest; Core (Assert, Log, Config, Event, LayerStack, Application,

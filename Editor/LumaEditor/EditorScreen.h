@@ -110,6 +110,10 @@ public:
     // running scene. A no-op while not playing.
     void TickSimulation(f64 seconds);
     bool IsPlaying() const { return m_runner.PlayScene() != nullptr; }
+    // True while the ProMesh modelling workspace is active. The viewport renders
+    // continuously in this mode so live geometry edits (extrude, subdivide, vertex
+    // drags) appear immediately instead of waiting for the next fingerprint change.
+    bool InProMeshMode() const { return m_levelMode == LevelMode::ProMesh; }
     // Starts Play in Editor (same as the toolbar Play button); used by automation.
     void StartPlay() { BeginPlay(); }
 
@@ -400,6 +404,11 @@ private:
     // live component mesh; returns false (with a message) on failure.
     bool ProMeshEdit(const std::string& label,
                      const std::function<bool(ProMesh::EditableMesh&, std::string&)>& mutate);
+    // Rebuilds a still-parametric primitive's mesh from new shape parameters,
+    // without committing it to a free-form mesh. One undo step restores both the
+    // mesh and the parameters. No-op if the target is not parametric.
+    bool RegenerateParametricProMesh(Entity target, const ProMesh::PrimitiveParams& params,
+                                     const std::string& label);
     // Assign / add / remove material slots with undo.
     void ProMeshAddMaterialSlot();
     void ProMeshRemoveMaterialSlot(int slot);
@@ -869,6 +878,18 @@ private:
     // Snapshot captured at the start of a geometry gizmo drag (undo restore).
     ProMesh::EditableMesh m_proMeshDragStart;
     bool m_proMeshDragging = false;
+    // Interactive extrude: when the Extrude tool's gizmo drag begins we build the
+    // extruded walls+cap once (at zero offset) and then slide the cap for the rest
+    // of the drag. m_proMeshExtrudeBefore is the pre-extrude mesh (undo "before").
+    bool m_proMeshExtruding = false;
+    bool m_proMeshExtrudeMoved = false;  // the cap actually moved during the drag
+    ProMesh::EditableMesh m_proMeshExtrudeBefore;
+    // Procedural resize: scaling a still-parametric primitive in Object mode drives
+    // its dimension parameters (regenerating the mesh, e.g. adding stair steps)
+    // instead of transforming raw vertices. m_proMeshParamBefore is the pre-drag
+    // parameter snapshot (undo "before"; also restored on cancel).
+    bool m_proMeshParamResize = false;
+    ProMesh::PrimitiveParams m_proMeshParamBefore;
     // ProMesh Create: interactive primitive placement (Unreal Modeling-Mode
     // style). A grid click arms a kind; a viewport hover shows a wireframe
     // ghost; a click drops a real actor that waits for Accept / Cancel.

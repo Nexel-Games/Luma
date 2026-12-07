@@ -53,6 +53,12 @@ void ShrinkVertices(const EditableMesh&, const MeshAdjacency&, std::vector<u32>&
 // selected faces are extruded as one region (no interior walls).
 bool ExtrudeFaces(EditableMesh&, const std::vector<u32>& faces, f32 distance,
                   std::string* error = nullptr);
+// Builds the extruded topology (side walls + duplicated cap) at zero offset,
+// leaving the cap coincident with the original faces. The selected face indices
+// keep referring to the cap afterwards, so a caller can then slide the cap
+// vertices interactively (the editor's drag-to-extrude). One call = one extrude.
+bool ExtrudeFacesInPlace(EditableMesh&, const std::vector<u32>& faces,
+                         std::string* error = nullptr);
 // Insets every selected face independently by `amount` metres.
 bool InsetFaces(EditableMesh&, const std::vector<u32>& faces, f32 amount,
                 std::string* error = nullptr);
@@ -83,6 +89,10 @@ bool MergeByDistance(EditableMesh&, const std::vector<u32>& vertices, f32 distan
 // Catmull-Clark-style topological subdivision: adds an edge midpoint and a
 // face centre vertex, replacing every face with one quad per corner.
 bool Subdivide(EditableMesh&, std::string* error = nullptr);
+// Subdivides only the selected faces (quad-per-corner). Faces that border the
+// selection have the new edge midpoint inserted into their corner loop so the
+// surface stays crack-free (no T-junctions). Empty selection = whole mesh.
+bool Subdivide(EditableMesh&, const std::vector<u32>& faces, std::string* error = nullptr);
 // Splits every face into triangles.
 bool Triangulate(EditableMesh&, std::string* error = nullptr);
 // Creates one n-gon per open boundary loop.

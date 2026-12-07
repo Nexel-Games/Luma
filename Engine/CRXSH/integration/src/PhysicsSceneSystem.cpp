@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <limits>
 #include <unordered_map>
 
 #include "Luma/CRXSH/Engine/PhysicsComponents.h"
@@ -55,6 +56,7 @@ void ApplyFilter(const entt::registry& reg, entt::entity e, CRXSH::Collision::Co
     if (const auto* c = reg.try_get<BoxColliderComponent>(e))      set(c->isTrigger, c->layer, c->collidesWith);
     else if (const auto* s = reg.try_get<SphereColliderComponent>(e))  set(s->isTrigger, s->layer, s->collidesWith);
     else if (const auto* p = reg.try_get<CapsuleColliderComponent>(e)) set(p->isTrigger, p->layer, p->collidesWith);
+    else if (const auto* m = reg.try_get<MeshColliderComponent>(e))    set(m->isTrigger, m->layer, m->collidesWith);
     else if (const auto* t = reg.try_get<TerrainColliderComponent>(e)) set(false, t->layer, t->collidesWith);
 }
 
@@ -88,6 +90,36 @@ std::shared_ptr<const CRXSH::Collision::HeightfieldData> BuildTerrainHeightfield
     return data;
 }
 
+// Convex-hull points (local space, entity scale baked in) for a mesh collider.
+// Small meshes keep all vertices; large meshes are reduced to their extreme
+// points along 26 directions (a bounded k-DOP convex approximation) so the
+// support function stays cheap.
+void BuildMeshHullPoints(const std::vector<Math::Vec3>& src, const Math::Vec3& scale,
+                         std::vector<CRXSH::Math::Vec3>& out) {
+    auto scaled = [&](const Math::Vec3& p) {
+        return CRXSH::Math::Vec3{p.x * scale.x, p.y * scale.y, p.z * scale.z};
+    };
+    if (src.empty()) return;
+    if (src.size() <= 256) {
+        out.reserve(src.size());
+        for (const Math::Vec3& p : src) out.push_back(scaled(p));
+        return;
+    }
+    for (int dx = -1; dx <= 1; ++dx)
+        for (int dy = -1; dy <= 1; ++dy)
+            for (int dz = -1; dz <= 1; ++dz) {
+                if (dx == 0 && dy == 0 && dz == 0) continue;
+                usize best = 0;
+                f32 bestDot = -std::numeric_limits<f32>::max();
+                for (usize i = 0; i < src.size(); ++i) {
+                    const f32 d = src[i].x * static_cast<f32>(dx) + src[i].y * static_cast<f32>(dy) +
+                                  src[i].z * static_cast<f32>(dz);
+                    if (d > bestDot) { bestDot = d; best = i; }
+                }
+                out.push_back(scaled(src[best]));
+            }
+}
+
 // Builds the collider for an entity, baking entity scale into the shape. Returns
 // false if the entity carries no (supported) collider component.
 bool BuildCollider(const entt::registry& reg, entt::entity e, const Math::Vec3& scale,
@@ -116,6 +148,18 @@ bool BuildCollider(const entt::registry& reg, entt::entity e, const Math::Vec3& 
         out.friction = cap->friction;
         out.restitution = cap->restitution;
         built = true;
+    } else if (const auto* mesh = reg.try_get<MeshColliderComponent>(e)) {
+        const auto* pm = reg.try_get<ProMeshComponent>(e);
+        if (pm && !pm->mesh.positions.empty()) {
+            CRXSH::Collision::ConvexShape hull;
+            BuildMeshHullPoints(pm->mesh.positions, scale, hull.points);
+            if (hull.points.size() >= 4) {
+                out.shape = std::move(hull);
+                out.friction = mesh->friction;
+                out.restitution = mesh->restitution;
+                built = true;
+            }
+        }
     } else if (const auto* terrain = reg.try_get<TerrainColliderComponent>(e)) {
         const auto* land = reg.try_get<LandscapeComponent>(e);
         if (terrain->enabled && land) {
@@ -135,7 +179,7 @@ bool HasAnyCollider(const entt::registry& reg, entt::entity e) {
     if (const auto* terrain = reg.try_get<TerrainColliderComponent>(e))
         if (terrain->enabled && reg.all_of<LandscapeComponent>(e)) return true;
     return reg.all_of<BoxColliderComponent>(e) || reg.all_of<SphereColliderComponent>(e) ||
-           reg.all_of<CapsuleColliderComponent>(e);
+           reg.all_of<CapsuleColliderComponent>(e) || reg.all_of<MeshColliderComponent>(e);
 }
 
 }  // namespace

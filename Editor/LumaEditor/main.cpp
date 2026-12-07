@@ -714,7 +714,11 @@ int main(int argc, char** argv) {
                     vulkanDeferredRenderer->SetViewportDimensions(
                         static_cast<i32>(viewW), static_cast<i32>(viewH));
                     vulkanDeferredRenderer->SetQuality(Graphics::ToRenderQuality(rendering));
-                    bool needsRender = editor->GraphicsSettings().display.realtimeViewport;
+                    // ProMesh modelling renders every frame so live edits (extrude,
+                    // subdivide, vertex drags) show immediately; the dynamic mesh
+                    // upload otherwise lags the overlay by a settle window.
+                    bool needsRender = editor->GraphicsSettings().display.realtimeViewport ||
+                                       editor->InProMeshMode();
                     if (needsRender) lastView.reset();
                     else {
                         const auto signature = Renderer2::SceneViewFingerprint(deferredScene, vulkanDeferredRenderer->ContentRevision());

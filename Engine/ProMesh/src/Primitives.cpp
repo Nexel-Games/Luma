@@ -2,7 +2,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <unordered_map>
+
+#include "Luma/Serialization/SerialValue.h"
 
 namespace Luma::ProMesh {
 namespace {
@@ -355,13 +358,13 @@ PrimitiveParams DefaultPrimitiveParams(PrimitiveKind kind) {
             p.width = 2.0f; p.depth = 2.0f; p.subdivisionsX = 1; p.subdivisionsZ = 1;
             break;
         case PrimitiveKind::Cylinder:
-            p.radius = 0.5f; p.height = 1.0f; p.sides = 16;
+            p.radius = 0.5f; p.height = 1.0f; p.sides = 16; p.segments = 1;
             break;
         case PrimitiveKind::Sphere:
             p.radius = 0.5f; p.sides = 16; p.rings = 8;
             break;
         case PrimitiveKind::Cone:
-            p.radius = 0.5f; p.height = 1.0f; p.sides = 16; p.topRadius = 0.0f;
+            p.radius = 0.5f; p.height = 1.0f; p.sides = 16; p.topRadius = 0.0f; p.segments = 1;
             break;
         case PrimitiveKind::Torus:
             p.majorRadius = 0.6f; p.minorRadius = 0.2f; p.sides = 16; p.rings = 8;
@@ -374,6 +377,7 @@ PrimitiveParams DefaultPrimitiveParams(PrimitiveKind kind) {
             break;
         case PrimitiveKind::Stairs:
             p.width = 1.2f; p.height = 1.0f; p.depth = 1.5f; p.steps = 8;
+            p.thickness = 0.06f;  // open-style tread slab thickness
             break;
         case PrimitiveKind::Ramp:
             p.width = 1.2f; p.height = 1.0f; p.depth = 2.0f;
@@ -402,6 +406,159 @@ PrimitiveParams DefaultPrimitiveParams(PrimitiveKind kind) {
             break;
     }
     return p;
+}
+
+void ApplyPrimitiveDerivations(PrimitiveKind kind, PrimitiveParams& params) {
+    switch (kind) {
+        case PrimitiveKind::Stairs: {
+            if (params.autoStepCount) {
+                const f32 tread = std::max(params.tread, 0.02f);
+                const f32 run = std::max(params.depth, 0.01f);
+                const i32 n = static_cast<i32>(std::lround(run / tread));
+                params.steps = static_cast<u32>(std::clamp(n, 1, 512));
+            } else {
+                params.steps = std::clamp<u32>(params.steps, 1u, 512u);
+            }
+            break;
+        }
+        default:
+            break;
+    }
+}
+
+PrimitiveParams ScalePrimitiveParams(PrimitiveKind kind, const PrimitiveParams& base,
+                                     Math::Vec3 scale) {
+    auto pos = [](f32 s) { return std::max(std::fabs(s), 1.0e-3f); };
+    const f32 sx = pos(scale.x), sy = pos(scale.y), sz = pos(scale.z);
+    const f32 radial = (sx + sz) * 0.5f;  // round shapes: average the ground axes
+    PrimitiveParams p = base;
+    switch (kind) {
+        case PrimitiveKind::Box:
+        case PrimitiveKind::Wall:
+        case PrimitiveKind::Stairs:
+        case PrimitiveKind::Ramp:
+        case PrimitiveKind::Doorway:
+        case PrimitiveKind::Window:
+            p.width = base.width * sx;
+            p.height = base.height * sy;
+            p.depth = base.depth * sz;
+            break;
+        case PrimitiveKind::Slab:
+            p.width = base.width * sx;
+            p.height = base.height * sy;  // thickness
+            p.depth = base.depth * sz;
+            break;
+        case PrimitiveKind::Plane:
+            p.width = base.width * sx;
+            p.depth = base.depth * sz;
+            break;
+        case PrimitiveKind::Cylinder:
+        case PrimitiveKind::Prism:
+        case PrimitiveKind::Capsule:
+            p.radius = base.radius * radial;
+            p.height = base.height * sy;
+            break;
+        case PrimitiveKind::Cone:
+            p.radius = base.radius * radial;
+            p.topRadius = base.topRadius * radial;
+            p.height = base.height * sy;
+            break;
+        case PrimitiveKind::Sphere:
+            p.radius = base.radius * ((sx + sy + sz) / 3.0f);
+            break;
+        case PrimitiveKind::Torus:
+            p.majorRadius = base.majorRadius * radial;
+            p.minorRadius = base.minorRadius * sy;
+            break;
+        case PrimitiveKind::Arch:
+            p.radius = base.radius * ((sx + sy) * 0.5f);
+            p.thickness = base.thickness * ((sx + sy) * 0.5f);
+            p.depth = base.depth * sz;
+            break;
+        default:
+            break;
+    }
+    return p;
+}
+
+SerialValue SerializePrimitiveParams(const PrimitiveParams& p) {
+    SerialValue o = SerialValue::MakeObject();
+    o["width"] = p.width;
+    o["height"] = p.height;
+    o["depth"] = p.depth;
+    o["radius"] = p.radius;
+    o["topRadius"] = p.topRadius;
+    o["majorRadius"] = p.majorRadius;
+    o["minorRadius"] = p.minorRadius;
+    o["thickness"] = p.thickness;
+    o["length"] = p.length;
+    o["rise"] = p.rise;
+    o["tread"] = p.tread;
+    o["angularRange"] = p.angularRange;
+    o["subdivisionsX"] = p.subdivisionsX;
+    o["subdivisionsY"] = p.subdivisionsY;
+    o["subdivisionsZ"] = p.subdivisionsZ;
+    o["sides"] = p.sides;
+    o["segments"] = p.segments;
+    o["rings"] = p.rings;
+    o["steps"] = p.steps;
+    o["caps"] = p.caps;
+    o["solid"] = p.solid;
+    o["autoStepCount"] = p.autoStepCount;
+    o["stairStyle"] = p.stairStyle;
+    o["mullionsX"] = p.mullionsX;
+    o["mullionsY"] = p.mullionsY;
+    o["sillDepth"] = p.sillDepth;
+    o["headerHeight"] = p.headerHeight;
+    o["legHeight"] = p.legHeight;
+    o["uvScale"] = p.uvScale;
+    return o;
+}
+
+bool DeserializePrimitiveParams(const SerialValue& v, PrimitiveParams& p) {
+    if (!v.IsObject()) return false;
+    auto flt = [&](const char* k, f32 def) {
+        const SerialValue* f = v.Find(k);
+        return f ? static_cast<f32>(f->AsFloat(def)) : def;
+    };
+    auto cnt = [&](const char* k, u32 def) {
+        const SerialValue* f = v.Find(k);
+        return f ? static_cast<u32>(std::max<i64>(0, f->AsInt(def))) : def;
+    };
+    auto bl = [&](const char* k, bool def) {
+        const SerialValue* f = v.Find(k);
+        return f ? f->AsBool(def) : def;
+    };
+    p.width = flt("width", p.width);
+    p.height = flt("height", p.height);
+    p.depth = flt("depth", p.depth);
+    p.radius = flt("radius", p.radius);
+    p.topRadius = flt("topRadius", p.topRadius);
+    p.majorRadius = flt("majorRadius", p.majorRadius);
+    p.minorRadius = flt("minorRadius", p.minorRadius);
+    p.thickness = flt("thickness", p.thickness);
+    p.length = flt("length", p.length);
+    p.rise = flt("rise", p.rise);
+    p.tread = flt("tread", p.tread);
+    p.angularRange = flt("angularRange", p.angularRange);
+    p.subdivisionsX = cnt("subdivisionsX", p.subdivisionsX);
+    p.subdivisionsY = cnt("subdivisionsY", p.subdivisionsY);
+    p.subdivisionsZ = cnt("subdivisionsZ", p.subdivisionsZ);
+    p.sides = cnt("sides", p.sides);
+    p.segments = cnt("segments", p.segments);
+    p.rings = cnt("rings", p.rings);
+    p.steps = cnt("steps", p.steps);
+    p.caps = bl("caps", p.caps);
+    p.solid = bl("solid", p.solid);
+    p.autoStepCount = bl("autoStepCount", p.autoStepCount);
+    p.stairStyle = cnt("stairStyle", p.stairStyle);
+    p.mullionsX = cnt("mullionsX", p.mullionsX);
+    p.mullionsY = cnt("mullionsY", p.mullionsY);
+    p.sillDepth = flt("sillDepth", p.sillDepth);
+    p.headerHeight = flt("headerHeight", p.headerHeight);
+    p.legHeight = flt("legHeight", p.legHeight);
+    p.uvScale = flt("uvScale", p.uvScale);
+    return true;
 }
 
 bool BuildPrimitive(PrimitiveKind kind, const PrimitiveParams& params, EditableMesh& out,
@@ -482,7 +639,14 @@ bool BuildCylinder(const PrimitiveParams& p, EditableMesh& out, std::string* err
     }
     Builder b(out);
     const f32 hy = p.height * 0.5f;
-    EmitLathe(b, {{hy, p.radius}, {-hy, p.radius}}, p.sides, p.uvScale, p.uvOffset, false);
+    const u32 segs = std::max(1u, p.segments);
+    std::vector<Vec2> rings;
+    rings.reserve(segs + 1);
+    for (u32 i = 0; i <= segs; ++i) {
+        const f32 t = static_cast<f32>(i) / static_cast<f32>(segs);
+        rings.push_back({hy - p.height * t, p.radius});  // top (+hy) down to bottom (-hy)
+    }
+    EmitLathe(b, rings, p.sides, p.uvScale, p.uvOffset, false);
     if (p.caps) {
         EmitCap(b, hy, p.radius, p.sides, true, p.uvScale, p.uvOffset);
         EmitCap(b, -hy, p.radius, p.sides, false, p.uvScale, p.uvOffset);
@@ -518,7 +682,14 @@ bool BuildCone(const PrimitiveParams& p, EditableMesh& out, std::string* error) 
     Builder b(out);
     const f32 hy = p.height * 0.5f;
     const f32 top = std::max(0.0f, p.topRadius);
-    EmitLathe(b, {{hy, top}, {-hy, p.radius}}, p.sides, p.uvScale, p.uvOffset, false);
+    const u32 segs = std::max(1u, p.segments);
+    std::vector<Vec2> rings;
+    rings.reserve(segs + 1);
+    for (u32 i = 0; i <= segs; ++i) {
+        const f32 t = static_cast<f32>(i) / static_cast<f32>(segs);
+        rings.push_back({hy - p.height * t, top + (p.radius - top) * t});  // top down to base
+    }
+    EmitLathe(b, rings, p.sides, p.uvScale, p.uvOffset, false);
     if (p.caps) {
         if (top > 1.0e-5f) EmitCap(b, hy, top, p.sides, true, p.uvScale, p.uvOffset);
         EmitCap(b, -hy, p.radius, p.sides, false, p.uvScale, p.uvOffset);
@@ -603,11 +774,21 @@ bool BuildStairs(const PrimitiveParams& p, EditableMesh& out, std::string* error
     const u32 steps = p.steps;
     const f32 rise = p.height / static_cast<f32>(steps);
     const f32 run = p.depth / static_cast<f32>(steps);
+    const bool open = (p.stairStyle == 1);
+    // Open treads float: a slab whose top sits at the step height, leaving the
+    // riser open. Clamp the slab thickness so it never exceeds one rise.
+    const f32 slab = std::clamp(p.thickness, 0.01f, rise);
     for (u32 i = 0; i < steps; ++i) {
         const f32 top = rise * static_cast<f32>(i + 1);
         const f32 z = -p.depth * 0.5f + run * (static_cast<f32>(i) + 0.5f);
-        EmitBox(b, V(0.0f, top * 0.5f, z), V(p.width * 0.5f, top * 0.5f, run * 0.5f), 1, 1, 1,
-                p.uvScale, p.uvOffset, false);
+        if (open) {
+            EmitBox(b, V(0.0f, top - slab * 0.5f, z),
+                    V(p.width * 0.5f, slab * 0.5f, run * 0.5f), 1, 1, 1, p.uvScale, p.uvOffset,
+                    false);
+        } else {
+            EmitBox(b, V(0.0f, top * 0.5f, z), V(p.width * 0.5f, top * 0.5f, run * 0.5f), 1, 1, 1,
+                    p.uvScale, p.uvOffset, false);
+        }
     }
     OrientClosedOutward(out);
     Finish(out);
@@ -638,23 +819,66 @@ bool BuildArch(const PrimitiveParams& p, EditableMesh& out, std::string* error) 
     const f32 inner = p.radius - thickness;
     const f32 range = Math::Radians(std::clamp(p.angularRange, 1.0f, 359.0f));
     const u32 segments = p.segments;
-    std::vector<Vec2> profile;
-    profile.reserve(segments * 2 + 2);
+    const f32 z0 = -p.depth * 0.5f;
+    const f32 z1 = p.depth * 0.5f;
+
+    // Centre the sweep on the apex (vertical up) so the arch reads as a true
+    // arch (∩) with level feet, rather than a sideways band.
+    auto ang = [&](u32 i) {
+        return kPi * 0.5f - range * 0.5f + range * static_cast<f32>(i) / static_cast<f32>(segments);
+    };
+    // Lift so the arch's feet sit at Y = 0, plus the leg length so the posts
+    // reach the ground below the band.
+    const f32 legLift = std::max(0.0f, p.legHeight);
+    f32 minY = std::numeric_limits<f32>::max();
     for (u32 i = 0; i <= segments; ++i) {
-        const f32 a = -range * 0.5f + range * static_cast<f32>(i) / static_cast<f32>(segments);
-        profile.push_back({p.radius * std::cos(a), p.radius * std::sin(a)});
+        const f32 s = std::sin(ang(i));
+        minY = std::min({minY, p.radius * s, inner * s});
     }
-    for (u32 i = 0; i <= segments; ++i) {
-        const f32 a = range * 0.5f - range * static_cast<f32>(i) / static_cast<f32>(segments);
-        profile.push_back({inner * std::cos(a), inner * std::sin(a)});
-    }
-    // Lift so the arch's base sits at Y = 0.
-    f32 minY = profile[0].y;
-    for (const Vec2& pt : profile) minY = std::min(minY, pt.y);
-    for (Vec2& pt : profile) pt.y -= minY;
+    auto P = [&](f32 rad, u32 i, f32 z) {
+        const f32 a = ang(i);
+        return V(rad * std::cos(a), rad * std::sin(a) - minY + legLift, z);
+    };
+
+    // Build the annular sector as a watertight solid: outer wall, inner wall,
+    // front/back faces and the two end faces are each emitted as per-segment
+    // quads, so the concave inner curve is always sealed (no see-through slice).
     Builder b(out);
-    ExtrudeAlongZ(b, profile, -p.depth * 0.5f, p.depth * 0.5f, true, p.uvScale, p.uvOffset,
-                  false);
+    for (u32 i = 0; i < segments; ++i) {
+        // Outer cylindrical wall (normal points radially outward).
+        b.Face({P(p.radius, i, z0), P(p.radius, i + 1, z0), P(p.radius, i + 1, z1),
+                P(p.radius, i, z1)}, p.uvScale, p.uvOffset, false);
+        // Inner cylindrical wall (normal points toward the opening).
+        b.Face({P(inner, i, z1), P(inner, i + 1, z1), P(inner, i + 1, z0), P(inner, i, z0)},
+               p.uvScale, p.uvOffset, false);
+        // Front face (+Z) and back face (-Z) annular strips.
+        b.Face({P(inner, i, z1), P(p.radius, i, z1), P(p.radius, i + 1, z1), P(inner, i + 1, z1)},
+               p.uvScale, p.uvOffset, false);
+        b.Face({P(inner, i + 1, z0), P(p.radius, i + 1, z0), P(p.radius, i, z0), P(inner, i, z0)},
+               p.uvScale, p.uvOffset, false);
+    }
+    // End faces that cap the two ends of the band (the arch's feet).
+    b.Face({P(inner, 0, z0), P(p.radius, 0, z0), P(p.radius, 0, z1), P(inner, 0, z1)}, p.uvScale,
+           p.uvOffset, false);
+    b.Face({P(inner, segments, z1), P(p.radius, segments, z1), P(p.radius, segments, z0),
+            P(inner, segments, z0)}, p.uvScale, p.uvOffset, false);
+    // Straight legs (posts) under each end, from the ground up into the band.
+    if (legLift > 0.0f) {
+        for (u32 end : {0u, segments}) {
+            const f32 a = ang(end);
+            const f32 xi = inner * std::cos(a);
+            const f32 xo = p.radius * std::cos(a);
+            const f32 xlo = std::min(xi, xo);
+            const f32 xhi = std::max(xi, xo);
+            if (xhi - xlo < 1.0e-4f) continue;  // end at the apex: no sensible leg
+            // Top overlaps the foot so there is no gap; bottom rests on Y = 0.
+            const f32 footTop =
+                std::max(inner * std::sin(a), p.radius * std::sin(a)) - minY + legLift;
+            EmitBox(b, V((xlo + xhi) * 0.5f, footTop * 0.5f, 0.0f),
+                    V((xhi - xlo) * 0.5f, footTop * 0.5f, p.depth * 0.5f), 1, 1, 1, p.uvScale,
+                    p.uvOffset, false);
+        }
+    }
     OrientClosedOutward(out);
     Finish(out);
     return true;
@@ -666,16 +890,20 @@ bool BuildDoorway(const PrimitiveParams& p, EditableMesh& out, std::string* erro
         return false;
     }
     const f32 doorW = std::min(p.width * 0.5f, p.width - 0.2f);
-    const f32 doorH = std::min(p.height * 0.8f, p.height - 0.2f);
+    // Header (lintel) beam: explicit height when headerHeight > 0, else derived
+    // so the opening is 80% of the total height (legacy behaviour).
+    const f32 lintelH = p.headerHeight > 0.0f
+                            ? std::clamp(p.headerHeight, 0.05f, p.height - 0.2f)
+                            : std::max(0.05f, p.height - std::min(p.height * 0.8f, p.height - 0.2f));
+    const f32 doorH = p.height - lintelH;
     const f32 jambW = std::max(0.05f, (p.width - doorW) * 0.5f);
     const f32 hd = p.depth * 0.5f;
     Builder b(out);
-    // Left jamb, right jamb, lintel.
+    // Left jamb, right jamb, header beam.
     EmitBox(b, V(-(p.width * 0.5f - jambW * 0.5f), p.height * 0.5f, 0.0f),
             V(jambW * 0.5f, p.height * 0.5f, hd), 1, 1, 1, p.uvScale, p.uvOffset, false);
     EmitBox(b, V(p.width * 0.5f - jambW * 0.5f, p.height * 0.5f, 0.0f),
             V(jambW * 0.5f, p.height * 0.5f, hd), 1, 1, 1, p.uvScale, p.uvOffset, false);
-    const f32 lintelH = std::max(0.05f, p.height - doorH);
     EmitBox(b, V(0.0f, doorH + lintelH * 0.5f, 0.0f), V(doorW * 0.5f, lintelH * 0.5f, hd), 1, 1,
             1, p.uvScale, p.uvOffset, false);
     Finish(out);
@@ -693,14 +921,39 @@ bool BuildWindow(const PrimitiveParams& p, EditableMesh& out, std::string* error
     const f32 jambW = std::max(0.05f, (p.width - winW) * 0.5f);
     const f32 hd = p.depth * 0.5f;
     Builder b(out);
+    // Side jambs.
     EmitBox(b, V(-(p.width * 0.5f - jambW * 0.5f), p.height * 0.5f, 0.0f),
             V(jambW * 0.5f, p.height * 0.5f, hd), 1, 1, 1, p.uvScale, p.uvOffset, false);
     EmitBox(b, V(p.width * 0.5f - jambW * 0.5f, p.height * 0.5f, 0.0f),
             V(jambW * 0.5f, p.height * 0.5f, hd), 1, 1, 1, p.uvScale, p.uvOffset, false);
-    EmitBox(b, V(0.0f, sillH * 0.5f, 0.0f), V(winW * 0.5f, sillH * 0.5f, hd), 1, 1, 1, p.uvScale,
-            p.uvOffset, false);
+    // Head (top rail).
     EmitBox(b, V(0.0f, p.height - sillH * 0.5f, 0.0f), V(winW * 0.5f, sillH * 0.5f, hd), 1, 1, 1,
             p.uvScale, p.uvOffset, false);
+    // Sill (bottom rail) — optionally projects outward (+Z) as a ledge spanning
+    // the full outer width.
+    const f32 proj = std::max(0.0f, p.sillDepth);
+    if (proj > 0.0f) {
+        EmitBox(b, V(0.0f, sillH * 0.5f, proj * 0.5f),
+                V(p.width * 0.5f, sillH * 0.5f, hd + proj * 0.5f), 1, 1, 1, p.uvScale, p.uvOffset,
+                false);
+    } else {
+        EmitBox(b, V(0.0f, sillH * 0.5f, 0.0f), V(winW * 0.5f, sillH * 0.5f, hd), 1, 1, 1,
+                p.uvScale, p.uvOffset, false);
+    }
+    // Glazing bars (mullions) dividing the clear opening.
+    const f32 glassY0 = sillH;                 // bottom of opening
+    const f32 glassCy = sillH + winH * 0.5f;   // opening centre
+    const f32 barT = std::min({0.05f, winW * 0.15f, winH * 0.15f});
+    for (u32 i = 1; i <= p.mullionsX; ++i) {
+        const f32 x = -winW * 0.5f + winW * static_cast<f32>(i) / static_cast<f32>(p.mullionsX + 1);
+        EmitBox(b, V(x, glassCy, 0.0f), V(barT * 0.5f, winH * 0.5f, hd), 1, 1, 1, p.uvScale,
+                p.uvOffset, false);
+    }
+    for (u32 i = 1; i <= p.mullionsY; ++i) {
+        const f32 y = glassY0 + winH * static_cast<f32>(i) / static_cast<f32>(p.mullionsY + 1);
+        EmitBox(b, V(0.0f, y, 0.0f), V(winW * 0.5f, barT * 0.5f, hd), 1, 1, 1, p.uvScale,
+                p.uvOffset, false);
+    }
     Finish(out);
     return true;
 }

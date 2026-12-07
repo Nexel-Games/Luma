@@ -245,6 +245,9 @@ void ProMeshPanel::Draw(Slate::Context& ui, const Rect& body, PanelContext& ctx)
                        std::max(body.Bottom() - y, 0.0f)};
     ui.PushClip(content);
     f32 cy = y - m_scroll + 6.0f;
+    // Selected parametric primitive's shape properties are available in every
+    // category, above the category content.
+    DrawParametricProps(ui, content, cy);
     switch (m_category) {
         case ProMeshCategory::Create: DrawCreate(ui, content, cy); break;
         case ProMeshCategory::XForm: DrawXForm(ui, content, cy); break;
@@ -319,6 +322,7 @@ void ProMeshPanel::DrawRail(Slate::Context& ui, const Rect& rail) {
         if (hover && ui.mousePressed(0) && !on) {
             m_category = cat;
             m_tool = DefaultToolFor(cat);
+            m_toolActive = false;  // never auto-select a tool; wait for a click
         }
         ui.Tooltip(Slate::Context::ID(std::string("pm.cat.") + CatName(cat)), r,
                    std::string(CatName(cat)) + "\n" + CatTip(cat));
@@ -344,13 +348,14 @@ bool ProMeshPanel::Section(Slate::Context& ui, const Rect& body, f32& y, const c
 }
 
 bool ProMeshPanel::ToolButton(Slate::Context& ui, const Rect& r, ProMeshTool tool) {
-    const bool on = m_tool == tool;
+    const bool on = m_toolActive && m_tool == tool;
     const Color ic = on ? Color::RGB(255, 255, 255) : ui.theme().textDim;
     const bool clicked = ui.IconTextButton(
         Slate::Context::ID(std::string("pm.tool.") + ToolName(tool)), r, ToolIcon(tool),
         ToolShort(tool), ic, on, 18.0f);
     if (clicked) {
         m_tool = tool;
+        m_toolActive = true;  // an explicit click is what activates a tool
         m_enterTool = true;  // EditorScreen decides if this tool enters a confirm mode
         m_enterToolWhich = tool;
     }
@@ -377,6 +382,7 @@ void ProMeshPanel::DrawToolGrid(Slate::Context& ui, const Rect& body, f32& y,
 }
 
 void ProMeshPanel::DrawActiveToolParams(Slate::Context& ui, const Rect& body, f32& y) {
+    if (!m_toolActive) return;  // nothing selected -> no params, no Apply button
     Slate::Theme& t = ui.theme();
     ui.Panel({body.x + 8.0f, y + 2.0f, body.w - 16.0f, 1.0f}, t.propertyDivider);
     y += 8.0f;
@@ -538,6 +544,224 @@ void ProMeshPanel::DrawCreate(Slate::Context& ui, const Rect& body, f32& y) {
                m_placingActive ? "Click in the viewport to place it." : "Pick a primitive to place.",
                m_placingActive ? t.text : t.textDim);
     y += 26.0f;
+}
+
+void ProMeshPanel::SetParametricTarget(bool has, ProMesh::PrimitiveKind kind,
+                                       const ProMesh::PrimitiveParams& params, u64 stamp) {
+    m_hasParametric = has;
+    if (!has) {
+        m_paramStamp = 0;
+        return;
+    }
+    m_paramKind = kind;
+    // Re-sync the edit buffer only when the target (or its kind) changes, so an
+    // in-progress spin-box edit is not overwritten by the value we just applied.
+    if (stamp != m_paramStamp) {
+        m_paramStamp = stamp;
+        m_paramEdit = params;
+        m_paramDirty = false;
+    }
+}
+
+void ProMeshPanel::DrawParametricProps(Slate::Context& ui, const Rect& body, f32& y) {
+    if (!m_hasParametric) return;
+    Slate::Theme& t = ui.theme();
+
+    y += 6.0f;
+    if (!Section(ui, body, y, "primprops",
+                 (std::string(ProMesh::PrimitiveName(m_paramKind)) + " Properties").c_str(),
+                 m_openPrimProps)) {
+        return;
+    }
+    y += 4.0f;
+
+    const f32 labelW = 104.0f;
+    const f32 fieldX = body.x + 12.0f + labelW + 8.0f;
+    const f32 fieldW = std::max(body.w - (fieldX - body.x) - 12.0f, 48.0f);
+    ProMesh::PrimitiveParams& p = m_paramEdit;
+
+    auto label = [&](std::string_view s) {
+        ui.LabelIn({body.x + 12.0f, y, labelW, kRow}, s, t.textDim);
+    };
+    // Metric length field.
+    auto len = [&](const char* id, std::string_view name, f32& value, f64 lo) {
+        label(name);
+        Slate::SpinBoxOptions o;
+        o.min = lo;
+        o.delta = 0.01;
+        o.speed = 0.01;
+        o.suffix = " m";
+        if (ui.SpinBox(Slate::Context::ID(id), {fieldX, y, fieldW, kRow}, value, o).changed)
+            m_paramDirty = true;
+        y += kRow + 4.0f;
+    };
+    // Integer count field (edited through a float mirror).
+    auto count = [&](const char* id, std::string_view name, u32& value, int lo, int hi) {
+        label(name);
+        f32 f = static_cast<f32>(value);
+        Slate::SpinBoxOptions o;
+        o.min = static_cast<f64>(lo);
+        o.max = static_cast<f64>(hi);
+        o.delta = 1.0;
+        o.speed = 0.15;
+        o.minFractionalDigits = 0;
+        o.maxFractionalDigits = 0;
+        if (ui.SpinBox(Slate::Context::ID(id), {fieldX, y, fieldW, kRow}, f, o).changed) {
+            value = static_cast<u32>(std::lround(std::clamp<f32>(f, static_cast<f32>(lo),
+                                                                static_cast<f32>(hi))));
+            m_paramDirty = true;
+        }
+        y += kRow + 4.0f;
+    };
+    auto deg = [&](const char* id, std::string_view name, f32& value, f64 lo, f64 hi) {
+        label(name);
+        Slate::SpinBoxOptions o;
+        o.min = lo;
+        o.max = hi;
+        o.delta = 1.0;
+        o.suffix = " deg";
+        if (ui.SpinBox(Slate::Context::ID(id), {fieldX, y, fieldW, kRow}, value, o).changed)
+            m_paramDirty = true;
+        y += kRow + 4.0f;
+    };
+    auto check = [&](const char* id, std::string_view name, bool& value) {
+        if (ui.Checkbox(Slate::Context::ID(id), {body.x + 12.0f, y, body.w - 24.0f, kRow}, name,
+                        value))
+            m_paramDirty = true;
+        y += kRow + 4.0f;
+    };
+
+    using K = ProMesh::PrimitiveKind;
+    switch (m_paramKind) {
+        case K::Box:
+            len("pm.pp.w", "Width", p.width, 0.01);
+            len("pm.pp.h", "Height", p.height, 0.01);
+            len("pm.pp.d", "Depth", p.depth, 0.01);
+            count("pm.pp.sx", "Subdivisions X", p.subdivisionsX, 1, 64);
+            count("pm.pp.sy", "Subdivisions Y", p.subdivisionsY, 1, 64);
+            count("pm.pp.sz", "Subdivisions Z", p.subdivisionsZ, 1, 64);
+            break;
+        case K::Plane:
+            len("pm.pp.w", "Width", p.width, 0.01);
+            len("pm.pp.d", "Depth", p.depth, 0.01);
+            count("pm.pp.sx", "Subdivisions X", p.subdivisionsX, 1, 128);
+            count("pm.pp.sz", "Subdivisions Z", p.subdivisionsZ, 1, 128);
+            break;
+        case K::Cylinder:
+            len("pm.pp.r", "Radius", p.radius, 0.01);
+            len("pm.pp.h", "Height", p.height, 0.01);
+            count("pm.pp.sd", "Sides", p.sides, 3, 256);
+            count("pm.pp.sg", "Height Segments", p.segments, 1, 128);
+            check("pm.pp.cap", "Caps", p.caps);
+            break;
+        case K::Sphere:
+            len("pm.pp.r", "Radius", p.radius, 0.01);
+            count("pm.pp.sd", "Sides", p.sides, 3, 256);
+            count("pm.pp.rg", "Rings", p.rings, 2, 256);
+            break;
+        case K::Cone:
+            len("pm.pp.r", "Base Radius", p.radius, 0.01);
+            len("pm.pp.tr", "Top Radius", p.topRadius, 0.0);
+            len("pm.pp.h", "Height", p.height, 0.01);
+            count("pm.pp.sd", "Sides", p.sides, 3, 256);
+            count("pm.pp.sg", "Height Segments", p.segments, 1, 128);
+            check("pm.pp.cap", "Caps", p.caps);
+            break;
+        case K::Torus:
+            len("pm.pp.mr", "Major Radius", p.majorRadius, 0.01);
+            len("pm.pp.nr", "Minor Radius", p.minorRadius, 0.01);
+            count("pm.pp.sd", "Sides", p.sides, 3, 256);
+            count("pm.pp.rg", "Rings", p.rings, 3, 256);
+            break;
+        case K::Capsule:
+            len("pm.pp.r", "Radius", p.radius, 0.01);
+            len("pm.pp.h", "Height", p.height, 0.01);
+            count("pm.pp.sd", "Sides", p.sides, 3, 256);
+            count("pm.pp.rg", "Cap Rings", p.rings, 2, 128);
+            break;
+        case K::Prism:
+            len("pm.pp.r", "Radius", p.radius, 0.01);
+            len("pm.pp.h", "Height", p.height, 0.01);
+            count("pm.pp.sd", "Sides", p.sides, 3, 64);
+            break;
+        case K::Stairs: {
+            len("pm.pp.w", "Width", p.width, 0.01);
+            len("pm.pp.h", "Total Height", p.height, 0.01);
+            len("pm.pp.d", "Run / Length", p.depth, 0.01);
+            // Construction style: a two-button segmented control.
+            label("Style");
+            {
+                const f32 segW = (fieldW - 6.0f) * 0.5f;
+                const char* names[2] = {"Closed", "Open"};
+                const char* ids[2] = {"pm.pp.styC", "pm.pp.styO"};
+                for (u32 s = 0; s < 2; ++s) {
+                    const Rect r{fieldX + static_cast<f32>(s) * (segW + 6.0f), y, segW, kRow};
+                    if (ui.Selectable(Slate::Context::ID(ids[s]), r, names[s],
+                                      p.stairStyle == s) &&
+                        p.stairStyle != s) {
+                        p.stairStyle = s;
+                        m_paramDirty = true;
+                    }
+                }
+                y += kRow + 4.0f;
+            }
+            if (p.stairStyle == 1) len("pm.pp.ts", "Tread Thickness", p.thickness, 0.01);
+            check("pm.pp.auto", "Auto Step Count", p.autoStepCount);
+            if (p.autoStepCount) {
+                len("pm.pp.tr", "Step Depth", p.tread, 0.02);
+                ProMesh::PrimitiveParams derived = p;
+                ProMesh::ApplyPrimitiveDerivations(K::Stairs, derived);
+                label("Steps");
+                ui.LabelIn({fieldX, y, fieldW, kRow}, std::to_string(derived.steps), t.text);
+                y += kRow + 4.0f;
+            } else {
+                count("pm.pp.st", "Step Count", p.steps, 1, 256);
+            }
+            break;
+        }
+        case K::Ramp:
+            len("pm.pp.w", "Width", p.width, 0.01);
+            len("pm.pp.h", "Height", p.height, 0.01);
+            len("pm.pp.d", "Length", p.depth, 0.01);
+            break;
+        case K::Arch:
+            len("pm.pp.r", "Radius", p.radius, 0.01);
+            len("pm.pp.th", "Wall Thickness", p.thickness, 0.01);
+            len("pm.pp.d", "Depth", p.depth, 0.01);
+            deg("pm.pp.ar", "Angular Range", p.angularRange, 1.0, 359.0);
+            len("pm.pp.lg", "Leg Height", p.legHeight, 0.0);
+            count("pm.pp.sg", "Segments", p.segments, 2, 128);
+            break;
+        case K::Doorway:
+            len("pm.pp.w", "Opening Width", p.width, 0.01);
+            len("pm.pp.h", "Total Height", p.height, 0.01);
+            len("pm.pp.d", "Wall Depth", p.depth, 0.01);
+            len("pm.pp.hh", "Header Height", p.headerHeight, 0.0);
+            break;
+        case K::Window:
+            len("pm.pp.w", "Opening Width", p.width, 0.01);
+            len("pm.pp.h", "Opening Height", p.height, 0.01);
+            len("pm.pp.d", "Wall Depth", p.depth, 0.01);
+            count("pm.pp.mx", "Vertical Bars", p.mullionsX, 0, 16);
+            count("pm.pp.my", "Horizontal Bars", p.mullionsY, 0, 16);
+            len("pm.pp.sd", "Sill Projection", p.sillDepth, 0.0);
+            break;
+        case K::Wall:
+            len("pm.pp.w", "Length", p.width, 0.01);
+            len("pm.pp.h", "Height", p.height, 0.01);
+            len("pm.pp.d", "Thickness", p.depth, 0.01);
+            break;
+        case K::Slab:
+            len("pm.pp.w", "Width", p.width, 0.01);
+            len("pm.pp.d", "Depth", p.depth, 0.01);
+            len("pm.pp.h", "Thickness", p.height, 0.01);
+            break;
+        default:
+            ui.LabelIn({body.x + 12.0f, y, body.w - 24.0f, kRow},
+                       "This primitive has no editable properties.", t.textDim);
+            y += kRow + 4.0f;
+            break;
+    }
 }
 
 void ProMeshPanel::DrawDetails(Slate::Context& ui, const Rect& body, f32& y) {

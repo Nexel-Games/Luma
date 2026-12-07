@@ -5,6 +5,7 @@
 
 #include "Luma/Math/Math.h"
 #include "Luma/ProMesh/EditableMesh.h"
+#include "Luma/ProMesh/Primitives.h"
 #include "Luma/RHI/Renderer.h"
 #include "Luma/Asset/AssetId.h"
 
@@ -124,6 +125,16 @@ struct LandscapeComponent {
 // slots are virtual asset paths ("" = the Default Material).
 struct ProMeshComponent {
     ProMesh::EditableMesh mesh;
+
+    // Parametric primitive source. While `parametric` is true, `mesh` is a
+    // regenerated copy of BuildPrimitive(primitiveKind, primitiveParams) and the
+    // ProMesh panel shows editable shape properties (step count, radius, ...).
+    // The first destructive topology edit (extrude, inset, delete, subdivide, a
+    // geometry transform, ...) commits `mesh` to a free-form editable mesh and
+    // clears `parametric`; this is one-way, mirroring Blender/Unreal primitives.
+    bool parametric = false;
+    ProMesh::PrimitiveKind primitiveKind = ProMesh::PrimitiveKind::Empty;
+    ProMesh::PrimitiveParams primitiveParams{};
 
     // Editor display settings (persisted with the actor).
     bool showWireframe = true;

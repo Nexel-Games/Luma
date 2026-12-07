@@ -186,6 +186,7 @@ void CanvasEditor::Draw(Slate::Context& ui, const Slate::Rect& area) {
 void CanvasEditor::DrawHierarchy(Slate::Context& ui, const Slate::Rect& area) {
     const auto& theme = ui.theme();
     ui.PanelBordered(area, theme.surface1, theme.outline);
+    ui.HeaderSeparator({area.x, area.y, area.w, 6.0f});
     const auto& asset = m_document.Asset();
     std::unordered_map<UI::ElementId, std::vector<const UI::CanvasElementDefinition*>> children;
     for (const auto& element : asset.elements) children[element.parent].push_back(&element);
@@ -240,6 +241,7 @@ void CanvasEditor::DrawLibrary(Slate::Context& ui, const Slate::Rect& area) {
     ui.PanelBordered(area, theme.surface1, theme.outline);
     ui.SearchBox(Slate::Context::ID("canvas.library.search"), {area.x + 8, area.y + 6, area.w - 16, 24},
                  m_librarySearch, "Search elements");
+    ui.HeaderSeparator({area.x, area.y, area.w, 34.0f});
     auto lower = [](std::string value) {
         std::transform(value.begin(), value.end(), value.begin(),
                        [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
@@ -837,6 +839,7 @@ void CanvasEditor::DrawColorDialog(Slate::Context& ui) {
 void CanvasEditor::DrawTimeline(Slate::Context& ui, const Slate::Rect& area) {
     ui.Panel(area, ui.theme().surface1);
     if (area.w < 220 || area.h < 58) return;
+    ui.HeaderSeparator({area.x, area.y, area.w, 34.0f});
     const auto id = Slate::Context::ID("canvas.timeline");
     const auto& asset = m_document.Asset();
     const auto selected = m_document.Selection();
@@ -1062,11 +1065,14 @@ void CanvasEditor::DrawInspector(Slate::Context& ui, const Slate::Rect& area) {
     const int page = ui.Combo(id, {area.x + 8, area.y + 5, area.w - 16, 26},
                              {"Element Details", "Canvas Settings", "Bindings", "Validation"}, m_detailsPage);
     if (page != m_detailsPage) { m_detailsPage = page; m_detailsScroll = 0; }
+    ui.HeaderSeparator({area.x, area.y, area.w, 38.0f});
     const auto& asset = m_document.Asset();
     const auto selected = m_document.Selection();
     const std::string key = "canvas.field." + std::to_string(selected.high) + "." + std::to_string(selected.low);
     const Slate::Rect body{area.x + 6, area.y + 39, area.w - 12, area.h - 43};
-    ui.PushClip(body);
+    // Row-grid hairlines bleed to the panel edges like the main Inspector
+    // (panelLeft..panelRight), so clip the full panel width, not the inset body.
+    ui.PushClip({area.x, body.y, area.w, body.h});
     f32 y = body.y - m_detailsScroll;
     auto heading = [&](std::string_view label) {
         y += 5;
@@ -1075,9 +1081,13 @@ void CanvasEditor::DrawInspector(Slate::Context& ui, const Slate::Rect& area) {
         y += 33;
     };
     auto row = [&](std::string_view label) {
+        const f32 rowTop = y;
         const f32 labelW = std::min(102.0f, body.w * .46f);
         ui.LabelIn({body.x + 4, y, labelW - 5, 24}, label, theme.textDim);
         const Slate::Rect field{body.x + labelW, y, body.w - labelW - 10, 24};
+        // Band spans the whole panel (area), so the hairline reaches both edges
+        // exactly as the Inspector's PropertyRowGrid does; divider at the column split.
+        ui.PropertyRowGrid({area.x, rowTop, area.w, 31.0f}, body.x + labelW);
         y += 31;
         return field;
     };

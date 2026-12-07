@@ -46,7 +46,44 @@ Entity MakeDynamicSphere(Scene& scene, float y) {
     return e;
 }
 
+// A dynamic entity whose collision comes from a ProMesh box via MeshCollider.
+Entity MakeDynamicProMeshBox(Scene& scene, float y) {
+    Entity e = scene.CreateEntity("ProMeshBox");
+    scene.Registry().get<TransformComponent>(e).position = {0.0f, y, 0.0f};
+    auto& pm = scene.Registry().emplace<ProMeshComponent>(e);
+    for (int sx = -1; sx <= 1; sx += 2)
+        for (int sy = -1; sy <= 1; sy += 2)
+            for (int sz = -1; sz <= 1; sz += 2)
+                pm.mesh.positions.push_back(Math::Vec3{0.5f * sx, 0.5f * sy, 0.5f * sz});
+    RigidBodyComponent rb;
+    rb.motionType = BodyMotionType::Dynamic;
+    rb.mass = 1.0f;
+    scene.Registry().emplace<RigidBodyComponent>(e, rb);
+    scene.Registry().emplace<MeshColliderComponent>(e);
+    return e;
+}
+
 }  // namespace
+
+TEST_CASE("CRXSH integration: a ProMesh mesh collider falls onto ground and rests",
+          "[crxsh][integration][meshcollider]") {
+    Scene scene;
+    MakeStaticGround(scene);
+    const Entity box = MakeDynamicProMeshBox(scene, 5.0f);
+
+    PhysicsSceneSystem physics;
+    physics.OnPlayBegin(scene);
+    CHECK(physics.ActiveBodyCount(scene) == 2u);  // the convex hull built a body
+
+    const f64 dt = 1.0 / 60.0;
+    for (int i = 0; i < 360; ++i) physics.FixedUpdate(scene, dt);
+
+    const auto& tc = scene.Registry().get<TransformComponent>(box);
+    // Box half 0.5 resting on ground top y=0.5 -> centre settles near y=1.0,
+    // and must not sink through the floor.
+    CHECK(tc.position.y < 5.0f);                        // it fell
+    CHECK_THAT(tc.position.y, WithinAbs(1.0f, 0.2f));   // rests on the ground
+}
 
 TEST_CASE("CRXSH integration: a dynamic body falls onto static ground and rests", "[crxsh][integration]") {
     Scene scene;

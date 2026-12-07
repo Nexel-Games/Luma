@@ -63,7 +63,82 @@ as before.
 | PM-02-03 | Custom polygon footprint, Empty mesh | Done | Rejects empty footprint; Empty yields no geometry |
 | PM-02-04 | Parameter validation, defaults, descriptions, ground offset | Done | `DefaultPrimitiveParams`, `PrimitiveGroundOffset`; rejection test |
 | PM-02-05 | Create primitive into the selected ProMesh actor (undoable) | Done | `CreateProMeshPrimitive` + history |
-| PM-02-06 | Place new primitive at the cursor/view surface | Missing | Creates at actor origin; no surface placement/drop preview |
+| PM-02-06 | Place new primitive at the cursor/view surface | Done | `ProMeshPlaceDrop` (landscape/ground raycast, accept/cancel overlay) |
+| PM-02-07 | Parametric primitives: kind+params retained, editable, regenerate | Partial | See below |
+
+#### Parametric primitives (procedural edit) — 2026-12-07
+
+`ProMeshComponent` now stores `parametric` + `primitiveKind` + `primitiveParams`
+(serialized in `ComponentRegistry.cpp`, round-trip tested). A placed primitive
+stays parametric; the ProMesh panel's **Create** category shows per-kind shape
+properties (`ProMeshPanel::DrawParametricProps`) that regenerate the mesh live
+via `EditorScreen::RegenerateParametricProMesh` (one undo step, non-committing).
+The first destructive edit through `ProMeshEdit` **commits** the primitive to a
+free-form mesh (clears `parametric`, captured in undo). Stairs is procedural:
+`autoStepCount` derives `steps` from run/`tread` via
+`ProMesh::ApplyPrimitiveDerivations` (`[promesh]` "Stairs auto step count...").
+
+Done: infrastructure, serialization, per-kind property UI (all kinds, shown in
+every category), commit-on-first-edit, Stairs auto-step. **Procedural resize**:
+scaling a parametric primitive in Object mode with the Scale gizmo drives its
+dimensions via `ProMesh::ScalePrimitiveParams` and regenerates live (e.g. a longer
+staircase gains steps); one non-committing undo step (`ProMeshBeginGizmo`/
+`ProMeshGizmoDrag`/`ProMeshEndGizmo`, `m_proMeshParamResize`). Tests:
+`[promesh]` "Scaling a parametric staircase...".
+**Stairs styles** (advanced generator): `PrimitiveParams::stairStyle` selects
+0 = Closed (steps filled solid to the ground — the solid-base look, default) or
+1 = Open (floating tread slabs with open risers; `thickness` is the tread slab
+thickness). Chosen via a segmented control in `DrawParametricProps`; serialized
+and round-trip tested. Tests: `[promesh]` "Open-style stairs float their
+treads..." (closed touches Y=0, open floats a rise less its thickness; equal
+face counts).
+**Window mullions + sill** (advanced generator): `PrimitiveParams::mullionsX`
+/`mullionsY` add evenly-spaced vertical/horizontal glazing bars dividing the
+opening, and `sillDepth` projects the sill ledge outward (+Z) across the full
+width (0 = flush). Panel fields Vertical Bars / Horizontal Bars / Sill
+Projection; serialized + round-trip tested. Tests: `[promesh]` "Window mullions
+add bars and a projecting sill..." (bar count → box count, sill projection
+extends max Z).
+**Doorway header** (advanced generator): `PrimitiveParams::headerHeight` sets the
+lintel beam height explicitly (0 = auto, legacy 80%-opening behaviour). Panel
+field "Header Height"; serialized + round-trip tested. Test: `[promesh]`
+"Doorway header height controls the lintel beam".
+
+**Arch watertight fix**: `BuildArch` no longer extrudes a concave annular
+profile with a single n-gon cap (which triangulated badly and left the inner
+curve open / see-through). It now emits the solid as per-segment quads — outer
+wall, inner wall, front/back strips and two end caps — so every edge is shared
+by exactly two faces. Test: `[promesh]` "Arch is a watertight solid with no open
+inner curve" checks zero boundary edges across 60/180/270/340° ranges.
+**Arch legs + orientation**: the arch sweep is now centred on the apex (a true
+∩ with level feet) instead of a sideways band. `PrimitiveParams::legHeight`
+adds straight vertical posts under each foot down to Y=0, lifting the band by the
+leg length (0 = bare band). Panel field "Leg Height"; serialized + round-trip
+tested. Test: `[promesh]` "Arch legs raise the band onto posts..." (feet stay on
+the ground; total height grows by exactly the leg length).
+**Cone/Cylinder height segments**: both lathe primitives now honour `segments`
+(default 1) by inserting intermediate rings along the axis; Cone exposes a new
+"Height Segments" field (Cylinder already had one). Test: `[promesh]` "Cylinder
+and cone honour height segments".
+
+**Auto mesh collider (convex hull) — 2026-12-07**: ProMesh primitives now
+auto-get a collider that tracks geometry. New CRXSH kernel shape
+`Collision::ConvexShape` (hull points + GJK/EPA narrowphase vs
+Sphere/Box/Capsule/Convex, plus convex-vs-Plane and convex-vs-Heightfield vertex
+tests; AABB-approx raycast + inertia). New engine `MeshColliderComponent`
+(registered, reflected, Inspector via default reflection drawer); at play begin
+`PhysicsSceneSystem::BuildCollider` builds the hull from the entity's live
+`ProMeshComponent.mesh.positions` (entity scale baked, ≤256 verts used directly
+else a 26-dir k-DOP reduction), so edits/extrusions update collision with no
+sync. `EditorScreen::ProMeshPlaceDrop` emplaces a `MeshColliderComponent` on every
+placed primitive. Tests: `[crxsh][convex]` kernel (cube rests on floor, raycast),
+`[crxsh][integration][meshcollider]` (ProMesh box drops and rests). Variant
+`ShapeData` append is backward-compatible (existing physics suites green).
+Partial/Missing: remaining advanced generator behaviors not yet built (Sphere
+hemisphere, Torus arc); dedicated bounding-box dimension handles (resize
+currently via the Scale gizmo); convex collider raycast is AABB-approximate;
+non-convex primitives (stairs/arch) collide as their convex hull. Not yet
+visually verified in a running editor.
 
 ### Phase 03 — Selection
 

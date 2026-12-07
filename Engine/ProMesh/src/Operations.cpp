@@ -166,11 +166,11 @@ void ShrinkVertices(const EditableMesh& mesh, const MeshAdjacency& adjacency,
     (void)mesh;
 }
 
-bool ExtrudeFaces(EditableMesh& mesh, const std::vector<u32>& faces, f32 distance,
-                  std::string* error) {
+static bool ExtrudeImpl(EditableMesh& mesh, const std::vector<u32>& faces, f32 distance,
+                        bool forceTopology, std::string* error) {
     if (faces.empty()) return true;
     if (!ValidFaces(mesh, faces, error)) return false;
-    if (std::fabs(distance) < 1.0e-6f) return true;
+    if (!forceTopology && std::fabs(distance) < 1.0e-6f) return true;
     const Vec3 normal = RegionNormal(mesh, faces);
     if (Dot(normal, normal) < 1.0e-8f) {
         if (error) *error = "ProMesh extrude: the selected faces have no usable normal";
@@ -249,6 +249,15 @@ bool ExtrudeFaces(EditableMesh& mesh, const std::vector<u32>& faces, f32 distanc
 
     mesh.Touch();
     return true;
+}
+
+bool ExtrudeFaces(EditableMesh& mesh, const std::vector<u32>& faces, f32 distance,
+                  std::string* error) {
+    return ExtrudeImpl(mesh, faces, distance, false, error);
+}
+
+bool ExtrudeFacesInPlace(EditableMesh& mesh, const std::vector<u32>& faces, std::string* error) {
+    return ExtrudeImpl(mesh, faces, 0.0f, true, error);
 }
 
 bool InsetFaces(EditableMesh& mesh, const std::vector<u32>& faces, f32 amount,
@@ -517,6 +526,86 @@ bool Subdivide(EditableMesh& mesh, std::string* error) {
                 quad.uvs = {uv, (uv + uvNext) * 0.5f, uvCentre, (uv + uvPrev) * 0.5f};
             }
             result.push_back(std::move(quad));
+        }
+    }
+    mesh.faces = std::move(result);
+    mesh.Touch();
+    return true;
+}
+
+bool Subdivide(EditableMesh& mesh, const std::vector<u32>& faces, std::string* error) {
+    if (faces.empty()) return Subdivide(mesh, error);  // nothing selected -> whole mesh
+    if (!ValidFaces(mesh, faces, error)) return false;
+    const std::unordered_set<u32> selected(faces.begin(), faces.end());
+    std::unordered_map<u64, u32> midpoints;
+    auto edgeKey = [](u32 a, u32 b) {
+        return (static_cast<u64>(std::min(a, b)) << 32) | std::max(a, b);
+    };
+    auto midpoint = [&](u32 a, u32 b) {
+        const u64 key = edgeKey(a, b);
+        auto it = midpoints.find(key);
+        if (it != midpoints.end()) return it->second;
+        const Vec3 p = Mul(Add(mesh.positions[a], mesh.positions[b]), 0.5f);
+        const u32 index = static_cast<u32>(mesh.positions.size());
+        mesh.positions.push_back(p);
+        midpoints.emplace(key, index);
+        return index;
+    };
+    // Create midpoints on every edge of the selected faces first, so a bordering
+    // non-selected face can find the midpoint that splits its shared edge.
+    for (u32 f : faces) {
+        const MeshFace& face = mesh.faces[f];
+        const u32 n = static_cast<u32>(face.vertices.size());
+        for (u32 i = 0; i < n; ++i) midpoint(face.vertices[i], face.vertices[(i + 1) % n]);
+    }
+    std::vector<MeshFace> result;
+    result.reserve(mesh.faces.size() + faces.size() * 4);
+    for (u32 fi = 0; fi < mesh.faces.size(); ++fi) {
+        const MeshFace& face = mesh.faces[fi];
+        const u32 n = static_cast<u32>(face.vertices.size());
+        const bool hasUv = !face.uvs.empty();
+        if (selected.count(fi)) {
+            // Quad-per-corner around a new face centre (same as the whole-mesh path).
+            const u32 centerIndex = static_cast<u32>(mesh.positions.size());
+            mesh.positions.push_back(mesh.FaceCenter(fi));
+            Vec2 uvCentre{0.0f, 0.0f};
+            if (hasUv) {
+                for (const Vec2& uv : face.uvs) uvCentre = uvCentre + uv;
+                uvCentre = uvCentre * (1.0f / static_cast<f32>(n));
+            }
+            for (u32 i = 0; i < n; ++i) {
+                const u32 prev = (i + n - 1) % n;
+                const u32 next = (i + 1) % n;
+                const u32 midPrev = midpoint(face.vertices[prev], face.vertices[i]);
+                const u32 midNext = midpoint(face.vertices[i], face.vertices[next]);
+                MeshFace quad;
+                quad.vertices = {face.vertices[i], midNext, centerIndex, midPrev};
+                quad.material = face.material;
+                quad.smooth = face.smooth;
+                if (hasUv) {
+                    const Vec2 uv = face.uvs[i];
+                    quad.uvs = {uv, (uv + face.uvs[next]) * 0.5f, uvCentre, (uv + face.uvs[prev]) * 0.5f};
+                }
+                result.push_back(std::move(quad));
+            }
+        } else {
+            // Keep the face, but insert any midpoint that a selected neighbour put
+            // on one of its edges (otherwise that edge would T-junction / crack).
+            MeshFace poly;
+            poly.material = face.material;
+            poly.smooth = face.smooth;
+            for (u32 i = 0; i < n; ++i) {
+                const u32 a = face.vertices[i];
+                const u32 b = face.vertices[(i + 1) % n];
+                poly.vertices.push_back(a);
+                if (hasUv) poly.uvs.push_back(face.uvs[i]);
+                const auto it = midpoints.find(edgeKey(a, b));
+                if (it != midpoints.end()) {
+                    poly.vertices.push_back(it->second);
+                    if (hasUv) poly.uvs.push_back((face.uvs[i] + face.uvs[(i + 1) % n]) * 0.5f);
+                }
+            }
+            result.push_back(std::move(poly));
         }
     }
     mesh.faces = std::move(result);

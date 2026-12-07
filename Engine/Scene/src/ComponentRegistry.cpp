@@ -264,6 +264,11 @@ RegistrationSet RegisterBuiltinComponents(ComponentRegistry& registry) {
         const auto& c = scene.Registry().get<ProMeshComponent>(e);
         out = SerialValue::MakeObject();
         out["mesh"] = ProMesh::SerializeEditableMesh(c.mesh);
+        if (c.parametric) {
+            out["parametric"] = true;
+            out["primitiveKind"] = static_cast<i64>(c.primitiveKind);
+            out["primitiveParams"] = ProMesh::SerializePrimitiveParams(c.primitiveParams);
+        }
         out["showWireframe"] = c.showWireframe;
         out["showVertices"] = c.showVertices;
         out["showFaces"] = c.showFaces;
@@ -281,6 +286,14 @@ RegistrationSet RegisterBuiltinComponents(ComponentRegistry& registry) {
                                static_cast<u32>(e), error);
             }
         }
+        if (const SerialValue* v = in.Find("parametric")) c.parametric = v->AsBool(false);
+        if (const SerialValue* v = in.Find("primitiveKind")) {
+            const i64 k = v->AsInt(static_cast<i64>(ProMesh::PrimitiveKind::Empty));
+            if (k >= 0 && k < static_cast<i64>(ProMesh::PrimitiveKind::Count))
+                c.primitiveKind = static_cast<ProMesh::PrimitiveKind>(k);
+        }
+        if (const SerialValue* v = in.Find("primitiveParams"))
+            ProMesh::DeserializePrimitiveParams(*v, c.primitiveParams);
         if (const SerialValue* v = in.Find("showWireframe")) c.showWireframe = v->AsBool(true);
         if (const SerialValue* v = in.Find("showVertices")) c.showVertices = v->AsBool(true);
         if (const SerialValue* v = in.Find("showFaces")) c.showFaces = v->AsBool(false);

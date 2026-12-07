@@ -2992,9 +2992,33 @@ void EditorScreen::DrawProMeshTools(Slate::Context& ui, const Rect& body,
                                     Editor::Panels::PanelContext& ctx) {
     RefreshProMeshPanel();
     m_proMeshPanel.SetPlacingActive(m_pmPlaceArmed);
+    // Feed the selected parametric primitive's live parameters to the panel so
+    // its properties section shows them (and edits route back here).
+    {
+        const Entity t = ProMeshTarget();
+        auto* comp = (t == kNullEntity)
+                         ? nullptr
+                         : ActiveScene().Registry().try_get<ProMeshComponent>(t);
+        if (comp && comp->parametric)
+            m_proMeshPanel.SetParametricTarget(true, comp->primitiveKind, comp->primitiveParams,
+                                               static_cast<u64>(t));
+        else
+            m_proMeshPanel.SetParametricTarget(false, ProMesh::PrimitiveKind::Empty, {}, 0);
+    }
     m_proMeshPanel.Draw(ui, body, ctx);
     int slot = -1;
     std::string path;
+    ProMesh::PrimitiveParams editedParams;
+    if (m_proMeshPanel.ConsumeParametricEdit(editedParams)) {
+        const Entity t = ProMeshTarget();
+        if (auto* comp = (t == kNullEntity)
+                             ? nullptr
+                             : ActiveScene().Registry().try_get<ProMeshComponent>(t)) {
+            RegenerateParametricProMesh(
+                t, editedParams,
+                std::string("Edit ") + ProMesh::PrimitiveName(comp->primitiveKind));
+        }
+    }
     if (m_proMeshPanel.ConsumeArmPlacement()) {
         ArmProMeshPlacement(m_proMeshPanel.PrimitiveKindSel());
     }
@@ -4086,10 +4110,12 @@ Editor::Panels::PanelContext EditorScreen::BuildPanelContext() {
                 m_proMeshPanel.SelectionMode() == ProMesh::SelectionMode::Object ||
                 !m_proMeshSelection.Empty();
         }
-        // An interactive tool (e.g. Extrude) is confirm-bar driven: the user
-        // picks elements then presses Done. Suppress the geometry transform
-        // gizmo so it does not apply its own edit over the pending operation.
-        if (m_pmToolMode) ctx.proMeshHasSelection = false;
+        // The Extrude tool keeps the transform gizmo on the picked faces: the
+        // first drag builds the extrusion and the drag then slides the cap
+        // (ProMeshBeginGizmo). Any other confirm-bar-driven tool still suppresses
+        // the geometry gizmo so it cannot edit over the pending operation.
+        if (m_pmToolMode && m_pmToolModeTool != Editor::Panels::ProMeshTool::Extrude)
+            ctx.proMeshHasSelection = false;
     }
     ctx.onProMeshPickRay = [this](const Math::Vec3& origin, const Math::Vec3& dir, bool additive) {
         ProMeshPick(origin, dir, additive);
@@ -4859,7 +4885,6 @@ void EditorScreen::EnterProMeshMode() {
         ActiveScene().Registry().all_of<ProMeshComponent>(m_selected)) {
         m_proMeshTarget = m_selected;
     }
-    if (m_panelHost) m_panelHost->Open("promesh");
     RefreshProMeshPanel();
 }
 
@@ -4870,7 +4895,6 @@ void EditorScreen::ExitProMeshMode() {
     CancelProMeshPlacement();  // disarm + discard any un-accepted primitive
     m_pmToolMode = false;
     m_proMeshPanel.SetToolModeActive(false);
-    if (m_panelHost) m_panelHost->Close("promesh");
 }
 
 Entity EditorScreen::ProMeshTarget() const {
@@ -4974,7 +4998,8 @@ void EditorScreen::ProMeshPlaceDrop(const Math::Vec3& origin, const Math::Vec3& 
     ProMeshPlaceHover(origin, dir);
     if (!m_pmPlaceHoverValid) return;
     const ProMesh::PrimitiveKind kind = m_pmPlaceKind;
-    const ProMesh::PrimitiveParams params = ProMesh::DefaultPrimitiveParams(kind);
+    ProMesh::PrimitiveParams params = ProMesh::DefaultPrimitiveParams(kind);
+    ProMesh::ApplyPrimitiveDerivations(kind, params);
     Scene& scene = ActiveScene();
     const Entity e = scene.CreateEntity(UniqueEntityName(scene, "ProMesh"));
     auto& comp = scene.Registry().emplace<ProMeshComponent>(e);
@@ -4985,7 +5010,16 @@ void EditorScreen::ProMeshPlaceDrop(const Math::Vec3& origin, const Math::Vec3& 
         return;
     }
     if (comp.mesh.materials.empty()) comp.mesh.materials.push_back("");
+    // The placed primitive stays parametric until the first destructive edit.
+    comp.parametric = (kind != ProMesh::PrimitiveKind::Empty &&
+                       kind != ProMesh::PrimitiveKind::CustomPolygon);
+    comp.primitiveKind = kind;
+    comp.primitiveParams = params;
     comp.mesh.Touch();
+    // Every placed primitive gets a mesh collider: a convex hull built from the
+    // live geometry at play, so edits and extrusions update collision with no
+    // extra sync. Empty meshes contribute no hull and are simply ignored.
+    scene.Registry().emplace<MeshColliderComponent>(e);
     // CreateEntity already adds a TransformComponent; re-emplacing would assert.
     // Rest the primitive's base on the hit surface instead of burying its centre.
     Math::Vec3 pos = m_pmPlaceHover;
@@ -5097,12 +5131,23 @@ void EditorScreen::DrawProMeshToolOverlay(Slate::Context& ui, const Rect& viewpo
         case Editor::Panels::ProMeshTool::FlipNormals: toolName = "Flip Normals"; break;
         default: break;
     }
-    const std::string label = std::string(toolName) +
-                              (count ? "  (" + std::to_string(count) + " faces)" : "  (pick faces)");
+    const bool isExtrude = m_pmToolModeTool == Editor::Panels::ProMeshTool::Extrude;
+    std::string label = std::string(toolName);
+    if (count == 0)
+        label += "  —  pick faces in the viewport";
+    else if (isExtrude)
+        label += "  (" + std::to_string(count) + ")  —  drag the gizmo to extrude";
+    else
+        label += "  (" + std::to_string(count) + " faces)";
     ui.LabelIn({bar.x + 14.0f, bar.y, w - 180.0f, bar.h}, label, t.text);
     const Rect done{bar.Right() - 158.0f, bar.y + 7.0f, 84.0f, bar.h - 14.0f};
     const Rect cancel{bar.Right() - 68.0f, bar.y + 7.0f, 60.0f, bar.h - 14.0f};
-    if (ui.PrimaryButton(Slate::Context::ID("pm.tool.done"), done, "Done")) ApplyProMeshToolMode();
+    // Extrude is interactive (drag the gizmo to extrude): Done just leaves the
+    // tool. A non-interactive confirm-bar tool applies its fixed op on Done.
+    if (ui.PrimaryButton(Slate::Context::ID("pm.tool.done"), done, "Done")) {
+        if (isExtrude) ExitProMeshToolMode();
+        else ApplyProMeshToolMode();
+    }
     if (ui.Button(Slate::Context::ID("pm.tool.cancel"), cancel, "Cancel")) ExitProMeshToolMode();
     if (ui.keyEscape()) ExitProMeshToolMode();
 }
@@ -5118,6 +5163,12 @@ bool EditorScreen::ProMeshEdit(
     auto* comp = ActiveScene().Registry().try_get<ProMeshComponent>(target);
     if (!comp) return false;
     ProMesh::EditableMesh before = comp->mesh;
+    // Capture the parametric source so undo can restore it: a destructive edit
+    // commits a parametric primitive to a free-form mesh (one-way), which this
+    // step must be able to reverse.
+    const bool beforeParametric = comp->parametric;
+    const ProMesh::PrimitiveKind beforeKind = comp->primitiveKind;
+    const ProMesh::PrimitiveParams beforeParams = comp->primitiveParams;
     std::string error;
     if (!mutate(comp->mesh, error)) {
         comp->mesh = std::move(before);
@@ -5125,24 +5176,84 @@ bool EditorScreen::ProMeshEdit(
         return false;
     }
     comp->mesh.Touch();
+    if (comp->parametric) {
+        LUMA_USER_INFO("ProMesh", "{} is now an editable mesh (parametric properties no longer apply).",
+                       ProMesh::PrimitiveName(comp->primitiveKind));
+        comp->parametric = false;
+    }
     ProMesh::EditableMesh after = comp->mesh;
     auto previous = std::make_shared<ProMesh::EditableMesh>(std::move(before));
     auto next = std::make_shared<ProMesh::EditableMesh>(std::move(after));
     const Entity e = target;
     m_history.Push(
         label,
-        [this, e, previous] {
+        [this, e, previous, beforeParametric, beforeKind, beforeParams] {
             if (auto* c = ActiveScene().Registry().try_get<ProMeshComponent>(e)) {
                 c->mesh = *previous;
+                c->parametric = beforeParametric;
+                c->primitiveKind = beforeKind;
+                c->primitiveParams = beforeParams;
                 c->mesh.Touch();
             }
         },
         [this, e, next] {
             if (auto* c = ActiveScene().Registry().try_get<ProMeshComponent>(e)) {
                 c->mesh = *next;
+                c->parametric = false;
                 c->mesh.Touch();
             }
         });
+    return true;
+}
+
+bool EditorScreen::RegenerateParametricProMesh(Entity target,
+                                               const ProMesh::PrimitiveParams& rawParams,
+                                               const std::string& label) {
+    if (target == kNullEntity) return false;
+    auto* comp = ActiveScene().Registry().try_get<ProMeshComponent>(target);
+    if (!comp || !comp->parametric) return false;
+
+    ProMesh::PrimitiveParams params = rawParams;
+    ProMesh::ApplyPrimitiveDerivations(comp->primitiveKind, params);
+
+    ProMesh::EditableMesh newMesh;
+    std::string err;
+    if (!ProMesh::BuildPrimitive(comp->primitiveKind, params, newMesh, &err)) {
+        LUMA_USER_WARN("ProMesh", "{}", err);
+        return false;
+    }
+    // Keep the component's material slots; a parametric primitive is single
+    // material, so every regenerated face still references slot 0.
+    if (!comp->mesh.materials.empty()) newMesh.materials = comp->mesh.materials;
+    else if (newMesh.materials.empty()) newMesh.materials.push_back("");
+
+    ProMesh::EditableMesh before = comp->mesh;
+    const ProMesh::PrimitiveParams beforeParams = comp->primitiveParams;
+    comp->mesh = newMesh;
+    comp->primitiveParams = params;
+    comp->mesh.Touch();
+
+    auto previous = std::make_shared<ProMesh::EditableMesh>(std::move(before));
+    auto next = std::make_shared<ProMesh::EditableMesh>(comp->mesh);
+    const ProMesh::PrimitiveParams afterParams = params;
+    const Entity e = target;
+    m_history.Push(
+        label,
+        [this, e, previous, beforeParams] {
+            if (auto* c = ActiveScene().Registry().try_get<ProMeshComponent>(e)) {
+                c->mesh = *previous;
+                c->primitiveParams = beforeParams;
+                c->mesh.Touch();
+            }
+        },
+        [this, e, next, afterParams] {
+            if (auto* c = ActiveScene().Registry().try_get<ProMeshComponent>(e)) {
+                c->mesh = *next;
+                c->primitiveParams = afterParams;
+                c->mesh.Touch();
+            }
+        });
+    RefreshProMeshPanel();
     return true;
 }
 
@@ -5206,7 +5317,7 @@ void EditorScreen::ApplyProMeshTool() {
         case Tool::Subdivide:
             label = "Subdivide";
             ok = ProMeshEdit(label, [&](ProMesh::EditableMesh& mesh, std::string& error) {
-                return ProMesh::Subdivide(mesh, &error);
+                return ProMesh::Subdivide(mesh, faces, &error);  // selected faces only
             });
             break;
         case Tool::Triangulate:
@@ -5374,8 +5485,41 @@ void EditorScreen::ProMeshPick(const Math::Vec3& origin, const Math::Vec3& dir, 
 void EditorScreen::ProMeshBeginGizmo() {
     const Entity target = ProMeshTarget();
     if (target == kNullEntity) return;
-    const auto* comp = ActiveScene().Registry().try_get<ProMeshComponent>(target);
+    auto* comp = ActiveScene().Registry().try_get<ProMeshComponent>(target);
     if (!comp) return;
+    m_proMeshExtruding = false;
+    m_proMeshExtrudeMoved = false;
+    m_proMeshParamResize = false;
+    // Procedural resize: scaling a parametric primitive in Object mode drives its
+    // dimensions, not its vertices (e.g. a longer staircase gains steps).
+    if (comp->parametric && !m_pmToolMode &&
+        m_proMeshPanel.SelectionMode() == ProMesh::SelectionMode::Object &&
+        m_gizmo.Mode() == GizmoMode::Scale) {
+        m_proMeshParamResize = true;
+        m_proMeshParamBefore = comp->primitiveParams;
+        m_proMeshDragStart = comp->mesh;
+        m_proMeshDragging = true;
+        return;
+    }
+    // Extrude tool: the first drag creates the extruded geometry (side walls + a
+    // duplicated cap at zero offset); the picked face indices keep pointing at the
+    // cap, so the ongoing drag slides it through the usual vertex-drag path.
+    if (m_pmToolMode && m_pmToolModeTool == Editor::Panels::ProMeshTool::Extrude) {
+        const ProMesh::MeshAdjacency adjacency = ProMesh::BuildAdjacency(comp->mesh);
+        std::vector<u32> faces;
+        ProMeshSelectionFaces(comp->mesh, adjacency, m_proMeshPanel.SelectionMode(),
+                              m_proMeshSelection, faces);
+        if (!faces.empty()) {
+            m_proMeshExtrudeBefore = comp->mesh;
+            std::string error;
+            if (ProMesh::ExtrudeFacesInPlace(comp->mesh, faces, &error)) {
+                m_proMeshExtruding = true;
+            } else {
+                comp->mesh = m_proMeshExtrudeBefore;
+                if (!error.empty()) LUMA_USER_WARN("ProMesh", "{}", error);
+            }
+        }
+    }
     m_proMeshDragStart = comp->mesh;
     m_proMeshDragging = true;
 }
@@ -5387,6 +5531,22 @@ void EditorScreen::ProMeshGizmoDrag(const Math::Vec3& position, const Math::Vec3
     if (!m_proMeshDragging || target == kNullEntity) return;
     auto* comp = ActiveScene().Registry().try_get<ProMeshComponent>(target);
     if (!comp) return;
+    // Procedural resize: map the cumulative scale factor onto the primitive's
+    // dimensions and regenerate, so the shape grows (and e.g. adds steps) live.
+    if (m_proMeshParamResize) {
+        ProMesh::PrimitiveParams params =
+            ProMesh::ScalePrimitiveParams(comp->primitiveKind, m_proMeshParamBefore, scale);
+        ProMesh::ApplyPrimitiveDerivations(comp->primitiveKind, params);
+        ProMesh::EditableMesh rebuilt;
+        std::string error;
+        if (ProMesh::BuildPrimitive(comp->primitiveKind, params, rebuilt, &error)) {
+            if (!comp->mesh.materials.empty()) rebuilt.materials = comp->mesh.materials;
+            comp->mesh = std::move(rebuilt);
+            comp->primitiveParams = params;
+            comp->mesh.Touch();
+        }
+        return;
+    }
     // Restore the snapshot and re-apply the whole delta, so the drag is
     // idempotent and no error accumulates.
     comp->mesh = m_proMeshDragStart;
@@ -5398,6 +5558,12 @@ void EditorScreen::ProMeshGizmoDrag(const Math::Vec3& position, const Math::Vec3
     const Math::Mat4 model = ActiveScene().Registry().get<TransformComponent>(target).Matrix();
     const Math::Vec3 pivotWorld = ProMeshTransformPoint(model, localPivot);
     const Math::Vec3 translation = position - pivotWorld;
+    if (m_proMeshExtruding &&
+        (Math::Dot(translation, translation) > 1.0e-10f ||
+         Math::Dot(rotationEuler, rotationEuler) > 1.0e-8f ||
+         std::fabs(scale.x - 1.0f) + std::fabs(scale.y - 1.0f) + std::fabs(scale.z - 1.0f) > 1.0e-5f)) {
+        m_proMeshExtrudeMoved = true;  // a real extrude happened; keep it on release
+    }
     const Math::Mat4 rotation =
         RotateY(Radians(rotationEuler.y)) * RotateX(Radians(rotationEuler.x)) *
         RotateZ(Radians(rotationEuler.z));
@@ -5423,31 +5589,100 @@ void EditorScreen::ProMeshEndGizmo(bool committed) {
     auto* comp = target != kNullEntity ? ActiveScene().Registry().try_get<ProMeshComponent>(target)
                                        : nullptr;
     if (!m_proMeshDragging) return;
-    if (!committed || !comp) {
-        if (comp) comp->mesh = m_proMeshDragStart;
+    // Procedural resize: one non-committing undo step over params + mesh. A drag
+    // that never changed the scale is a clean no-op.
+    if (m_proMeshParamResize) {
+        m_proMeshParamResize = false;
+        if (!committed || !comp) {
+            if (comp) {
+                comp->primitiveParams = m_proMeshParamBefore;
+                comp->mesh = m_proMeshDragStart;
+                comp->mesh.Touch();
+            }
+            m_proMeshDragging = false;
+            m_proMeshDragStart = {};
+            RefreshProMeshPanel();
+            return;
+        }
+        ProMesh::EditableMesh beforeMesh = std::move(m_proMeshDragStart);
+        const ProMesh::PrimitiveParams beforeParams = m_proMeshParamBefore;
+        const ProMesh::PrimitiveParams afterParams = comp->primitiveParams;
+        ProMesh::EditableMesh afterMesh = comp->mesh;
         m_proMeshDragging = false;
         m_proMeshDragStart = {};
+        auto previous = std::make_shared<ProMesh::EditableMesh>(std::move(beforeMesh));
+        auto next = std::make_shared<ProMesh::EditableMesh>(std::move(afterMesh));
+        const Entity e = target;
+        m_history.Push(
+            std::string("Resize ") + ProMesh::PrimitiveName(comp->primitiveKind),
+            [this, e, previous, beforeParams] {
+                if (auto* c = ActiveScene().Registry().try_get<ProMeshComponent>(e)) {
+                    c->mesh = *previous;
+                    c->primitiveParams = beforeParams;
+                    c->mesh.Touch();
+                }
+            },
+            [this, e, next, afterParams] {
+                if (auto* c = ActiveScene().Registry().try_get<ProMeshComponent>(e)) {
+                    c->mesh = *next;
+                    c->primitiveParams = afterParams;
+                    c->mesh.Touch();
+                }
+            });
         RefreshProMeshPanel();
         return;
     }
-    ProMesh::EditableMesh before = std::move(m_proMeshDragStart);
+    const bool extruding = m_proMeshExtruding;
+    // An extrude where the gizmo was clicked but never dragged out leaves the
+    // walls coincident (zero area); treat it as a clean no-op rather than saving
+    // degenerate geometry.
+    const bool extrudeNoOp = extruding && !m_proMeshExtrudeMoved;
+    m_proMeshExtruding = false;
+    m_proMeshExtrudeMoved = false;
+    if (!committed || !comp || extrudeNoOp) {
+        // Revert to the pre-extrude mesh when this drag built the extrusion,
+        // otherwise to the pre-drag snapshot.
+        if (comp) comp->mesh = extruding ? m_proMeshExtrudeBefore : m_proMeshDragStart;
+        m_proMeshDragging = false;
+        m_proMeshDragStart = {};
+        m_proMeshExtrudeBefore = {};
+        RefreshProMeshPanel();
+        return;
+    }
+    ProMesh::EditableMesh before =
+        extruding ? std::move(m_proMeshExtrudeBefore) : std::move(m_proMeshDragStart);
     ProMesh::EditableMesh after = comp->mesh;
     m_proMeshDragging = false;
     m_proMeshDragStart = {};
+    m_proMeshExtrudeBefore = {};
+    // A geometry edit (extrude, or moving/rotating raw vertices) commits a
+    // parametric primitive to a free-form mesh. Captured so undo can restore it.
+    const bool beforeParametric = comp->parametric;
+    const ProMesh::PrimitiveKind beforeKind = comp->primitiveKind;
+    const ProMesh::PrimitiveParams beforeParams = comp->primitiveParams;
+    if (comp->parametric) {
+        LUMA_USER_INFO("ProMesh", "{} is now an editable mesh (parametric properties no longer apply).",
+                       ProMesh::PrimitiveName(comp->primitiveKind));
+        comp->parametric = false;
+    }
     auto previous = std::make_shared<ProMesh::EditableMesh>(std::move(before));
     auto next = std::make_shared<ProMesh::EditableMesh>(std::move(after));
     const Entity e = target;
     m_history.Push(
-        "Transform Geometry",
-        [this, e, previous] {
+        extruding ? "Extrude" : "Transform Geometry",
+        [this, e, previous, beforeParametric, beforeKind, beforeParams] {
             if (auto* c = ActiveScene().Registry().try_get<ProMeshComponent>(e)) {
                 c->mesh = *previous;
+                c->parametric = beforeParametric;
+                c->primitiveKind = beforeKind;
+                c->primitiveParams = beforeParams;
                 c->mesh.Touch();
             }
         },
         [this, e, next] {
             if (auto* c = ActiveScene().Registry().try_get<ProMeshComponent>(e)) {
                 c->mesh = *next;
+                c->parametric = false;
                 c->mesh.Touch();
             }
         });
@@ -5552,7 +5787,9 @@ void EditorScreen::BuildProMeshOverlays() {
             m_overlayLines.push_back({ProMeshTransformPoint(model, mesh.positions[v1]), selectedColor});
         }
     }
-    if (comp->showVertices) {
+    // Vertex handles only appear in Vertex selection mode, so Face/Edge/Object
+    // editing isn't cluttered by a dot on every corner.
+    if (comp->showVertices && m_proMeshPanel.SelectionMode() == ProMesh::SelectionMode::Vertex) {
         // Camera-facing square handles (not 3D crosses): orange so they read as
         // editable vertices, brighter when selected. Billboarded to the view so
         // each stays a clean dot from any angle.
@@ -5589,12 +5826,14 @@ void EditorScreen::BuildProMeshOverlays() {
         }
     }
 
-    // Geometry transform gizmo at the selection pivot. Hidden while an
-    // interactive tool (e.g. Extrude) is live: that flow is pick-faces then
-    // Done, with no transform gizmo to confuse it.
+    // Geometry transform gizmo at the selection pivot. The Extrude tool keeps it
+    // visible on the picked faces (drag it to extrude); other interactive tools
+    // hide it (pick-then-Done, no transform gizmo to confuse them).
     const auto mode = m_proMeshPanel.SelectionMode();
     const bool hasSelection = mode == ProMesh::SelectionMode::Object || !m_proMeshSelection.Empty();
-    if (hasSelection && !m_proMeshDragging && !m_pmToolMode) {
+    const bool extrudeToolActive =
+        m_pmToolMode && m_pmToolModeTool == Editor::Panels::ProMeshTool::Extrude;
+    if (hasSelection && !m_proMeshDragging && (!m_pmToolMode || extrudeToolActive)) {
         std::vector<u32> vertices;
         ProMeshSelectionVertices(mesh, adjacency, mode, m_proMeshSelection, vertices);
         const Math::Vec3 localPivot = ProMesh::SelectionPivot(mesh, vertices);
@@ -5791,6 +6030,25 @@ SceneView EditorScreen::BuildSceneView() {
             }
             const Vec3 d = selectedPosition - eye;
             dist = std::sqrt(Dot(d, d));
+        }
+        // ProMesh: the gizmo sits on the selected element, not the actor origin,
+        // so size it by the eye-to-pivot distance. Zooming onto a face then keeps
+        // the gizmo a comfortable on-screen size instead of overflowing the view.
+        if (m_levelMode == LevelMode::ProMesh) {
+            const Entity pmTarget = ProMeshTarget();
+            if (pmTarget != kNullEntity &&
+                ActiveScene().Registry().all_of<TransformComponent, ProMeshComponent>(pmTarget)) {
+                const auto& pm = ActiveScene().Registry().get<ProMeshComponent>(pmTarget);
+                const auto& tf = ActiveScene().Registry().get<TransformComponent>(pmTarget);
+                const ProMesh::MeshAdjacency adjacency = ProMesh::BuildAdjacency(pm.mesh);
+                std::vector<u32> verts;
+                ProMeshSelectionVertices(pm.mesh, adjacency, m_proMeshPanel.SelectionMode(),
+                                         m_proMeshSelection, verts);
+                const Vec3 localPivot = ProMesh::SelectionPivot(pm.mesh, verts);
+                const Vec3 pivotWorld = ProMeshTransformPoint(tf.Matrix(), localPivot);
+                const Vec3 d = pivotWorld - eye;
+                dist = std::sqrt(Dot(d, d));
+            }
         }
         const f32 fovScale = std::tan(m_viewportPanel.Settings().fovYRadians * 0.5f) /
                              std::tan(0.45f);
@@ -7454,19 +7712,10 @@ void EditorScreen::RegisterEditorUi() {
                 m_outlinerPanel.Draw(c, r, ctx);
             }
         })));
-    {
-        // ProMesh mode's contextual modelling tools, docked to the far left of
-        // the World Outliner. Closed outside ProMesh mode (opened on entry).
-        PanelDesc proMesh = panel(
-            "promesh", "ProMesh", "Cube",
-            "Modelling tools for the editable ProMesh actor.", "outliner", Slate::DockDir::Left,
-            0.22f,
-            [this](Slate::Context& c, const Rect& r, Editor::Panels::PanelContext& ctx) {
-                DrawProMeshTools(c, r, ctx);
-            });
-        proMesh.openByDefault = false;
-        reg.Add(panels.Register(std::move(proMesh)));
-    }
+    // The ProMesh modelling tools live in the dedicated ProMesh workspace window
+    // (OpenProMeshWindow, drawTools = DrawProMeshTools). The old docked "promesh"
+    // panel that anchored to the left of the World Outliner has been removed so it
+    // no longer appears as a duplicate beside the Outliner when ProMesh opens.
     reg.Add(panels.Register(panel(
         "inspector", "Inspector", "TabDetails", "Components of the selected object.", "viewport",
         Slate::DockDir::Right, 0.24f,

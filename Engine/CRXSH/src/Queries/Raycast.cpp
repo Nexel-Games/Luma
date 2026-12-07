@@ -241,6 +241,13 @@ bool Raycaster::intersectCollider(
             return intersectSphere(ray, s, combined, outHit);
         } else if constexpr (std::is_same_v<ShapeType, Collision::HeightfieldShape>) {
             return intersectHeightfield(ray, shape, combined, outHit);
+        } else if constexpr (std::is_same_v<ShapeType, Collision::ConvexShape>) {
+            // Approximate the hull by its (possibly off-centre) local AABB.
+            const Math::AABB bb = shape.computeLocalAABB();
+            Collision::BoxShape box{bb.halfExtents()};
+            Math::Transform shifted = combined;
+            shifted.position = combined.transformPoint(bb.center());
+            return intersectBox(ray, box, shifted, outHit);
         } else if constexpr (std::is_same_v<ShapeType, std::shared_ptr<Collision::CompoundShape>>) {
             if (!shape) return false;
             bool hitAny = false;
