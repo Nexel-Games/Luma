@@ -90,6 +90,7 @@ private:
     std::vector<Slate::MenuEntry> BuildShowMenu();
     std::vector<Slate::MenuEntry> BuildSnapMenu(PanelContext& ctx, int kind);
     std::vector<Slate::MenuEntry> BuildCameraSpeedMenu();
+    std::vector<Slate::MenuEntry> BuildProMeshSelectMenu(PanelContext& ctx);
     void DrawStats(Slate::Context& ui, const Slate::Rect& body, f32 top);
     void Navigate(Slate::Context& ui, const Slate::Rect& body, PanelContext& ctx);
 
@@ -115,6 +116,7 @@ private:
     Math::Vec3 m_handleGrabOffset{};
     bool m_meshPreviewing = false;  // a mesh drag is previewed in the viewport
     Slate::Vec2 m_pressPos{};
+    Slate::Vec2 m_rmbPressPos{};  // right-button press (ProMesh context menu vs. fly)
     bool m_altOrbit = false;  // Alt + left drag started an orbit
     bool m_flying = false;    // right button pressed inside the view
     // Transform-drag transaction state (one undo step per gizmo drag; the same

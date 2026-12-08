@@ -2,7 +2,9 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <functional>
 #include <limits>
+#include <memory>
 #include <unordered_map>
 
 #include "Luma/CRXSH/Engine/PhysicsComponents.h"
@@ -120,6 +122,70 @@ void BuildMeshHullPoints(const std::vector<Math::Vec3>& src, const Math::Vec3& s
             }
 }
 
+// Builds a mesh collider from a ProMesh: the geometry is split into connected
+// components (vertices joined through shared faces), and each component becomes
+// its own convex hull. Disjoint pieces (open stair treads, window bars, door
+// jambs) therefore collide as separate solids rather than one merged hull; a
+// single connected piece yields one hull. Returns false if nothing usable.
+bool BuildMeshColliderShape(const ProMeshComponent& pm, const Math::Vec3& scale,
+                            CRXSH::Collision::ColliderDesc& out) {
+    const std::vector<Math::Vec3>& pos = pm.mesh.positions;
+    const usize vn = pos.size();
+    if (vn < 4) return false;
+
+    // Fall back to a single hull over all vertices when there is no face
+    // connectivity to decompose by.
+    auto singleHull = [&]() -> bool {
+        CRXSH::Collision::ConvexShape hull;
+        BuildMeshHullPoints(pos, scale, hull.points);
+        if (hull.points.size() < 4) return false;
+        out.shape = std::move(hull);
+        return true;
+    };
+    if (pm.mesh.faces.empty()) return singleHull();
+
+    // Union-find over vertices connected through shared faces.
+    std::vector<u32> parent(vn);
+    for (u32 i = 0; i < vn; ++i) parent[i] = i;
+    std::function<u32(u32)> find = [&](u32 x) {
+        while (parent[x] != x) { parent[x] = parent[parent[x]]; x = parent[x]; }
+        return x;
+    };
+    auto unite = [&](u32 a, u32 b) { parent[find(a)] = find(b); };
+    for (const auto& f : pm.mesh.faces)
+        for (usize k = 1; k < f.vertices.size(); ++k)
+            if (f.vertices[0] < vn && f.vertices[k] < vn) unite(f.vertices[0], f.vertices[k]);
+
+    std::unordered_map<u32, std::vector<Math::Vec3>> groups;
+    for (u32 i = 0; i < vn; ++i) groups[find(i)].push_back(pos[i]);
+
+    std::vector<CRXSH::Collision::ConvexShape> hulls;
+    for (auto& [root, pts] : groups) {
+        if (pts.size() < 4) continue;
+        CRXSH::Collision::ConvexShape hull;
+        BuildMeshHullPoints(pts, scale, hull.points);
+        if (hull.points.size() >= 4) hulls.push_back(std::move(hull));
+    }
+    if (hulls.empty()) return singleHull();
+
+    if (hulls.size() == 1) {
+        out.shape = std::move(hulls.front());
+        return true;
+    }
+    auto compound = std::make_shared<CRXSH::Collision::CompoundShape>();
+    compound->children.reserve(hulls.size());
+    const f32 frac = 1.0f / static_cast<f32>(hulls.size());
+    for (auto& h : hulls) {
+        CRXSH::Collision::CompoundChild child;
+        child.shape = std::move(h);
+        child.localTransform = CRXSH::Math::Transform::identity();
+        child.massFraction = frac;
+        compound->children.push_back(std::move(child));
+    }
+    out.shape = std::move(compound);
+    return true;
+}
+
 // Builds the collider for an entity, baking entity scale into the shape. Returns
 // false if the entity carries no (supported) collider component.
 bool BuildCollider(const entt::registry& reg, entt::entity e, const Math::Vec3& scale,
@@ -150,15 +216,10 @@ bool BuildCollider(const entt::registry& reg, entt::entity e, const Math::Vec3& 
         built = true;
     } else if (const auto* mesh = reg.try_get<MeshColliderComponent>(e)) {
         const auto* pm = reg.try_get<ProMeshComponent>(e);
-        if (pm && !pm->mesh.positions.empty()) {
-            CRXSH::Collision::ConvexShape hull;
-            BuildMeshHullPoints(pm->mesh.positions, scale, hull.points);
-            if (hull.points.size() >= 4) {
-                out.shape = std::move(hull);
-                out.friction = mesh->friction;
-                out.restitution = mesh->restitution;
-                built = true;
-            }
+        if (pm && BuildMeshColliderShape(*pm, scale, out)) {
+            out.friction = mesh->friction;
+            out.restitution = mesh->restitution;
+            built = true;
         }
     } else if (const auto* terrain = reg.try_get<TerrainColliderComponent>(e)) {
         const auto* land = reg.try_get<LandscapeComponent>(e);

@@ -31,6 +31,28 @@ u32 CountEdges(const EditableMesh& mesh) {
     return static_cast<u32>(BuildAdjacency(mesh).edges.size());
 }
 
+// An n x n grid of quads in the XZ plane (vertex (i,j) at (i,0,j)). Face (i,j)
+// is index j*n + i.
+EditableMesh MakeGrid(u32 n) {
+    EditableMesh mesh;
+    const u32 stride = n + 1;
+    for (u32 j = 0; j <= n; ++j)
+        for (u32 i = 0; i <= n; ++i)
+            mesh.positions.push_back(Math::Vec3{static_cast<f32>(i), 0.0f, static_cast<f32>(j)});
+    auto vid = [stride](u32 i, u32 j) { return j * stride + i; };
+    for (u32 j = 0; j < n; ++j)
+        for (u32 i = 0; i < n; ++i) {
+            MeshFace f;
+            f.vertices = {vid(i, j), vid(i + 1, j), vid(i + 1, j + 1), vid(i, j + 1)};
+            mesh.faces.push_back(std::move(f));
+        }
+    return mesh;
+}
+
+bool Contains(const std::vector<u32>& v, u32 x) {
+    return std::find(v.begin(), v.end(), x) != v.end();
+}
+
 }  // namespace
 
 TEST_CASE("Box primitive builds a valid closed mesh", "[promesh]") {
@@ -547,6 +569,80 @@ TEST_CASE("Cylinder and cone honour height segments", "[promesh]") {
     CHECK(k3.faces.size() > k1.faces.size());
 }
 
+TEST_CASE("Sphere polar sweep makes a sealed hemisphere", "[promesh]") {
+    auto boundaryEdges = [](const EditableMesh& m) {
+        MeshAdjacency adj = BuildAdjacency(m);
+        u32 open = 0;
+        for (const auto& e : adj.edges)
+            if (e.faces.size() != 2) ++open;
+        return open;
+    };
+    auto yRange = [](const EditableMesh& m) {
+        f32 lo = std::numeric_limits<f32>::max(), hi = std::numeric_limits<f32>::lowest();
+        for (const auto& v : m.positions) { lo = std::min(lo, v.y); hi = std::max(hi, v.y); }
+        return std::pair<f32, f32>{lo, hi};
+    };
+
+    PrimitiveParams p = DefaultPrimitiveParams(PrimitiveKind::Sphere);
+    p.radius = 0.5f;
+
+    // Full sphere: watertight, spans [-r, r].
+    p.angularRange = 180.0f;
+    EditableMesh full;
+    std::string error;
+    REQUIRE(BuildPrimitive(PrimitiveKind::Sphere, p, full, &error));
+    REQUIRE(full.Validate(&error));
+    CHECK(boundaryEdges(full) == 0u);
+
+    // Hemisphere: still sealed (flat cap), occupying the top half [0, r].
+    p.angularRange = 90.0f;
+    EditableMesh dome;
+    REQUIRE(BuildPrimitive(PrimitiveKind::Sphere, p, dome, &error));
+    REQUIRE(dome.Validate(&error));
+    CHECK(boundaryEdges(dome) == 0u);
+    auto [lo, hi] = yRange(dome);
+    CHECK(lo == Catch::Approx(0.0f).margin(1e-4));
+    CHECK(hi == Catch::Approx(0.5f).margin(1e-4));
+}
+
+TEST_CASE("Torus arc sweeps part of the ring and caps its ends", "[promesh]") {
+    auto boundaryEdges = [](const EditableMesh& m) {
+        MeshAdjacency adj = BuildAdjacency(m);
+        u32 open = 0;
+        for (const auto& e : adj.edges)
+            if (e.faces.size() != 2) ++open;
+        return open;
+    };
+
+    PrimitiveParams p = DefaultPrimitiveParams(PrimitiveKind::Torus);
+    p.sides = 12;
+    p.rings = 16;
+
+    // Full torus: closed loop, watertight, no end caps.
+    p.angularRange = 360.0f;
+    EditableMesh full;
+    std::string error;
+    REQUIRE(BuildPrimitive(PrimitiveKind::Torus, p, full, &error));
+    REQUIRE(full.Validate(&error));
+    CHECK(boundaryEdges(full) == 0u);
+
+    // Half torus (arc): the two tube ends are capped, so it is still sealed.
+    p.angularRange = 180.0f;
+    EditableMesh arc;
+    REQUIRE(BuildPrimitive(PrimitiveKind::Torus, p, arc, &error));
+    REQUIRE(arc.Validate(&error));
+    CHECK(boundaryEdges(arc) == 0u);
+    // Same ring segments over a shorter sweep, plus two end caps.
+    CHECK(arc.faces.size() == full.faces.size() + 2u);
+    // A 180-deg sweep (u in [0, pi]) stays on one side: z >= 0 for every vertex,
+    // whereas the full torus wraps to negative z.
+    f32 arcMinZ = std::numeric_limits<f32>::max(), fullMinZ = std::numeric_limits<f32>::max();
+    for (const auto& v : arc.positions) arcMinZ = std::min(arcMinZ, v.z);
+    for (const auto& v : full.positions) fullMinZ = std::min(fullMinZ, v.z);
+    CHECK(arcMinZ >= -1e-4f);
+    CHECK(fullMinZ < -0.1f);
+}
+
 TEST_CASE("Arch legs raise the band onto posts and stay sealed", "[promesh]") {
     auto yRange = [](const EditableMesh& m) {
         f32 lo = std::numeric_limits<f32>::max(), hi = std::numeric_limits<f32>::lowest();
@@ -644,4 +740,153 @@ TEST_CASE("Primitive parameters round-trip through serialization", "[promesh]") 
     CHECK(restored.legHeight == Catch::Approx(0.65f));
     CHECK(restored.sides == 24u);
     CHECK(restored.caps == false);
+}
+
+TEST_CASE("Bevel turns every cube edge into a watertight chamfer", "[promesh]") {
+    auto boundaryEdges = [](const EditableMesh& m) {
+        MeshAdjacency adj = BuildAdjacency(m);
+        u32 open = 0;
+        for (const EdgeRecord& e : adj.edges)
+            if (e.faces.size() == 1) ++open;
+        return open;
+    };
+
+    EditableMesh mesh = MakeBox();
+    const MeshAdjacency adjacency = BuildAdjacency(mesh);
+    std::vector<u32> allEdges(adjacency.edges.size());
+    for (u32 i = 0; i < allEdges.size(); ++i) allEdges[i] = i;
+
+    std::string error;
+    REQUIRE(BevelEdges(mesh, adjacency, allEdges, 0.1f, 1u, &error));
+    REQUIRE(mesh.Validate(&error));
+    // Still closed: no open boundary edge anywhere.
+    CHECK(boundaryEdges(mesh) == 0u);
+    // 6 shrunk faces + 12 chamfer strips + 8 corner caps.
+    CHECK(mesh.FaceCount() == 26u);
+    // Each of the 8 corners split into one vertex per incident face (3).
+    CHECK(mesh.VertexCount() == 24u);
+    // The chamfer stays inside the original silhouette (faces slid in-plane).
+    const MeshBounds b = mesh.Bounds();
+    CHECK(b.min.y == Catch::Approx(-0.5f).margin(1e-3f));
+    CHECK(b.max.y == Catch::Approx(0.5f).margin(1e-3f));
+    CHECK(b.min.x == Catch::Approx(-0.5f).margin(1e-3f));
+    CHECK(b.max.x == Catch::Approx(0.5f).margin(1e-3f));
+}
+
+TEST_CASE("Bevel of a single edge stays watertight", "[promesh]") {
+    auto boundaryEdges = [](const EditableMesh& m) {
+        MeshAdjacency adj = BuildAdjacency(m);
+        u32 open = 0;
+        for (const EdgeRecord& e : adj.edges)
+            if (e.faces.size() == 1) ++open;
+        return open;
+    };
+
+    EditableMesh mesh = MakeBox();
+    const MeshAdjacency adjacency = BuildAdjacency(mesh);
+    REQUIRE(adjacency.edges.size() == 12u);
+    const u32 faces0 = mesh.FaceCount();
+
+    std::string error;
+    REQUIRE(BevelEdges(mesh, adjacency, {0u}, 0.1f, 1u, &error));
+    REQUIRE(mesh.Validate(&error));
+    CHECK(boundaryEdges(mesh) == 0u);
+    CHECK(mesh.FaceCount() > faces0);  // added at least one chamfer strip
+}
+
+TEST_CASE("Rounded bevel subdivides the profile and stays watertight", "[promesh]") {
+    auto boundaryEdges = [](const EditableMesh& m) {
+        MeshAdjacency adj = BuildAdjacency(m);
+        u32 open = 0;
+        for (const EdgeRecord& e : adj.edges)
+            if (e.faces.size() == 1) ++open;
+        return open;
+    };
+
+    EditableMesh flat = MakeBox();
+    EditableMesh round = MakeBox();
+    const MeshAdjacency adj = BuildAdjacency(flat);
+    std::vector<u32> allEdges(adj.edges.size());
+    for (u32 i = 0; i < allEdges.size(); ++i) allEdges[i] = i;
+
+    std::string error;
+    REQUIRE(BevelEdges(flat, adj, allEdges, 0.15f, 1u, &error));
+    REQUIRE(BevelEdges(round, adj, allEdges, 0.15f, 4u, &error));
+    REQUIRE(round.Validate(&error));
+    // Watertight, and the rounded profile adds geometry over the flat chamfer.
+    CHECK(boundaryEdges(round) == 0u);
+    CHECK(round.FaceCount() > flat.FaceCount());
+    CHECK(round.VertexCount() > flat.VertexCount());
+    // The rounding stays inside the original cube silhouette.
+    const MeshBounds b = round.Bounds();
+    CHECK(b.min.x >= -0.5f - 1e-3f);
+    CHECK(b.max.x <= 0.5f + 1e-3f);
+    CHECK(b.min.y >= -0.5f - 1e-3f);
+    CHECK(b.max.y <= 0.5f + 1e-3f);
+}
+
+TEST_CASE("Face grow and shrink walk the selection by one ring", "[promesh]") {
+    EditableMesh grid = MakeGrid(3);  // 9 faces, centre is index 4
+    const MeshAdjacency adj = BuildAdjacency(grid);
+    std::vector<u32> sel{4u};
+    GrowFaces(grid, adj, sel);
+    CHECK(sel.size() == 5u);  // centre + 4 edge neighbours
+    CHECK(Contains(sel, 4u));
+    CHECK(Contains(sel, 1u));
+    CHECK(Contains(sel, 3u));
+    CHECK(Contains(sel, 5u));
+    CHECK(Contains(sel, 7u));
+
+    std::vector<u32> all(9);
+    for (u32 i = 0; i < 9; ++i) all[i] = i;
+    ShrinkFaces(grid, adj, all);
+    CHECK(all.size() == 1u);  // only the interior face survives
+    CHECK(all[0] == 4u);
+}
+
+TEST_CASE("Select linked fills the connected island", "[promesh]") {
+    EditableMesh grid = MakeGrid(3);
+    const MeshAdjacency adj = BuildAdjacency(grid);
+    std::vector<u32> sel{0u};
+    SelectLinkedFaces(grid, adj, sel);
+    CHECK(sel.size() == 9u);
+}
+
+TEST_CASE("Select inner fills a region enclosed by the selection", "[promesh]") {
+    EditableMesh grid = MakeGrid(3);
+    const MeshAdjacency adj = BuildAdjacency(grid);
+    std::vector<u32> ring{0u, 1u, 2u, 3u, 5u, 6u, 7u, 8u};  // the 8 border faces
+    SelectInnerFaces(grid, adj, ring);
+    for (u32 border : {0u, 1u, 2u, 3u, 5u, 6u, 7u, 8u}) CHECK(Contains(ring, border));
+    CHECK(Contains(ring, 4u));  // the centre got added
+    CHECK(ring.size() == 9u);
+}
+
+TEST_CASE("Select face loop extends a strip along an axis", "[promesh]") {
+    EditableMesh grid = MakeGrid(3);
+    const MeshAdjacency adj = BuildAdjacency(grid);
+    // Centre face 4 = (i=1,j=1). Row along X at j=1 -> faces 3,4,5.
+    std::vector<u32> rowX;
+    SelectFaceLoop(grid, adj, {4u}, 0, rowX);
+    CHECK(rowX.size() == 3u);
+    CHECK(Contains(rowX, 3u));
+    CHECK(Contains(rowX, 4u));
+    CHECK(Contains(rowX, 5u));
+    // Column along Z at i=1 -> faces 1,4,7.
+    std::vector<u32> colZ;
+    SelectFaceLoop(grid, adj, {4u}, 2, colZ);
+    CHECK(colZ.size() == 3u);
+    CHECK(Contains(colZ, 1u));
+    CHECK(Contains(colZ, 4u));
+    CHECK(Contains(colZ, 7u));
+}
+
+TEST_CASE("Bevel rejects a non-positive amount", "[promesh]") {
+    EditableMesh mesh = MakeBox();
+    const MeshAdjacency adjacency = BuildAdjacency(mesh);
+    std::string error;
+    CHECK_FALSE(BevelEdges(mesh, adjacency, {0u}, 0.0f, 1u, &error));
+    CHECK_FALSE(error.empty());
+    // An empty edge set is a no-op, not an error.
+    CHECK(BevelEdges(mesh, adjacency, {}, 0.1f, 1u, &error));
 }

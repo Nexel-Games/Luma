@@ -85,6 +85,64 @@ TEST_CASE("CRXSH integration: a ProMesh mesh collider falls onto ground and rest
     CHECK_THAT(tc.position.y, WithinAbs(1.0f, 0.2f));   // rests on the ground
 }
 
+namespace {
+// Append an axis-aligned box (8 verts, 6 quad faces) centred at (cx,cy,cz) with
+// half-size h into a ProMesh. Its faces reference only its own 8 vertices, so a
+// mesh with two such boxes decomposes into two connected components.
+void AddBoxComponent(ProMeshComponent& pm, float cx, float cy, float cz, float h) {
+    const u32 base = static_cast<u32>(pm.mesh.positions.size());
+    for (int sx = -1; sx <= 1; sx += 2)
+        for (int sy = -1; sy <= 1; sy += 2)
+            for (int sz = -1; sz <= 1; sz += 2)
+                pm.mesh.positions.push_back(
+                    Math::Vec3{cx + h * sx, cy + h * sy, cz + h * sz});
+    // Vertex index = base + (xBit<<2 | yBit<<1 | zBit), bit 0 = +, since the loop
+    // emits sx=-1 then +1 (outer), sy inner, sz innermost.
+    auto V = [&](int x, int y, int z) { return base + static_cast<u32>((x << 2) | (y << 1) | z); };
+    auto face = [&](u32 a, u32 b, u32 c, u32 d) {
+        ProMesh::MeshFace f; f.vertices = {a, b, c, d}; pm.mesh.faces.push_back(std::move(f));
+    };
+    face(V(0,0,0), V(0,0,1), V(0,1,1), V(0,1,0));  // -X
+    face(V(1,0,0), V(1,1,0), V(1,1,1), V(1,0,1));  // +X
+    face(V(0,0,0), V(1,0,0), V(1,0,1), V(0,0,1));  // -Y
+    face(V(0,1,0), V(0,1,1), V(1,1,1), V(1,1,0));  // +Y
+    face(V(0,0,0), V(0,1,0), V(1,1,0), V(1,0,0));  // -Z
+    face(V(0,0,1), V(1,0,1), V(1,1,1), V(0,1,1));  // +Z
+}
+}  // namespace
+
+TEST_CASE("CRXSH integration: a two-piece mesh collider keeps its gap open",
+          "[crxsh][integration][meshcollider]") {
+    // A static mesh collider made of two separate boxes with a wide gap between
+    // them. A convex HULL of both boxes would span the gap and catch a ball; a
+    // per-component compound leaves the gap open so the ball falls through to the
+    // floor below. This proves the mesh collider decomposes into its pieces.
+    Scene scene;
+    MakeStaticGround(scene);  // top at y = 0.5
+
+    Entity shelf = scene.CreateEntity("Shelf");
+    scene.Registry().get<TransformComponent>(shelf).position = {0.0f, 3.0f, 0.0f};
+    auto& pm = scene.Registry().emplace<ProMeshComponent>(shelf);
+    AddBoxComponent(pm, -1.5f, 0.0f, 0.0f, 0.5f);  // local x in [-2,-1]
+    AddBoxComponent(pm, 1.5f, 0.0f, 0.0f, 0.5f);   // local x in [ 1, 2]
+    scene.Registry().emplace<MeshColliderComponent>(shelf);  // static (no RigidBody)
+
+    const Entity ball = MakeDynamicSphere(scene, 6.0f);  // falls down the x=0 gap
+
+    PhysicsSceneSystem physics;
+    physics.OnPlayBegin(scene);
+    CHECK(physics.ActiveBodyCount(scene) == 3u);  // ground + shelf + ball
+
+    const f64 dt = 1.0 / 60.0;
+    for (int i = 0; i < 360; ++i) physics.FixedUpdate(scene, dt);
+
+    const auto& tc = scene.Registry().get<TransformComponent>(ball);
+    // Through the gap and resting on the floor (centre ~0.9), NOT caught on the
+    // shelf top (~3.5+). A single merged hull would stop it around y >= 3.
+    CHECK(tc.position.y < 2.0f);
+    CHECK_THAT(tc.position.y, WithinAbs(1.0f, 0.2f));
+}
+
 TEST_CASE("CRXSH integration: a dynamic body falls onto static ground and rests", "[crxsh][integration]") {
     Scene scene;
     MakeStaticGround(scene);

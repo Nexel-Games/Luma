@@ -46,6 +46,30 @@ void FacesFromEdges(const EditableMesh&, const MeshAdjacency&, const std::vector
 // Grows / shrinks a vertex selection by one connected ring.
 void GrowVertices(const EditableMesh&, const MeshAdjacency&, std::vector<u32>& vertices);
 void ShrinkVertices(const EditableMesh&, const MeshAdjacency&, std::vector<u32>& vertices);
+// Grows / shrinks a face selection by one ring of edge-adjacent faces. Grow adds
+// faces sharing an edge with the selection; Shrink drops faces that border an
+// unselected face (the selection's rim).
+void GrowFaces(const EditableMesh&, const MeshAdjacency&, std::vector<u32>& faces);
+void ShrinkFaces(const EditableMesh&, const MeshAdjacency&, std::vector<u32>& faces);
+// Grows / shrinks an edge selection by one ring of vertex-adjacent edges.
+void GrowEdges(const EditableMesh&, const MeshAdjacency&, std::vector<u32>& edges);
+void ShrinkEdges(const EditableMesh&, const MeshAdjacency&, std::vector<u32>& edges);
+
+// --- Region selection ------------------------------------------------------
+
+// Expands a face selection to every face reachable across shared edges (the
+// whole connected island(s) the seed faces belong to).
+void SelectLinkedFaces(const EditableMesh&, const MeshAdjacency&, std::vector<u32>& faces);
+// Given a ring/loop of faces that encloses a region, adds the faces inside it.
+// "Inside" = connected groups of unselected faces that do not reach an open mesh
+// boundary; if none qualify (e.g. a closed mesh), the smallest enclosed group is
+// added. The seed ring itself stays selected.
+void SelectInnerFaces(const EditableMesh&, const MeshAdjacency&, std::vector<u32>& faces);
+// Extends the seed faces into face loops (quad strips) running most along world
+// `axis` (0 = X, 1 = Y, 2 = Z). Walks across opposite edges of quads until the
+// strip ends (boundary or a non-quad). Non-quad seeds are kept as-is.
+void SelectFaceLoop(const EditableMesh&, const MeshAdjacency&, const std::vector<u32>& seedFaces,
+                    int axis, std::vector<u32>& out);
 
 // --- Face operations -------------------------------------------------------
 
@@ -74,6 +98,18 @@ bool DeleteFaces(EditableMesh&, const std::vector<u32>& faces, std::string* erro
 // Extrudes selected edges along the averaged adjacent-face normal.
 bool ExtrudeEdges(EditableMesh&, const MeshAdjacency&, const std::vector<u32>& edges,
                   f32 distance, std::string* error = nullptr);
+
+// Bevels the selected edges by `amount` metres. Each selected edge is replaced
+// by a bevel strip: the adjacent faces are shrunk away from the edge and the gap
+// is bridged, with the corners where beveled edges meet capped so the result
+// stays watertight on a closed manifold. `segments` controls the profile:
+// segments <= 1 gives a flat chamfer (one strip quad per edge); segments >= 2
+// rounds the edge along a circular arc tangent to both faces (that many strip
+// quads per edge). `amount` is clamped per corner to a fraction of the incident
+// edge lengths to avoid self-overlap. The adjacency must describe the mesh as
+// passed in (read-only input, stale afterwards). One call = one undoable step.
+bool BevelEdges(EditableMesh&, const MeshAdjacency&, const std::vector<u32>& edges,
+                f32 amount, u32 segments = 1, std::string* error = nullptr);
 
 // --- Vertex operations -----------------------------------------------------
 
