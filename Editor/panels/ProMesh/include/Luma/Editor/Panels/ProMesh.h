@@ -61,8 +61,15 @@ enum class ProMeshTool {
     Recalculate,
     Cleanup,
     BoxUV,
+    TransformUV,
     Smooth,
-    Flat
+    Flat,
+    LoopCut,
+    Bridge,
+    Mirror,
+    Array,
+    Solidify,
+    Boolean
 };
 
 // Selection-set operations raised by the panel or the viewport context menu.
@@ -103,6 +110,19 @@ public:
     f32 WeldDistance() const { return m_weld; }
     f32 UVScale() const { return m_uvScale; }
     f32 UVRotation() const { return m_uvRot; }
+    f32 UVOffsetX() const { return m_uvOffX; }
+    f32 UVOffsetY() const { return m_uvOffY; }
+    // Loop cut.
+    u32 LoopCuts() const { return m_loopCuts; }
+    f32 LoopPosition() const { return m_loopPos; }
+    // Mirror / Array / Solidify / Boolean modifiers.
+    int MirrorAxis() const { return m_mirrorAxis; }
+    bool MirrorWeld() const { return m_mirrorWeld; }
+    u32 ArrayCount() const { return m_arrayCount; }
+    int ArrayAxis() const { return m_arrayAxis; }
+    f32 ArraySpacing() const { return m_arraySpacing; }
+    f32 SolidifyThickness() const { return m_solidify; }
+    int BooleanOpSel() const { return m_boolOp; }
 
     // Create. Clicking a primitive in the grid arms interactive placement for
     // that kind; EditorScreen then drops it where the user clicks in the
@@ -221,6 +241,17 @@ private:
     f32 m_weld = 0.001f;
     f32 m_uvScale = 1.0f;
     f32 m_uvRot = 0.0f;
+    f32 m_uvOffX = 0.0f;
+    f32 m_uvOffY = 0.0f;
+    u32 m_loopCuts = 1;
+    f32 m_loopPos = 0.5f;
+    int m_mirrorAxis = 0;      // 0=X, 1=Y, 2=Z
+    bool m_mirrorWeld = true;
+    u32 m_arrayCount = 3;
+    int m_arrayAxis = 0;
+    f32 m_arraySpacing = 1.0f;
+    f32 m_solidify = 0.1f;
+    int m_boolOp = 0;          // 0=Union, 1=Difference, 2=Intersect
 
     // Material slot paths mirrored from the mesh for inline editing.
     std::vector<std::string> m_materialEdits;

@@ -3,6 +3,9 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <iterator>
+#include <limits>
+#include <memory>
 #include <tuple>
 #include <unordered_map>
 #include <unordered_set>
@@ -606,6 +609,131 @@ bool ExtrudeEdges(EditableMesh& mesh, const MeshAdjacency& adjacency,
     return true;
 }
 
+bool InsertEdgeLoop(EditableMesh& mesh, const MeshAdjacency& adjacency,
+                    const std::vector<u32>& seedEdges, u32 cuts, f32 position,
+                    std::string* error) {
+    if (seedEdges.empty()) {
+        if (error) *error = "ProMesh loop cut: no edge selected";
+        return false;
+    }
+    const u32 n = std::max(1u, std::min(cuts, 64u));
+    auto isQuad = [&](u32 f) { return f < mesh.faces.size() && mesh.faces[f].vertices.size() == 4; };
+    auto keyId = [](const EdgeKey& k) { return (static_cast<u64>(k.a) << 32) | k.b; };
+    // Corner index i in face f where {face[i],face[i+1]} == k, else kInvalid.
+    auto cornerOf = [&](u32 f, const EdgeKey& k) -> u32 {
+        const auto& v = mesh.faces[f].vertices;
+        const u32 m = static_cast<u32>(v.size());
+        for (u32 i = 0; i < m; ++i)
+            if (EdgeKey::Make(v[i], v[(i + 1) % m]) == k) return i;
+        return kInvalid;
+    };
+    auto lerp2 = [](const Vec2& a, const Vec2& b, f32 t) {
+        return Vec2{a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t};
+    };
+
+    // Walk the ring(s): cut edge keys + the quad faces crossed.
+    std::unordered_set<u64> cutKeys;
+    std::unordered_set<u32> splitFaces;
+    std::vector<EdgeKey> frontier;
+    for (u32 e : seedEdges) {
+        if (e >= adjacency.edges.size()) {
+            if (error) *error = "ProMesh loop cut: edge index out of range";
+            return false;
+        }
+        const EdgeKey& k = adjacency.edges[e].key;
+        if (cutKeys.insert(keyId(k)).second) frontier.push_back(k);
+    }
+    while (!frontier.empty()) {
+        const EdgeKey k = frontier.back();
+        frontier.pop_back();
+        const u32 ei = adjacency.FindEdge(k);
+        if (ei == kInvalid) continue;
+        for (u32 f : adjacency.edges[ei].faces) {
+            if (!isQuad(f)) continue;
+            splitFaces.insert(f);
+            const u32 i = cornerOf(f, k);
+            if (i == kInvalid) continue;
+            const auto& v = mesh.faces[f].vertices;  // quad
+            const EdgeKey opp = EdgeKey::Make(v[(i + 2) % 4], v[(i + 3) % 4]);
+            if (cutKeys.insert(keyId(opp)).second) frontier.push_back(opp);
+        }
+    }
+    if (splitFaces.empty()) {
+        if (error) *error = "ProMesh loop cut: the selected edge has no quad to cut";
+        return false;
+    }
+
+    // Cut parameters (canonical a->b). Symmetric for n>1, sliddable for n==1.
+    std::vector<f32> params(n);
+    if (n == 1)
+        params[0] = std::min(0.98f, std::max(0.02f, position));
+    else
+        for (u32 c = 0; c < n; ++c) params[c] = static_cast<f32>(c + 1) / static_cast<f32>(n + 1);
+
+    // New vertices per cut edge, stored in canonical a->b param order.
+    std::unordered_map<u64, std::vector<u32>> edgeVerts;
+    edgeVerts.reserve(cutKeys.size());
+    for (u64 id : cutKeys) {
+        const EdgeKey k{static_cast<u32>(id >> 32), static_cast<u32>(id & 0xFFFFFFFFu)};
+        std::vector<u32> verts(n);
+        for (u32 c = 0; c < n; ++c) {
+            verts[c] = static_cast<u32>(mesh.positions.size());
+            mesh.positions.push_back(
+                Add(mesh.positions[k.a], Mul(Sub(mesh.positions[k.b], mesh.positions[k.a]), params[c])));
+        }
+        edgeVerts.emplace(id, std::move(verts));
+    }
+
+    // Split each ring quad into n+1 sub-quads between its entry and exit edges.
+    std::vector<MeshFace> newFaces;
+    newFaces.reserve(mesh.faces.size() + splitFaces.size() * n);
+    for (u32 f = 0; f < mesh.faces.size(); ++f) {
+        if (!splitFaces.count(f)) {
+            newFaces.push_back(mesh.faces[f]);
+            continue;
+        }
+        const MeshFace& face = mesh.faces[f];
+        const auto& v = face.vertices;  // quad
+        u32 entry = kInvalid;
+        for (u32 i = 0; i < 4; ++i)
+            if (cutKeys.count(keyId(EdgeKey::Make(v[i], v[(i + 1) % 4])))) { entry = i; break; }
+        if (entry == kInvalid) {
+            newFaces.push_back(face);
+            continue;
+        }
+        const u32 a = v[entry], b = v[(entry + 1) % 4], c = v[(entry + 2) % 4], d = v[(entry + 3) % 4];
+        const Vec2 ua = FaceCornerUV(face, entry), ub = FaceCornerUV(face, (entry + 1) % 4);
+        const Vec2 uc = FaceCornerUV(face, (entry + 2) % 4), ud = FaceCornerUV(face, (entry + 3) % 4);
+        const EdgeKey ke = EdgeKey::Make(a, b);
+        const std::vector<u32>& ev = edgeVerts[keyId(ke)];
+        const bool efwd = (ke.a == a);
+        const EdgeKey kx = EdgeKey::Make(c, d);
+        const std::vector<u32>& xv = edgeVerts[keyId(kx)];
+        const bool xfwd = (kx.a == d);  // rail measured d -> c
+        std::vector<u32> railE(n + 2), railX(n + 2);
+        std::vector<Vec2> uvE(n + 2), uvX(n + 2);
+        railE.front() = a; railX.front() = d; uvE.front() = ua; uvX.front() = ud;
+        railE.back() = b; railX.back() = c; uvE.back() = ub; uvX.back() = uc;
+        for (u32 c2 = 0; c2 < n; ++c2) {
+            railE[c2 + 1] = ev[efwd ? c2 : (n - 1 - c2)];
+            railX[c2 + 1] = xv[xfwd ? c2 : (n - 1 - c2)];
+            uvE[c2 + 1] = lerp2(ua, ub, params[c2]);
+            uvX[c2 + 1] = lerp2(ud, uc, params[c2]);
+        }
+        for (u32 s = 0; s <= n; ++s) {
+            MeshFace q;
+            q.material = face.material;
+            q.smooth = face.smooth;
+            q.vertices = {railE[s], railE[s + 1], railX[s + 1], railX[s]};
+            if (!face.uvs.empty()) q.uvs = {uvE[s], uvE[s + 1], uvX[s + 1], uvX[s]};
+            newFaces.push_back(std::move(q));
+        }
+    }
+    mesh.faces = std::move(newFaces);
+    mesh.Touch();
+    return true;
+}
+
 bool BevelEdges(EditableMesh& mesh, const MeshAdjacency& adjacency,
                 const std::vector<u32>& edges, f32 amount, u32 segments, std::string* error) {
     if (edges.empty()) return true;
@@ -906,6 +1034,437 @@ bool BevelEdges(EditableMesh& mesh, const MeshAdjacency& adjacency,
 
     CompactVertices(mesh);
     mesh.Cleanup();
+    mesh.Touch();
+    return true;
+}
+
+bool MirrorMesh(EditableMesh& mesh, int axis, f32 coord, bool weld, f32 weldEps,
+                std::string* error) {
+    if (axis < 0 || axis > 2) {
+        if (error) *error = "ProMesh mirror: axis must be 0, 1 or 2";
+        return false;
+    }
+    if (mesh.faces.empty()) {
+        if (error) *error = "ProMesh mirror: mesh is empty";
+        return false;
+    }
+    const u32 baseV = mesh.VertexCount();
+    const u32 baseF = mesh.FaceCount();
+    auto comp = [&](const Vec3& p) { return axis == 0 ? p.x : (axis == 1 ? p.y : p.z); };
+    auto reflect = [&](Vec3 p) {
+        const f32 d = comp(p) - coord;
+        if (axis == 0) p.x = coord - d;
+        else if (axis == 1) p.y = coord - d;
+        else p.z = coord - d;
+        return p;
+    };
+    std::vector<u32> map(baseV);
+    for (u32 i = 0; i < baseV; ++i) {
+        if (weld && std::fabs(comp(mesh.positions[i]) - coord) <= weldEps) {
+            map[i] = i;  // share seam vertices
+        } else {
+            map[i] = static_cast<u32>(mesh.positions.size());
+            mesh.positions.push_back(reflect(mesh.positions[i]));
+        }
+    }
+    for (u32 f = 0; f < baseF; ++f) {
+        MeshFace c = mesh.faces[f];
+        for (u32& v : c.vertices) v = map[v];
+        std::reverse(c.vertices.begin(), c.vertices.end());
+        if (!c.uvs.empty()) std::reverse(c.uvs.begin(), c.uvs.end());
+        mesh.faces.push_back(std::move(c));
+    }
+    mesh.Cleanup();  // drop any degenerate seam faces
+    mesh.Touch();
+    return true;
+}
+
+bool ArrayMesh(EditableMesh& mesh, u32 count, const Vec3& offset, std::string* error) {
+    if (count <= 1) return true;
+    if (mesh.faces.empty() || mesh.positions.empty()) {
+        if (error) *error = "ProMesh array: mesh is empty";
+        return false;
+    }
+    const u32 baseV = mesh.VertexCount();
+    const u32 baseF = mesh.FaceCount();
+    const std::vector<Vec3> basePos(mesh.positions.begin(), mesh.positions.begin() + baseV);
+    const std::vector<MeshFace> baseFaces(mesh.faces.begin(), mesh.faces.begin() + baseF);
+    for (u32 k = 1; k < count; ++k) {
+        const u32 voff = baseV * k;
+        const Vec3 d = Mul(offset, static_cast<f32>(k));
+        for (u32 i = 0; i < baseV; ++i) mesh.positions.push_back(Add(basePos[i], d));
+        for (const MeshFace& f : baseFaces) {
+            MeshFace c = f;
+            for (u32& v : c.vertices) v += voff;
+            mesh.faces.push_back(std::move(c));
+        }
+    }
+    mesh.Touch();
+    return true;
+}
+
+bool SolidifyMesh(EditableMesh& mesh, f32 thickness, std::string* error) {
+    if (thickness <= 1.0e-6f) {
+        if (error) *error = "ProMesh solidify: thickness must be positive";
+        return false;
+    }
+    if (mesh.faces.empty()) {
+        if (error) *error = "ProMesh solidify: mesh is empty";
+        return false;
+    }
+    const u32 baseV = mesh.VertexCount();
+    const u32 baseF = mesh.FaceCount();
+    std::vector<Vec3> vn(baseV, Vec3{0.0f, 0.0f, 0.0f});
+    for (u32 f = 0; f < baseF; ++f) {
+        const Vec3 n = Mul(mesh.FaceNormal(f), mesh.FaceArea(f));
+        for (u32 v : mesh.faces[f].vertices) vn[v] = Add(vn[v], n);
+    }
+    for (Vec3& n : vn) n = Normalize(n);
+    std::vector<u32> inner(baseV);
+    for (u32 i = 0; i < baseV; ++i) {
+        inner[i] = static_cast<u32>(mesh.positions.size());
+        mesh.positions.push_back(Sub(mesh.positions[i], Mul(vn[i], thickness)));
+    }
+    // Inner shell: copies of the original faces, wound the other way.
+    for (u32 f = 0; f < baseF; ++f) {
+        MeshFace c = mesh.faces[f];
+        for (u32& v : c.vertices) v = inner[v];
+        std::reverse(c.vertices.begin(), c.vertices.end());
+        if (!c.uvs.empty()) std::reverse(c.uvs.begin(), c.uvs.end());
+        mesh.faces.push_back(std::move(c));
+    }
+    // Bridge every open boundary edge of the original surface.
+    std::unordered_map<u64, u32> edgeCount;
+    std::unordered_map<u64, std::pair<u32, u32>> edgeDir;
+    for (u32 f = 0; f < baseF; ++f) {
+        const auto& v = mesh.faces[f].vertices;
+        const u32 m = static_cast<u32>(v.size());
+        for (u32 i = 0; i < m; ++i) {
+            const u32 a = v[i], b = v[(i + 1) % m];
+            const EdgeKey k = EdgeKey::Make(a, b);
+            const u64 id = (static_cast<u64>(k.a) << 32) | k.b;
+            if (++edgeCount[id] == 1) edgeDir[id] = {a, b};
+        }
+    }
+    for (const auto& [id, cnt] : edgeCount) {
+        if (cnt != 1) continue;  // interior edge
+        const auto [a, b] = edgeDir[id];
+        MeshFace q;
+        q.vertices = {a, b, inner[b], inner[a]};
+        mesh.faces.push_back(std::move(q));
+    }
+    mesh.Touch();
+    return true;
+}
+
+bool BridgeFaces(EditableMesh& mesh, u32 faceA, u32 faceB, std::string* error) {
+    if (faceA >= mesh.faces.size() || faceB >= mesh.faces.size() || faceA == faceB) {
+        if (error) *error = "ProMesh bridge: select two distinct faces";
+        return false;
+    }
+    const std::vector<u32> A = mesh.faces[faceA].vertices;
+    const std::vector<u32> B = mesh.faces[faceB].vertices;
+    if (A.size() != B.size() || A.size() < 3) {
+        if (error) *error = "ProMesh bridge: faces must have the same corner count (>= 3)";
+        return false;
+    }
+    const u32 m = static_cast<u32>(A.size());
+    const std::vector<u32> Bfwd = B;
+    const std::vector<u32> Brev(B.rbegin(), B.rend());
+    auto distSq = [&](u32 va, u32 vb) {
+        const Vec3 d = Sub(mesh.positions[va], mesh.positions[vb]);
+        return Dot(d, d);
+    };
+    // Try the second loop in both directions and every rotation; pick the
+    // alignment whose paired corners are closest (a non-twisted bridge).
+    const std::vector<u32>* bestLoop = &Bfwd;
+    u32 best = 0;
+    f32 bestD = std::numeric_limits<f32>::max();
+    for (const std::vector<u32>* loop : {&Bfwd, &Brev}) {
+        for (u32 s = 0; s < m; ++s) {
+            f32 d = 0.0f;
+            for (u32 i = 0; i < m; ++i) d += distSq(A[i], (*loop)[(i + s) % m]);
+            if (d < bestD) { bestD = d; best = s; bestLoop = loop; }
+        }
+    }
+    const std::vector<u32>& L = *bestLoop;
+    std::vector<MeshFace> quads;
+    quads.reserve(m);
+    for (u32 i = 0; i < m; ++i) {
+        const u32 a0 = A[i], a1 = A[(i + 1) % m];
+        const u32 b0 = L[(i + best) % m], b1 = L[(i + 1 + best) % m];
+        MeshFace q;
+        q.vertices = {a0, a1, b1, b0};
+        quads.push_back(std::move(q));
+    }
+    std::vector<MeshFace> kept;
+    kept.reserve(mesh.faces.size() - 2 + m);
+    for (u32 f = 0; f < mesh.faces.size(); ++f)
+        if (f != faceA && f != faceB) kept.push_back(std::move(mesh.faces[f]));
+    for (MeshFace& q : quads) kept.push_back(std::move(q));
+    mesh.faces = std::move(kept);
+    mesh.Touch();
+    return true;
+}
+
+namespace {
+
+// --- BSP constructive solid geometry (after Evan Wallace's csg.js) ----------
+// Polygons are kept convex by triangulating the inputs; splitting a convex
+// polygon by a plane yields convex pieces, so the invariant holds throughout.
+
+constexpr f32 kCsgEps = 1.0e-5f;
+
+struct CsgVertex {
+    Vec3 pos;
+    Vec2 uv;
+};
+
+struct CsgPolygon {
+    std::vector<CsgVertex> verts;
+    Vec3 normal{0.0f, 1.0f, 0.0f};
+    f32 w = 0.0f;
+    std::string material;
+    bool smooth = false;
+
+    void ComputePlane() {
+        if (verts.size() >= 3)
+            normal = Normalize(Cross(Sub(verts[1].pos, verts[0].pos),
+                                     Sub(verts[2].pos, verts[0].pos)));
+        w = Dot(normal, verts[0].pos);
+    }
+    void Flip() {
+        std::reverse(verts.begin(), verts.end());
+        normal = Mul(normal, -1.0f);
+        w = -w;
+    }
+};
+
+CsgVertex LerpVertex(const CsgVertex& a, const CsgVertex& b, f32 t) {
+    return CsgVertex{Add(a.pos, Mul(Sub(b.pos, a.pos), t)),
+                     Vec2{a.uv.x + (b.uv.x - a.uv.x) * t, a.uv.y + (b.uv.y - a.uv.y) * t}};
+}
+
+// Splits `poly` by the plane (pn, pw) into the four output buckets.
+void SplitPolygon(const CsgPolygon& poly, const Vec3& pn, f32 pw,
+                  std::vector<CsgPolygon>& coplanarFront, std::vector<CsgPolygon>& coplanarBack,
+                  std::vector<CsgPolygon>& front, std::vector<CsgPolygon>& back) {
+    enum { kCoplanar = 0, kFront = 1, kBack = 2, kSpanning = 3 };
+    int polyType = 0;
+    std::vector<int> types(poly.verts.size());
+    for (usize i = 0; i < poly.verts.size(); ++i) {
+        const f32 t = Dot(pn, poly.verts[i].pos) - pw;
+        const int type = (t < -kCsgEps) ? kBack : (t > kCsgEps) ? kFront : kCoplanar;
+        polyType |= type;
+        types[i] = type;
+    }
+    switch (polyType) {
+        case kCoplanar:
+            (Dot(pn, poly.normal) > 0.0f ? coplanarFront : coplanarBack).push_back(poly);
+            break;
+        case kFront:
+            front.push_back(poly);
+            break;
+        case kBack:
+            back.push_back(poly);
+            break;
+        default: {  // spanning
+            std::vector<CsgVertex> f, b;
+            const usize n = poly.verts.size();
+            for (usize i = 0; i < n; ++i) {
+                const usize j = (i + 1) % n;
+                const int ti = types[i], tj = types[j];
+                const CsgVertex& vi = poly.verts[i];
+                const CsgVertex& vj = poly.verts[j];
+                if (ti != kBack) f.push_back(vi);
+                if (ti != kFront) b.push_back(vi);
+                if ((ti | tj) == kSpanning) {
+                    const f32 t = (pw - Dot(pn, vi.pos)) / Dot(pn, Sub(vj.pos, vi.pos));
+                    const CsgVertex v = LerpVertex(vi, vj, t);
+                    f.push_back(v);
+                    b.push_back(v);
+                }
+            }
+            if (f.size() >= 3) {
+                CsgPolygon p = poly;
+                p.verts = std::move(f);
+                front.push_back(std::move(p));
+            }
+            if (b.size() >= 3) {
+                CsgPolygon p = poly;
+                p.verts = std::move(b);
+                back.push_back(std::move(p));
+            }
+            break;
+        }
+    }
+}
+
+struct CsgNode {
+    bool hasPlane = false;
+    Vec3 pn{0.0f, 1.0f, 0.0f};
+    f32 pw = 0.0f;
+    std::vector<CsgPolygon> polygons;
+    std::unique_ptr<CsgNode> front, back;
+
+    void Build(std::vector<CsgPolygon> polys) {
+        if (polys.empty()) return;
+        if (!hasPlane) {
+            hasPlane = true;
+            pn = polys[0].normal;
+            pw = polys[0].w;
+        }
+        std::vector<CsgPolygon> f, b;
+        for (const CsgPolygon& p : polys)
+            SplitPolygon(p, pn, pw, polygons, polygons, f, b);
+        if (!f.empty()) {
+            if (!front) front = std::make_unique<CsgNode>();
+            front->Build(std::move(f));
+        }
+        if (!b.empty()) {
+            if (!back) back = std::make_unique<CsgNode>();
+            back->Build(std::move(b));
+        }
+    }
+
+    std::vector<CsgPolygon> ClipPolygons(const std::vector<CsgPolygon>& polys) const {
+        if (!hasPlane) return polys;
+        std::vector<CsgPolygon> f, b, cf, cb;
+        for (const CsgPolygon& p : polys) SplitPolygon(p, pn, pw, cf, cb, f, b);
+        // Coplanar-front stays in front, coplanar-back in back (csg.js convention).
+        for (CsgPolygon& p : cf) f.push_back(std::move(p));
+        for (CsgPolygon& p : cb) b.push_back(std::move(p));
+        std::vector<CsgPolygon> result = front ? front->ClipPolygons(f) : f;
+        if (back) {
+            std::vector<CsgPolygon> bb = back->ClipPolygons(b);
+            result.insert(result.end(), std::make_move_iterator(bb.begin()),
+                          std::make_move_iterator(bb.end()));
+        }
+        return result;
+    }
+
+    void ClipTo(const CsgNode& other) {
+        polygons = other.ClipPolygons(polygons);
+        if (front) front->ClipTo(other);
+        if (back) back->ClipTo(other);
+    }
+
+    void Invert() {
+        for (CsgPolygon& p : polygons) p.Flip();
+        pn = Mul(pn, -1.0f);
+        pw = -pw;
+        std::swap(front, back);
+        if (front) front->Invert();
+        if (back) back->Invert();
+    }
+
+    void AllPolygons(std::vector<CsgPolygon>& out) const {
+        out.insert(out.end(), polygons.begin(), polygons.end());
+        if (front) front->AllPolygons(out);
+        if (back) back->AllPolygons(out);
+    }
+};
+
+std::vector<CsgPolygon> MeshToPolygons(const EditableMesh& mesh) {
+    std::vector<CsgPolygon> polys;
+    for (u32 f = 0; f < mesh.faces.size(); ++f) {
+        const MeshFace& face = mesh.faces[f];
+        const usize n = face.vertices.size();
+        if (n < 3) continue;
+        const std::string mat = face.material < mesh.materials.size()
+                                    ? mesh.materials[face.material]
+                                    : std::string();
+        for (usize i = 1; i + 1 < n; ++i) {  // fan triangulation
+            CsgPolygon p;
+            p.material = mat;
+            p.smooth = face.smooth;
+            for (usize c : {usize(0), i, i + 1}) {
+                CsgVertex v;
+                v.pos = mesh.positions[face.vertices[c]];
+                v.uv = c < face.uvs.size() ? face.uvs[c] : Vec2{0.0f, 0.0f};
+                p.verts.push_back(v);
+            }
+            p.ComputePlane();
+            polys.push_back(std::move(p));
+        }
+    }
+    return polys;
+}
+
+}  // namespace
+
+bool BooleanMesh(EditableMesh& mesh, const EditableMesh& tool, BooleanOp op, std::string* error) {
+    if (mesh.faces.empty() || tool.faces.empty()) {
+        if (error) *error = "ProMesh boolean: both meshes must have geometry";
+        return false;
+    }
+    auto a = std::make_unique<CsgNode>();
+    auto b = std::make_unique<CsgNode>();
+    a->Build(MeshToPolygons(mesh));
+    b->Build(MeshToPolygons(tool));
+
+    switch (op) {
+        case BooleanOp::Union:
+            a->ClipTo(*b);
+            b->ClipTo(*a);
+            b->Invert();
+            b->ClipTo(*a);
+            b->Invert();
+            break;
+        case BooleanOp::Difference:
+            a->Invert();
+            a->ClipTo(*b);
+            b->ClipTo(*a);
+            b->Invert();
+            b->ClipTo(*a);
+            b->Invert();
+            break;
+        case BooleanOp::Intersect:
+            a->Invert();
+            b->ClipTo(*a);
+            b->Invert();
+            a->ClipTo(*b);
+            b->ClipTo(*a);
+            break;
+    }
+    std::vector<CsgPolygon> bPolys;
+    b->AllPolygons(bPolys);
+    a->Build(std::move(bPolys));
+    if (op == BooleanOp::Difference || op == BooleanOp::Intersect) a->Invert();
+
+    std::vector<CsgPolygon> result;
+    a->AllPolygons(result);
+    if (result.empty()) {
+        if (error) *error = "ProMesh boolean: the result is empty";
+        return false;
+    }
+
+    EditableMesh out;
+    out.materials = mesh.materials;
+    auto slotFor = [&](const std::string& path) -> u32 {
+        for (u32 i = 0; i < out.materials.size(); ++i)
+            if (out.materials[i] == path) return i;
+        out.materials.push_back(path);
+        return static_cast<u32>(out.materials.size() - 1);
+    };
+    if (out.materials.empty()) out.materials.push_back(std::string());
+    for (const CsgPolygon& p : result) {
+        if (p.verts.size() < 3) continue;
+        MeshFace face;
+        face.material = slotFor(p.material);
+        face.smooth = p.smooth;
+        for (const CsgVertex& v : p.verts) {
+            face.vertices.push_back(static_cast<u32>(out.positions.size()));
+            out.positions.push_back(v.pos);
+            face.uvs.push_back(v.uv);
+        }
+        out.faces.push_back(std::move(face));
+    }
+    // Weld the shared cut vertices the BSP produced independently per polygon.
+    MergeByDistance(out, {}, 1.0e-4f, nullptr);
+    out.Cleanup();
+    out.revision = mesh.revision;
+    mesh = std::move(out);
     mesh.Touch();
     return true;
 }

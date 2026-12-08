@@ -99,6 +99,18 @@ bool DeleteFaces(EditableMesh&, const std::vector<u32>& faces, std::string* erro
 bool ExtrudeEdges(EditableMesh&, const MeshAdjacency&, const std::vector<u32>& edges,
                   f32 distance, std::string* error = nullptr);
 
+// Inserts one or more parallel edge loops across the quad ring(s) that the
+// seed edges belong to (Blender/Max "loop cut"). Starting from each seed edge
+// the ring is walked across opposite quad edges in both directions, stopping at
+// a boundary or a non-quad face; every quad it crosses is split by `cuts`
+// evenly-spaced new edges. With `cuts == 1`, `position` (0..1) slides the single
+// loop along the ring; with more cuts the loops are spaced evenly and `position`
+// is ignored. New corner vertices interpolate the face UVs. Fails with `error`
+// if no quad ring is found. The adjacency must describe the mesh as passed in
+// (read-only, stale afterwards). One call = one undoable step.
+bool InsertEdgeLoop(EditableMesh&, const MeshAdjacency&, const std::vector<u32>& seedEdges,
+                    u32 cuts = 1, f32 position = 0.5f, std::string* error = nullptr);
+
 // Bevels the selected edges by `amount` metres. Each selected edge is replaced
 // by a bevel strip: the adjacent faces are shrunk away from the edge and the gap
 // is bridged, with the corners where beveled edges meet capped so the result
@@ -110,6 +122,42 @@ bool ExtrudeEdges(EditableMesh&, const MeshAdjacency&, const std::vector<u32>& e
 // passed in (read-only input, stale afterwards). One call = one undoable step.
 bool BevelEdges(EditableMesh&, const MeshAdjacency&, const std::vector<u32>& edges,
                 f32 amount, u32 segments = 1, std::string* error = nullptr);
+
+// --- Modifiers -------------------------------------------------------------
+
+// Mirrors the mesh across the plane perpendicular to `axis` (0 = X, 1 = Y,
+// 2 = Z) at mesh-space coordinate `coord`. The reflected copy is appended with
+// reversed winding (so normals stay outward); when `weld` is set, vertices on
+// the plane (within `weldEps`) are shared so the halves join seamlessly.
+bool MirrorMesh(EditableMesh&, int axis, f32 coord, bool weld = true,
+                f32 weldEps = 1.0e-4f, std::string* error = nullptr);
+
+// Repeats the mesh `count` times total (the original plus count-1 copies), each
+// copy offset by `offset` metres from the previous one. count <= 1 is a no-op.
+bool ArrayMesh(EditableMesh&, u32 count, const Math::Vec3& offset, std::string* error = nullptr);
+
+// Gives the mesh a uniform wall thickness: an inner shell is created by
+// offsetting every vertex inward along its area-weighted normal by `thickness`,
+// wound inward, and every open boundary edge is bridged, producing a closed
+// solid. `thickness` must be positive.
+bool SolidifyMesh(EditableMesh&, f32 thickness, std::string* error = nullptr);
+
+// Bridges two faces of equal corner count into a tube: both faces are removed
+// and their boundary loops joined by a ring of quads, paired by nearest
+// alignment. Fails if the faces differ in corner count or are fewer than three
+// corners. One call = one undoable step.
+bool BridgeFaces(EditableMesh&, u32 faceA, u32 faceB, std::string* error = nullptr);
+
+enum class BooleanOp { Union, Difference, Intersect };
+
+// Constructive solid geometry between `mesh` and `tool`, both treated as closed
+// solids, replacing `mesh` with the result (BSP method). Union merges the two
+// volumes, Difference cuts `tool` out of `mesh`, Intersect keeps the shared
+// volume. Material slots are unioned and coincident result vertices welded. For
+// a clean result both inputs should be closed manifolds. Returns false with
+// `error` on empty input.
+bool BooleanMesh(EditableMesh& mesh, const EditableMesh& tool, BooleanOp op,
+                 std::string* error = nullptr);
 
 // --- Vertex operations -----------------------------------------------------
 
