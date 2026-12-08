@@ -21,7 +21,7 @@ class Compiler;
 // (MaterialCompiler), compile every pass's GLSL to SPIR-V (ShaderCompiler,
 // synchronously, through its disk cache) and evaluate the parameter block.
 
-namespace Luma::Editor {
+namespace Luma::SceneRender {
 
 // One shader stage of a pass, as generated GLSL.
 struct GpuShaderSource {
@@ -66,4 +66,4 @@ GpuMaterialBuild BuildGpuMaterial(const Material::GraphMaterial& material, Mater
                                   std::optional<f32> clip, std::optional<bool> twoSided,
                                   ShaderCompiler::Compiler& shaders, std::string_view label);
 
-}  // namespace Luma::Editor
+}  // namespace Luma::SceneRender

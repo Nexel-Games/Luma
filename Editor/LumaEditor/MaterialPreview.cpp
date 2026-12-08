@@ -87,7 +87,7 @@ bool MaterialPreview::RenderFrame(f32 yaw, f32 pitch, u32 width, u32 height,
     Math::Vec3 center{0.0f, 0.0f, 0.0f};
     f32 radius = 0.75f;  // unit primitives
     if (mr.UsesMeshAsset()) {
-        if (const Editor::MeshBounds* b = m_bridge.Bounds(mr.mesh)) {
+        if (const SceneRender::MeshBounds* b = m_bridge.Bounds(mr.mesh)) {
             center = (b->min + b->max) * 0.5f;
             const Math::Vec3 extent = (b->max - b->min) * 0.5f;
             radius = std::max(std::sqrt(Math::Dot(extent, extent)), 1e-3f);
@@ -99,7 +99,7 @@ bool MaterialPreview::RenderFrame(f32 yaw, f32 pitch, u32 width, u32 height,
         if (m_showFloor) {
             f32 bottom = center.y - 0.5f;  // unit primitives span [-0.5, 0.5]
             if (mr.UsesMeshAsset()) {
-                if (const Editor::MeshBounds* b = m_bridge.Bounds(mr.mesh)) bottom = b->min.y;
+                if (const SceneRender::MeshBounds* b = m_bridge.Bounds(mr.mesh)) bottom = b->min.y;
             }
             const f32 size = radius * 14.0f, thickness = radius * 0.1f;
             auto& floorMesh = reg.emplace_or_replace<MeshRendererComponent>(m_floor);

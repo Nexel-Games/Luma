@@ -4,7 +4,7 @@
 #include <vector>
 
 #include "Luma/Asset/AssetRegistry.h"
-#include "Luma/Editor/MaterialSceneBridge.h"
+#include "Luma/SceneRender/MaterialSceneBridge.h"
 #include "Luma/LumeX/Assets/LumeXAssets.h"
 #include "Luma/RHI/Renderer.h"
 
@@ -23,7 +23,7 @@ public:
 
     // Index of `emitter`'s entry in Materials(), created on first use this frame.
     u32 IndexFor(const LumeX::LumeXEmitterAsset& emitter, MaterialHandle material,
-                 MaterialSceneBridge& bridge, SceneRenderer& renderer, const AssetPathResolver& paths);
+                 SceneRender::MaterialSceneBridge& bridge, SceneRenderer& renderer, const AssetPathResolver& paths);
 
     const std::vector<LumeXSpriteMaterial>& Materials() const { return m_materials; }
 

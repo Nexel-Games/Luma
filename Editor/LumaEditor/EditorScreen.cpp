@@ -2222,7 +2222,7 @@ std::optional<Editor::Panels::PlacementHit> EditorScreen::PickSurface(const Math
         const auto& mr = view.get<const MeshRendererComponent>(e);
         Vec3 lo{-0.5f, -0.5f, -0.5f}, hi{0.5f, 0.5f, 0.5f};
         if (mr.UsesMeshAsset()) {
-            const Editor::MeshBounds* bounds = m_bridge.Bounds(mr.mesh);
+            const SceneRender::MeshBounds* bounds = m_bridge.Bounds(mr.mesh);
             if (!bounds) continue;
             lo = bounds->min;
             hi = bounds->max;
@@ -2258,7 +2258,7 @@ std::optional<Math::Vec3> EditorScreen::MeshDropPosition(const Math::Vec3& origi
     if (SceneRenderer* sceneRenderer = m_renderer ? m_renderer->GetSceneRenderer() : nullptr) {
         m_bridge.EnsureMesh(mesh, *sceneRenderer, m_assetPaths, &m_assetRegistry);
     }
-    const Editor::MeshBounds* bounds = m_bridge.Bounds(mesh);
+    const SceneRender::MeshBounds* bounds = m_bridge.Bounds(mesh);
     Editor::Panels::MeshPlacementInput in;
     in.rayOrigin = origin;
     in.rayDir = dir;
@@ -4244,7 +4244,7 @@ Editor::Panels::PanelContext EditorScreen::BuildPanelContext() {
         const auto* mesh = ActiveScene().Registry().try_get<MeshRendererComponent>(e);
         if (!mesh || !mesh->UsesMeshAsset()) return out;
         if (const auto* sections = m_bridge.Sections(mesh->mesh)) {
-            for (const Editor::MeshSectionInfo& s : *sections) out.push_back({s.slotName, s.defaultMaterial});
+            for (const SceneRender::MeshSectionInfo& s : *sections) out.push_back({s.slotName, s.defaultMaterial});
         }
         return out;
     };
@@ -9008,7 +9008,7 @@ Entity EditorScreen::PickEntity(const Math::Vec3& origin, const Math::Vec3& dir)
             if (mr->UsesMeshAsset()) {
                 bool foundBounds = false;
                 auto includeBounds = [&](std::string_view path) {
-                    if (const Editor::MeshBounds* bounds = m_bridge.Bounds(path)) {
+                    if (const SceneRender::MeshBounds* bounds = m_bridge.Bounds(path)) {
                         if (!foundBounds) {
                             lo = bounds->min;
                             hi = bounds->max;

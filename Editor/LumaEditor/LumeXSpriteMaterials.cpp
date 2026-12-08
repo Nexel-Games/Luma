@@ -3,7 +3,7 @@
 namespace Luma::Editor {
 
 u32 LumeXSpriteMaterialTable::IndexFor(const LumeX::LumeXEmitterAsset& emitter, MaterialHandle material,
-                                       MaterialSceneBridge& bridge, SceneRenderer& renderer,
+                                       SceneRender::MaterialSceneBridge& bridge, SceneRenderer& renderer,
                                        const AssetPathResolver& paths) {
     const auto [it, inserted] = m_byEmitter.try_emplace(&emitter, static_cast<u32>(m_materials.size()));
     if (!inserted) return it->second;

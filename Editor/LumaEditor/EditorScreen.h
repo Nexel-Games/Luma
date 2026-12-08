@@ -23,7 +23,7 @@
 #include "Luma/CanvasEditor/CanvasEditor.h"
 #include "Luma/UI/RuntimeFontProvider.h"
 #include "Luma/UI/LayoutEngine.h"
-#include "Luma/Editor/MaterialSceneBridge.h"
+#include "Luma/SceneRender/MaterialSceneBridge.h"
 #include "Luma/LumeX/System/LumeXSceneSystem.h"
 #include "Luma/Fluid/System/FluidSceneSystem.h"
 #include "Luma/LumeXEditor/LumeXEditor.h"
@@ -775,7 +775,7 @@ private:
     Tasks::TaskToken m_importTask;  // Background Tasks entry while an import runs
     u64 m_importTotal = 0;
     Audio::AudioPreview* m_audioPreview = nullptr;
-    Editor::MaterialSceneBridge m_bridge;
+    SceneRender::MaterialSceneBridge m_bridge;
     // Drives the editing-time (not-playing) ABP viewport preview on the authoring
     // scene. During Play the identically-constructed engine system registered in
     // SceneSystems() takes over on the play scene (see m_animationBlueprintRegistrations),

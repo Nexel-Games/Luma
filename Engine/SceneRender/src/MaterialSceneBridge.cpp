@@ -1,4 +1,4 @@
-#include "Luma/Editor/MaterialSceneBridge.h"
+#include "Luma/SceneRender/MaterialSceneBridge.h"
 
 #include <atomic>
 #include <cstdio>
@@ -30,7 +30,7 @@
 #include "Luma/Asset/LumaMesh.h"
 #include "Luma/Asset/TextureColorSpace.h"
 #include "Luma/Core/Log.h"
-#include "Luma/Editor/MaterialGpuCompile.h"
+#include "Luma/SceneRender/MaterialGpuCompile.h"
 #include "Luma/MaterialCompiler/Preshader.h"
 #include "Luma/Mesh/MeshConversion.h"
 #include "Luma/ProMesh/RenderMesh.h"
@@ -41,7 +41,7 @@
 #include "Luma/Scene/Hierarchy.h"
 #include "Luma/ShaderCompiler/ShaderCompiler.h"
 
-namespace Luma::Editor {
+namespace Luma::SceneRender {
 namespace {
 
 
@@ -1500,4 +1500,4 @@ void MaterialSceneBridge::Clear(SceneRenderer& renderer) {
     m_staleAnimations.clear();
 }
 
-}  // namespace Luma::Editor
+}  // namespace Luma::SceneRender
