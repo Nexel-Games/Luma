@@ -130,10 +130,16 @@ Config/, Content/, Scripts/, cmake/, docs/
 >   modeling (`Engine/ProMesh` + an Unreal Modeling-Mode panel); **Engine/Spline** (Catmull-Rom)
 >   feeding Waterscape spline water bodies.
 >
-> Still genuinely missing/weak: **world (3D scene) rendering in the standalone runtime**
-> (main.cpp still submits no world geometry — "lands in M3+"), exe-relative renderer asset
-> paths (8.1), a runtime **audio** engine, `InputInstance` dispatch in Play, and convex/mesh
-> physics colliders. Beta-gating source of truth: `docs/ReleaseAudit/PUBLIC_BETA_ROADMAP.md`.
+> **2026-12-08 — standalone world rendering landed:** `Runtime/Sandbox/main.cpp` now
+> renders the 3D scene through the primary camera (shared `Engine/SceneRender` bridge →
+> `BuildRuntimeSceneView` → `Renderer::RenderSceneSnapshot`, composited under the HUD),
+> and registers XGraph + the Animation Blueprint system + input, so a packaged third-person
+> level moves, follows (pure-XGraph spring-arm camera) and animates. See
+> `Task-Dos/THIRD_PERSON_PLAYABLE_LEVEL.md` §7.
+>
+> Still genuinely missing/weak: exe-relative renderer asset paths (8.1) incl. staging cooked
+> shaders next to the exe, a runtime **audio** engine, `InputInstance` dispatch in Play, and
+> convex/mesh physics colliders. Beta-gating source of truth: `docs/ReleaseAudit/PUBLIC_BETA_ROADMAP.md`.
 
 ---
 ---
@@ -527,6 +533,11 @@ Lives in `Engine/Scene` (Animation*) + `Engine/Rig` + CRXSH `AnimatedCharacter`.
 - **DoD:** a skeletal mesh plays a clip; a 2-state machine blends on a parameter.
 - **Log:** _2026-12-07 — animation runtime + rig/retarget + anim-blueprint graph audited
   present in code; GPU skinning + event dispatch + packaged parity unverified (no runtime run)._
+  _2026-12-08 — **packaged/standalone parity VERIFIED**: new engine `AnimationBlueprintSystem`
+  (`ISceneSystem`) drives the ABP during Play in the **standalone** `Runtime/Sandbox`
+  build — an authored Idle/Walk/Run state machine compiles, retargets Mixamo clips
+  through the `.lrig`, and poses the character (no T-pose) in `LumaEngine.exe`. See
+  `Task-Dos/THIRD_PERSON_PLAYABLE_LEVEL.md` §7. Event dispatch still unverified._
 
 ---
 ---
