@@ -932,16 +932,25 @@ standalone runnable build; profiler + crash reporting work; plugins load; docs e
       (`Runtime/Sandbox/main.cpp`)
 - [x] Smoke test (`Tests/Packaging/PackagingTests.cpp`): verifies the produced
       folder layout, manifest round-trip, and the source-tree clean guard
-- [ ] Exe-relative shader/`Content` resolution in the Vulkan renderer (today
-      `LUMA_SHADER_DIR`/`LUMA_CONTENT_DIR` are compile-time absolute paths with
-      no fallback) so the staged package renders on another machine — pairs with
-      the standalone world-rendering work
+- [x] Exe-relative shader/`Content` resolution in the Vulkan renderer. New
+      `RenderPaths::ShaderRoot()`/`ContentRoot()`
+      (`Engine/Rendering/Vulkan/src/Vulkan/RuntimePaths.*`) prefer the exe-relative
+      `shaders/` + `Content/` the packager stages next to `LumaEngine.exe`, and
+      fall back to the compile-time `LUMA_SHADER_DIR`/`LUMA_CONTENT_DIR` in the
+      editor and dev-tree run (no behavior change there). Verified 2026-12-08:
+      packaged TestProject to `build/_pkgtest` and ran the staged exe — it logs
+      `shader root resolved exe-relative` + `content root resolved exe-relative`,
+      the full deferred renderer (all passes, SPIR-V from the staged `shaders/`)
+      initializes, and it renders live world geometry through the scene's primary
+      camera (RiverWaterfall meshes, lit, against the sky) with exit 0.
 - [ ] Editor/Development/Debug/Shipping separation; incremental build; dependency tracking
 - [ ] Build progress/logs/cancellation surfaced in-editor
 - **DoD:** "Package" produces a runnable game folder that launches without the editor.
 - **Log:** _2026-12-05 — cook/package pipeline + CLI + editor action + boot
-  manifest + runtime honoring + smoke test landed. Remaining: renderer
-  exe-relative asset resolution, build-config separation, in-editor progress._
+  manifest + runtime honoring + smoke test landed._
+  _2026-12-08 — renderer exe-relative shader/content resolution landed + verified
+  with a staged package render. Remaining: build-config separation, in-editor
+  progress, and a second-machine clean run._
 
 ### 8.2 Optimization  ·  🔲 TODO
 - [ ] Evidence-driven: profile first, optimize measured bottlenecks

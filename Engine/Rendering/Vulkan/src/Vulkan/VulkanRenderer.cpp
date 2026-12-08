@@ -8,6 +8,7 @@
 #include "Luma/RHI/VulkanRenderer.h"
 #include "Luma/Profiling/Profiler.h"
 #include "Vulkan/Profiling/VulkanGpuTimer.h"
+#include "Vulkan/RuntimePaths.h"
 #include "Vulkan/VulkanMemory.h"
 
 #if defined(_MSC_VER)
@@ -82,10 +83,14 @@ VulkanRenderer::VulkanRenderer(Window& window, const RendererConfig& config)
                                                   *m_device->Queues().graphics, kFramesInFlight, "UI");
 
 #if defined(LUMA_SHADER_DIR)
+    // Resolve shader/content roots at runtime: exe-relative in a packaged game,
+    // the build-tree paths in the editor and dev-tree standalone (RuntimePaths).
+    const std::string& shaderRoot = RenderPaths::ShaderRoot();
+
     m_uiPass = std::make_unique<VulkanUIPass>(
         m_device->Physical(), m_device->Logical(), m_commandPool,
         m_device->GraphicsQueue(), m_swapchain->Format(), kFramesInFlight,
-        LUMA_SHADER_DIR);
+        shaderRoot);
 
     if (!config.enableSceneRendering) return;
 
@@ -94,7 +99,7 @@ VulkanRenderer::VulkanRenderer(Window& window, const RendererConfig& config)
     // the UI pass so the viewport panel can display it.
     m_vulkanDeferredRenderer = std::make_unique<Rendering::VulkanDeferredRenderer>(
         m_device->Physical(), m_device->Logical(), m_device->GraphicsQueue(),
-        m_device->Queues().graphics.value(), *m_uiPass, LUMA_SHADER_DIR, false, "",
+        m_device->Queues().graphics.value(), *m_uiPass, shaderRoot, false, "",
         config.maxAnisotropy, config.textureMipBias, m_device->SupportsHardwareRayTracing());
 
     if (!m_vulkanDeferredRenderer->Initialize(1920, 1080)) {
@@ -111,8 +116,8 @@ VulkanRenderer::VulkanRenderer(Window& window, const RendererConfig& config)
         std::make_unique<Rendering::VulkanDeferredRenderer>(
             m_device->Physical(), m_device->Logical(),
             m_device->GraphicsQueue(), m_device->Queues().graphics.value(),
-            *m_uiPass, LUMA_SHADER_DIR, /*useEnvironment=*/true,
-            std::string(LUMA_CONTENT_DIR) + "/skybox/DayEnvironmentHDRI089_4K_HDR.exr",
+            *m_uiPass, shaderRoot, /*useEnvironment=*/true,
+            RenderPaths::ContentRoot() + "/skybox/DayEnvironmentHDRI089_4K_HDR.exr",
             config.maxAnisotropy, config.textureMipBias,
             m_device->SupportsHardwareRayTracing());
     // The material preview shows the HDRI (blurred) as its backdrop and lights
