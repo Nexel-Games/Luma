@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
@@ -19,15 +20,22 @@
 #include "Luma/Platform/Window.h"
 #include "Luma/RHI/Renderer.h"
 #include "Luma/RHI/VulkanRenderer.h"
+#include "Luma/API/Context.h"
 #include "Luma/Asset/AssetPath.h"
+#include "Luma/Asset/AssetRegistry.h"
+#include "Luma/Input/Runtime/InputState.h"
+#include "Luma/Input/Runtime/KeyActionMap.h"
 #include "Luma/Packaging/BootConfig.h"
 #include "Luma/Platform/Process.h"
 #include "Luma/Plugins/ModuleManager.h"
 #include "Luma/Plugins/PluginManager.h"
 #include "Luma/Project/Project.h"
+#include "Luma/Scene/AnimationBlueprintSystem.h"
 #include "Luma/Scene/ComponentRegistry.h"
+#include "Luma/Scene/Components.h"
 #include "Luma/Scene/SceneSerializer.h"
 #include "Luma/Scene/SceneSystems.h"
+#include "Luma/XGraph/Runtime/XGraphSceneSystem.h"
 #include "Luma/Project/Project.h"
 #include "Luma/VFS/Path.h"
 #include "Luma/VFS/VFS.h"
@@ -143,9 +151,10 @@ int main(int argc, char** argv) {
         if (!Graphics::LoadFromConfigDir(root / "Config", graphics, &gfxError))
             LUMA_LOG_WARN("Graphics", "{}", gfxError);
         std::string projError;
-        if (auto proj = Project::Load(bootProjectFile, &projError)) {
-            LUMA_LOG_INFO("Boot", "packaged project '{}'; startup scene: {}", proj->Name(),
-                          proj->StartupScenePath().string());
+        project = Project::Load(bootProjectFile, &projError);
+        if (project) {
+            LUMA_LOG_INFO("Boot", "packaged project '{}'; startup scene: {}", project->Name(),
+                          project->StartupScenePath().string());
         } else {
             LUMA_LOG_ERROR("Boot", "cannot load packaged project {}: {}",
                            bootProjectFile.string(), projError);
@@ -183,6 +192,52 @@ int main(int argc, char** argv) {
         modules.LoadAllPhases();
         plugins.ApplyModuleStatuses(modules);
     }
+
+    // Asset registry over the project's Assets/ folder: XGraph and the Animation
+    // Blueprint system resolve virtual paths and skeleton GUIDs through it, the
+    // same way the editor does, so a standalone run drives gameplay identically.
+    AssetRegistry assetRegistry;
+    if (project) {
+        std::error_code ec;
+        if (std::filesystem::exists(project->AssetsDir(), ec))
+            assetRegistry.AddRoot(project->AssetsDir());
+        if (!assetRegistry.Roots().empty()) {
+            assetRegistry.Scan();
+            LUMA_LOG_INFO("Boot", "asset registry: {} entries", assetRegistry.Size());
+        }
+    }
+
+    // Gameplay scene systems the runtime host owns, mirroring the editor's Play
+    // registrations (join the next play session; register before SceneRunner::Begin).
+    // XGraph drives every actor's Blueprint (BeginPlay/Tick/EndPlay), including the
+    // pure-XGraph third-person spring-arm camera rig.
+    XGraph::XGraphSystemServices xgraphServices;
+    xgraphServices.resolveGraph = [&assetPaths](std::string_view virtualPath) {
+        return assetPaths.ToFile(virtualPath, {"lxgraph"});
+    };
+    xgraphServices.configureApi = [&assetRegistry, &project](API::ApiContext& api) {
+        api.SetAssetRegistry(&assetRegistry);
+        api.SetProject(project ? &*project : nullptr);
+    };
+    RegistrationToken xgraphSystem =
+        XGraph::RegisterXGraphSystem(SceneSystems(), std::move(xgraphServices));
+
+    // Animation Blueprint: compiles each actor's ABP, feeds Speed/IsMoving from its
+    // CharacterController, and writes the pose override — the same engine code the
+    // editor runs for Play.
+    AnimationBlueprintSystemServices animServices;
+    animServices.resolveSkeletalMesh = [&assetPaths](std::string_view p) { return assetPaths.ToFile(p, {"lskmesh"}); };
+    animServices.resolveBlueprint = [&assetPaths](std::string_view p) { return assetPaths.ToFile(p, {"labg"}); };
+    animServices.resolveAnimation = [&assetPaths](std::string_view p) { return assetPaths.ToFile(p, {"lanim"}); };
+    animServices.resolveSkeletonAsset =
+        [&assetRegistry](const AssetId& id) -> std::optional<std::filesystem::path> {
+        const AssetData* asset = assetRegistry.LookupByMetadataGuid(id);
+        if (asset == nullptr) asset = assetRegistry.Lookup(id);
+        if (asset == nullptr) return std::nullopt;
+        return asset->packagePath;
+    };
+    RegistrationToken animSystem =
+        RegisterAnimationBlueprintSystem(SceneSystems(), std::move(animServices));
 
     // Components must be registered by runtime plugins before deserializing;
     // otherwise the serializer correctly preserves them as unresolved data but
@@ -230,7 +285,10 @@ int main(int argc, char** argv) {
     u32 viewportW = spec.width;
     u32 viewportH = spec.height;
 
-    // Route events to the app, and feed resizes to the renderer.
+    // Route events to the app, feed resizes to the renderer, and mirror raw
+    // keyboard/mouse into the runtime input state so gameplay (the character
+    // controller, the pure-XGraph spring-arm camera) can poll it. This is a
+    // pure-runtime host, so play is always active: no edit-vs-play gating.
     window->SetEventCallback([&app, &renderer, &viewportW, &viewportH](Event& e) {
         app.OnEvent(e);
         EventDispatcher dispatcher(e);
@@ -238,6 +296,34 @@ int main(int argc, char** argv) {
             renderer->OnResize(r.Width(), r.Height());
             viewportW = r.Width();
             viewportH = r.Height();
+            return false;
+        });
+        dispatcher.Dispatch<MouseMovedEvent>([&](MouseMovedEvent& m) {
+            Input::Runtime().OnMouseMove(m.X(), m.Y());
+            return false;
+        });
+        dispatcher.Dispatch<MouseButtonPressedEvent>([&](MouseButtonPressedEvent& m) {
+            Input::Runtime().OnMouseButton(m.Button(), true);
+            return false;
+        });
+        dispatcher.Dispatch<MouseButtonReleasedEvent>([&](MouseButtonReleasedEvent& m) {
+            Input::Runtime().OnMouseButton(m.Button(), false);
+            return false;
+        });
+        dispatcher.Dispatch<MouseScrolledEvent>([&](MouseScrolledEvent& m) {
+            Input::Runtime().OnScroll(m.OffsetY());
+            return false;
+        });
+        dispatcher.Dispatch<KeyPressedEvent>([&](KeyPressedEvent& k) {
+            Input::Runtime().OnKey(k.Keycode(), true);
+            return false;
+        });
+        dispatcher.Dispatch<KeyReleasedEvent>([&](KeyReleasedEvent& k) {
+            Input::Runtime().OnKey(k.Keycode(), false);
+            return false;
+        });
+        dispatcher.Dispatch<WindowLostFocusEvent>([&](WindowLostFocusEvent&) {
+            Input::Runtime().Reset();  // drop held keys so nothing sticks on refocus
             return false;
         });
     });
@@ -309,6 +395,7 @@ int main(int argc, char** argv) {
             LUMA_LOG_ERROR("Boot", "Could not start scene '{}': {}", project->StartupScene(), sceneError);
             return 5;
         }
+        Input::Runtime().Reset();  // no held keys/stale mouse delta leak into the run
     }
     app.PushLayer(std::make_unique<SandboxLayer>());
 
@@ -322,6 +409,23 @@ int main(int argc, char** argv) {
 
         Timestep dt = clock.Tick();
         app.RunOneFrame(dt);
+
+        // Roll this frame's input so gameplay sees fresh pressed-edges and mouse
+        // delta, then feed WASD/arrow movement into player-controlled characters
+        // (the same default bindings the built-in ControllerSystem uses) before
+        // ticking the simulation.
+        Input::Runtime().NewFrame();
+        if (Scene* play = sceneRunner.PlayScene()) {
+            const Input::KeyActionMap& keymap = Input::KeyActionMap::Default();
+            const f32 forward = keymap.Axis(Input::Runtime(), "MoveForward");
+            const f32 right = keymap.Axis(Input::Runtime(), "MoveRight");
+            for (Entity entity : play->Registry().view<CharacterControllerComponent>()) {
+                auto& controller = play->Registry().get<CharacterControllerComponent>(entity);
+                if (!controller.playerControlled) continue;
+                controller.inputForward = std::clamp(forward, -1.0f, 1.0f);
+                controller.inputRight = std::clamp(right, -1.0f, 1.0f);
+            }
+        }
         sceneRunner.Tick(dt.Seconds());
 
         if (renderer->BeginFrame()) {
