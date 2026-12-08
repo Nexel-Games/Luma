@@ -54,6 +54,7 @@ public:
     // Get the Vulkan-based deferred renderer (reference implementation)
     void* GetVulkanDeferredRenderer() const override { return m_vulkanDeferredRenderer.get(); }
     SceneRenderer* GetSceneRenderer() const override { return m_vulkanDeferredRenderer.get(); }
+    TextureHandle RenderSceneSnapshot(const Renderer2::DeferredSceneView& view, u64 key) override;
     void* GetVulkanMaterialDeferredRenderer() const override { return m_vulkanMaterialDeferredRenderer.get(); }
 
 private:

@@ -311,6 +311,17 @@ void VulkanRenderer::DrawUI(const UIDrawData& data) {
     Profiling::Global().Counters().drawCalls += data.commandCount;
 }
 
+TextureHandle VulkanRenderer::RenderSceneSnapshot(const Renderer2::DeferredSceneView& view,
+                                                  u64 key) {
+    if (!m_vulkanDeferredRenderer) return 0;
+    m_vulkanDeferredRenderer->SetViewportDimensions(static_cast<i32>(view.width),
+                                                    static_cast<i32>(view.height));
+    m_vulkanDeferredRenderer->SetSnapshotTarget(key);
+    m_vulkanDeferredRenderer->RenderScene(view);
+    m_vulkanDeferredRenderer->SetSnapshotTarget(0);
+    return m_vulkanDeferredRenderer->SnapshotTexture(key);
+}
+
 TextureHandle VulkanRenderer::CreateTexture(u32 width, u32 height,
                                             const void* rgba8Pixels) {
     return m_uiPass ? m_uiPass->CreateTexture(width, height, rgba8Pixels) : 0;

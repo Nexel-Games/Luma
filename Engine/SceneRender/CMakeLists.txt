@@ -5,7 +5,8 @@
 
 add_library(LumaSceneRender ${LUMA_LIBRARY_TYPE}
     src/MaterialGpuCompile.cpp
-    src/MaterialSceneBridge.cpp)
+    src/MaterialSceneBridge.cpp
+    src/RuntimeSceneView.cpp)
 
 add_library(Luma::SceneRender ALIAS LumaSceneRender)
 

@@ -17,9 +17,13 @@
 #include "Luma/Core/Log.h"
 #include "Luma/Core/Types.h"
 #include "Luma/Core/Version.h"
+#include "Luma/Material/MaterialLibrary.h"
+#include "Luma/Math/MathUtils.h"
 #include "Luma/Platform/Window.h"
+#include "Luma/Renderer/DeferredSceneView.h"
 #include "Luma/RHI/Renderer.h"
 #include "Luma/RHI/VulkanRenderer.h"
+#include "Luma/SceneRender/RuntimeSceneView.h"
 #include "Luma/API/Context.h"
 #include "Luma/Asset/AssetPath.h"
 #include "Luma/Asset/AssetRegistry.h"
@@ -198,6 +202,10 @@ int main(int argc, char** argv) {
     // same way the editor does, so a standalone run drives gameplay identically.
     AssetRegistry assetRegistry;
     if (project) {
+        // Resolve /Game/ virtual paths against the project's Assets/ folder (the
+        // editor does the same); without this, meshes/animations/graphs the scene
+        // references by /Game/... cannot be found.
+        assetPaths.SetGameRoot(project->AssetsDir());
         std::error_code ec;
         if (std::filesystem::exists(project->AssetsDir(), ec))
             assetRegistry.AddRoot(project->AssetsDir());
@@ -279,6 +287,17 @@ int main(int argc, char** argv) {
     std::unique_ptr<Renderer> renderer =
         CreateVulkanRenderer(*window, rendererConfig);
     renderer->SetClearColor(ClearColor{0.10f, 0.12f, 0.16f, 1.0f});
+
+    // World rendering: the deferred scene renderer (owned by the Vulkan backend)
+    // draws the running scene into an offscreen image we then composite to the
+    // swapchain as a fullscreen quad, with the screen-space Canvas HUD on top.
+    // The MaterialSceneBridge resolves/compiles materials and uploads meshes the
+    // same way the editor does (shared Luma::SceneRender module).
+    Material::MaterialLibrary materials(assetPaths);
+    SceneRender::MaterialSceneBridge sceneBridge;
+    std::vector<SceneInstance> sceneInstances;
+    std::vector<SceneLight> sceneLights;
+    f64 sceneTime = 0.0;
 
     // Current drawable size, kept in step with the window so screen-space UI
     // canvases are laid out against the real viewport each frame.
@@ -400,12 +419,23 @@ int main(int argc, char** argv) {
     app.PushLayer(std::make_unique<SandboxLayer>());
 
     LUMA_LOG_INFO("Boot", "entering main loop");
+    // Headless verification: LUMA_SANDBOX_CAPTURE=<png> captures the composited
+    // swapchain (world + HUD) on frame LUMA_SANDBOX_CAPTURE_FRAME (default 90, to
+    // let shaders compile and the first animation pose settle), then exits. Lets
+    // a standalone run be checked without a human at the window.
+    const char* capturePath = std::getenv("LUMA_SANDBOX_CAPTURE");
+    u64 captureFrame = 90;
+    if (const char* cf = std::getenv("LUMA_SANDBOX_CAPTURE_FRAME")) {
+        captureFrame = std::strtoull(cf, nullptr, 10);
+    }
+    u64 totalFrames = 0;
     FrameClock clock;
     Profiling::FrameLimiter limiter;
     f32 fpsAccum = 0.0f;
     int frames = 0;
     while (app.IsRunning() && !window->ShouldClose()) {
         window->PollEvents();
+        if (capturePath && totalFrames == captureFrame) renderer->CaptureFrame(capturePath);
 
         Timestep dt = clock.Tick();
         app.RunOneFrame(dt);
@@ -428,10 +458,83 @@ int main(int argc, char** argv) {
         }
         sceneRunner.Tick(dt.Seconds());
 
+        // World render: draw the running scene through its primary camera into
+        // the deferred renderer's offscreen snapshot, then composite it to the
+        // swapchain as a fullscreen quad below the Canvas HUD.
+        constexpr u64 kSceneSnapshotKey = 1;
+        TextureHandle sceneTex = 0;
+        SceneRenderer* sceneRenderer = renderer->GetSceneRenderer();
+        if (Scene* play = sceneRunner.PlayScene(); play && sceneRenderer) {
+            Entity camera = kNullEntity;
+            auto camView = play->Registry().view<const CameraComponent, const TransformComponent>();
+            for (Entity e : camView) {
+                if (camView.get<const CameraComponent>(e).primary) { camera = e; break; }
+                if (camera == kNullEntity) camera = e;
+            }
+            if (camera != kNullEntity) {
+                const u32 vw = viewportW ? viewportW : 1;
+                const u32 vh = viewportH ? viewportH : 1;
+                SceneView view;
+                SceneRender::BuildRuntimeSceneView(*play, sceneBridge, *sceneRenderer, materials,
+                                                   &assetRegistry, sceneInstances, sceneLights, view);
+
+                const auto& tf = play->Registry().get<const TransformComponent>(camera);
+                const auto& cam = play->Registry().get<const CameraComponent>(camera);
+                const f32 aspect = static_cast<f32>(vw) / static_cast<f32>(vh);
+                const Math::Mat4 world = tf.Matrix();
+                const Math::Mat4 viewMatrix = Math::Inverse(world);
+                view.view = viewMatrix;
+                view.fovYRadians = Math::Radians(cam.fovYDegrees);
+                view.nearZ = cam.nearZ;
+                view.farZ = cam.farZ;
+
+                Renderer2::DeferredSceneView dv;
+                dv.cameraPosition = tf.position;
+                dv.cameraDirection =
+                    Math::Normalize(Math::Vec3(-world.m[8], -world.m[9], -world.m[10]));
+                dv.viewMatrix = viewMatrix;
+                dv.projectionMatrix = cam.ProjectionMatrix(aspect);
+                dv.viewProjectionMatrix = dv.projectionMatrix * viewMatrix;
+                dv.fov = Math::Radians(cam.fovYDegrees);
+                dv.nearPlane = cam.nearZ;
+                dv.farPlane = cam.farZ;
+                dv.width = vw;
+                dv.height = vh;
+                sceneTime += std::clamp(static_cast<f64>(dt.Seconds()), 0.0, 0.25);
+                dv.time = static_cast<f32>(sceneTime);
+                dv.deltaTime = std::clamp(static_cast<f32>(dt.Seconds()), 0.0f, 0.25f);
+                dv.sceneData = &view;
+                dv.lightingParams = &view.lighting;
+
+                sceneTex = renderer->RenderSceneSnapshot(dv, kSceneSnapshotKey);
+            }
+        }
+
         if (renderer->BeginFrame()) {
-            // Screen-space HUD/overlay canvases for the active play session.
-            // World rendering lands in M3+; UI composites over the clear color
-            // until then.
+            // Composite the world image first (fullscreen quad), then the
+            // screen-space HUD/overlay canvases on top.
+            if (sceneTex != 0) {
+                const f32 w = static_cast<f32>(viewportW);
+                const f32 h = static_cast<f32>(viewportH);
+                const UIVertex quad[4] = {
+                    {0.0f, 0.0f, 0.0f, 0.0f, 0xFFFFFFFFu},
+                    {w, 0.0f, 1.0f, 0.0f, 0xFFFFFFFFu},
+                    {w, h, 1.0f, 1.0f, 0xFFFFFFFFu},
+                    {0.0f, h, 0.0f, 1.0f, 0xFFFFFFFFu},
+                };
+                const u32 quadIdx[6] = {0, 1, 2, 0, 2, 3};
+                const UIDrawCommand cmd{0, 6, sceneTex, 0.0f, 0.0f, w, h};
+                UIDrawData bg;
+                bg.vertices = quad;
+                bg.vertexCount = 4;
+                bg.indices = quadIdx;
+                bg.indexCount = 6;
+                bg.commands = &cmd;
+                bg.commandCount = 1;
+                bg.displayWidth = w;
+                bg.displayHeight = h;
+                renderer->DrawUI(bg);
+            }
             if (Scene* play = sceneRunner.PlayScene()) {
                 if (CanvasSceneSystem* ui = ActiveCanvasSystem(*play)) {
                     ui->RenderScreenSpace(*play, *renderer,
@@ -442,6 +545,12 @@ int main(int argc, char** argv) {
             }
             renderer->EndFrame();
         }
+
+        if (capturePath && totalFrames == captureFrame) {
+            LUMA_LOG_INFO("Boot", "captured frame {} -> {}; exiting", totalFrames, capturePath);
+            break;
+        }
+        ++totalFrames;
 
         fpsAccum += dt.Seconds();
         ++frames;
