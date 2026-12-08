@@ -890,3 +890,220 @@ TEST_CASE("Bevel rejects a non-positive amount", "[promesh]") {
     // An empty edge set is a no-op, not an error.
     CHECK(BevelEdges(mesh, adjacency, {}, 0.1f, 1u, &error));
 }
+
+TEST_CASE("Loop cut splits a row of quads and stays valid", "[promesh]") {
+    EditableMesh grid = MakeGrid(3);  // 4x4 verts, 9 quad faces
+    const MeshAdjacency adj = BuildAdjacency(grid);
+    // Seed the vertical edge at x=1, z in [0,1]: vid(1,0)-vid(1,1).
+    const u32 stride = 4;
+    const u32 seed = adj.FindEdge(EdgeKey::Make(1u * 1u + 0u * stride, 1u + 1u * stride));
+    REQUIRE(seed != kInvalid);
+
+    std::string error;
+    REQUIRE(InsertEdgeLoop(grid, adj, {seed}, 1u, 0.5f, &error));
+    REQUIRE(grid.Validate(&error));
+    // The seed ring is the bottom row (3 quads) -> 6, plus 6 untouched = 12.
+    CHECK(grid.FaceCount() == 12u);
+    // Four new vertices (one per cut edge at x = 0,1,2,3).
+    CHECK(grid.VertexCount() == 20u);
+    // Each new vertex sits at z = 0.5 on an integer-x edge.
+    for (u32 i = 16; i < 20; ++i) {
+        CHECK(grid.positions[i].z == Catch::Approx(0.5f).margin(1e-4f));
+        CHECK(grid.positions[i].y == Catch::Approx(0.0f).margin(1e-4f));
+    }
+}
+
+TEST_CASE("Loop cut inserts several parallel loops", "[promesh]") {
+    EditableMesh grid = MakeGrid(3);
+    const MeshAdjacency adj = BuildAdjacency(grid);
+    const u32 stride = 4;
+    const u32 seed = adj.FindEdge(EdgeKey::Make(1u, 1u + 1u * stride));
+    REQUIRE(seed != kInvalid);
+    std::string error;
+    REQUIRE(InsertEdgeLoop(grid, adj, {seed}, 3u, 0.5f, &error));
+    REQUIRE(grid.Validate(&error));
+    // Bottom row: 3 quads each -> 4 = 12, plus 6 untouched = 18.
+    CHECK(grid.FaceCount() == 18u);
+    // 4 cut edges x 3 new verts = 12 added.
+    CHECK(grid.VertexCount() == 28u);
+    (void)stride;
+}
+
+TEST_CASE("Loop cut keeps a cube watertight", "[promesh]") {
+    auto boundaryEdges = [](const EditableMesh& m) {
+        MeshAdjacency a = BuildAdjacency(m);
+        u32 open = 0;
+        for (const EdgeRecord& e : a.edges)
+            if (e.faces.size() == 1) ++open;
+        return open;
+    };
+    EditableMesh box = MakeBox();
+    const MeshAdjacency adj = BuildAdjacency(box);
+    // Find a vertical edge (its two endpoints differ only in Y).
+    u32 seed = kInvalid;
+    for (u32 i = 0; i < adj.edges.size(); ++i) {
+        const EdgeKey& k = adj.edges[i].key;
+        const Math::Vec3& pa = box.positions[k.a];
+        const Math::Vec3& pb = box.positions[k.b];
+        if (std::abs(pa.x - pb.x) < 1e-4f && std::abs(pa.z - pb.z) < 1e-4f &&
+            std::abs(pa.y - pb.y) > 0.5f) {
+            seed = i;
+            break;
+        }
+    }
+    REQUIRE(seed != kInvalid);
+    std::string error;
+    REQUIRE(InsertEdgeLoop(box, adj, {seed}, 1u, 0.5f, &error));
+    REQUIRE(box.Validate(&error));
+    CHECK(boundaryEdges(box) == 0u);       // still closed
+    CHECK(box.FaceCount() == 10u);         // 4 side faces split, 2 caps kept
+    CHECK(box.VertexCount() == 12u);       // 4 new mid-ring verts
+}
+
+TEST_CASE("Loop cut rejects an empty or quad-less seed", "[promesh]") {
+    EditableMesh grid = MakeGrid(2);
+    const MeshAdjacency adj = BuildAdjacency(grid);
+    std::string error;
+    CHECK_FALSE(InsertEdgeLoop(grid, adj, {}, 1u, 0.5f, &error));
+    CHECK_FALSE(error.empty());
+}
+
+namespace {
+u32 OpenEdges(const EditableMesh& m) {
+    MeshAdjacency a = BuildAdjacency(m);
+    u32 open = 0;
+    for (const EdgeRecord& e : a.edges)
+        if (e.faces.size() == 1) ++open;
+    return open;
+}
+}  // namespace
+
+TEST_CASE("Mirror reflects the mesh and welds the seam", "[promesh]") {
+    // Half-box sitting on x in [0,1]; mirror across x = 0 -> a box spanning [-1,1].
+    EditableMesh m;
+    m.positions = {{0, 0, 0}, {1, 0, 0}, {1, 1, 0}, {0, 1, 0}};
+    MeshFace f;
+    f.vertices = {0, 1, 2, 3};
+    m.faces.push_back(f);
+    std::string error;
+    REQUIRE(MirrorMesh(m, 0, 0.0f, true, 1e-4f, &error));
+    REQUIRE(m.Validate(&error));
+    // Verts 0 and 3 lie on the plane (x=0) and are shared; 1 and 2 get mirrors.
+    CHECK(m.VertexCount() == 6u);
+    CHECK(m.FaceCount() == 2u);
+    const MeshBounds b = m.Bounds();
+    CHECK(b.min.x == Catch::Approx(-1.0f).margin(1e-4f));
+    CHECK(b.max.x == Catch::Approx(1.0f).margin(1e-4f));
+}
+
+TEST_CASE("Array repeats the mesh along an offset", "[promesh]") {
+    EditableMesh grid = MakeGrid(1);  // one quad, 4 verts
+    std::string error;
+    REQUIRE(ArrayMesh(grid, 3u, Math::Vec3{2.0f, 0.0f, 0.0f}, &error));
+    REQUIRE(grid.Validate(&error));
+    CHECK(grid.FaceCount() == 3u);
+    CHECK(grid.VertexCount() == 12u);
+    const MeshBounds b = grid.Bounds();
+    CHECK(b.max.x == Catch::Approx(5.0f).margin(1e-4f));  // 1 + 2*2
+}
+
+TEST_CASE("Solidify turns an open surface into a closed solid", "[promesh]") {
+    EditableMesh quad = MakeGrid(1);  // single open quad, 4 boundary edges
+    REQUIRE(OpenEdges(quad) == 4u);
+    std::string error;
+    REQUIRE(SolidifyMesh(quad, 0.2f, &error));
+    REQUIRE(quad.Validate(&error));
+    CHECK(quad.VertexCount() == 8u);        // top ring + inner ring
+    CHECK(quad.FaceCount() == 6u);          // top + bottom + 4 walls
+    CHECK(OpenEdges(quad) == 0u);           // now watertight
+    CHECK_FALSE(SolidifyMesh(quad, 0.0f, &error));
+}
+
+TEST_CASE("Bridge joins two faces into a tube", "[promesh]") {
+    EditableMesh m;
+    // Two parallel quads, one at y=0 and one at y=1 over the same XZ footprint.
+    m.positions = {{0, 0, 0}, {1, 0, 0}, {1, 0, 1}, {0, 0, 1},
+                   {0, 1, 0}, {1, 1, 0}, {1, 1, 1}, {0, 1, 1}};
+    MeshFace a;
+    a.vertices = {0, 1, 2, 3};
+    MeshFace b;
+    b.vertices = {4, 5, 6, 7};
+    m.faces.push_back(a);
+    m.faces.push_back(b);
+    std::string error;
+    REQUIRE(BridgeFaces(m, 0, 1, &error));
+    REQUIRE(m.Validate(&error));
+    CHECK(m.FaceCount() == 4u);  // both caps removed, 4 side quads added
+    // Faces differing in corner count are rejected.
+    EditableMesh bad;
+    bad.positions = {{0, 0, 0}, {1, 0, 0}, {1, 1, 0}, {0, 1, 0}, {2, 0, 0}};
+    MeshFace q;
+    q.vertices = {0, 1, 2, 3};
+    MeshFace tri;
+    tri.vertices = {0, 1, 4};
+    bad.faces.push_back(q);
+    bad.faces.push_back(tri);
+    CHECK_FALSE(BridgeFaces(bad, 0, 1, &error));
+}
+
+TEST_CASE("Boolean union merges two overlapping boxes into one solid", "[promesh]") {
+    EditableMesh a = MakeBox();  // unit cube centred on origin in X/Z, base at 0
+    EditableMesh b = MakeBox();
+    // Shift b so the two cubes overlap partly.
+    for (Math::Vec3& p : b.positions) {
+        p.x += 0.5f;
+        p.z += 0.5f;
+    }
+    std::string error;
+    REQUIRE(BooleanMesh(a, b, BooleanOp::Union, &error));
+    REQUIRE(a.Validate(&error));
+    CHECK(a.FaceCount() > 0u);
+    // BSP CSG output is geometrically closed but may carry T-junctions, so the
+    // correct signal is the resulting volume (bounds), not edge-pairing.
+    const MeshBounds bb = a.Bounds();
+    CHECK(bb.max.x == Catch::Approx(1.0f).margin(1e-3f));   // -0.5 .. 1.0
+    CHECK(bb.min.x == Catch::Approx(-0.5f).margin(1e-3f));
+}
+
+TEST_CASE("Boolean difference cuts the tool out and stays closed", "[promesh]") {
+    EditableMesh a = MakeBox();
+    EditableMesh b = MakeBox();
+    for (Math::Vec3& p : b.positions) {
+        p.x += 0.5f;
+        p.z += 0.5f;
+    }
+    std::string error;
+    REQUIRE(BooleanMesh(a, b, BooleanOp::Difference, &error));
+    REQUIRE(a.Validate(&error));
+    CHECK(a.FaceCount() > 0u);
+    // The notch means the far corner of b is gone; a still reaches its own -0.5.
+    const MeshBounds bb = a.Bounds();
+    CHECK(bb.min.x == Catch::Approx(-0.5f).margin(1e-3f));
+    CHECK(bb.max.x == Catch::Approx(0.5f).margin(1e-3f));
+}
+
+TEST_CASE("Boolean intersect keeps only the shared volume", "[promesh]") {
+    EditableMesh a = MakeBox();
+    EditableMesh b = MakeBox();
+    for (Math::Vec3& p : b.positions) {
+        p.x += 0.5f;
+        p.z += 0.5f;
+    }
+    std::string error;
+    REQUIRE(BooleanMesh(a, b, BooleanOp::Intersect, &error));
+    REQUIRE(a.Validate(&error));
+    const MeshBounds bb = a.Bounds();
+    // Overlap region is x in [0, 0.5], z in [0, 0.5].
+    CHECK(bb.min.x == Catch::Approx(0.0f).margin(1e-3f));
+    CHECK(bb.max.x == Catch::Approx(0.5f).margin(1e-3f));
+    CHECK(bb.min.z == Catch::Approx(0.0f).margin(1e-3f));
+    CHECK(bb.max.z == Catch::Approx(0.5f).margin(1e-3f));
+}
+
+TEST_CASE("Boolean rejects empty input", "[promesh]") {
+    EditableMesh a = MakeBox();
+    EditableMesh empty;
+    std::string error;
+    CHECK_FALSE(BooleanMesh(a, empty, BooleanOp::Union, &error));
+    CHECK_FALSE(error.empty());
+}

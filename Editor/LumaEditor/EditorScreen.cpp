@@ -5331,6 +5331,19 @@ void EditorScreen::ApplyProMeshTool() {
     const char* label = "Modify";
     switch (tool) {
         case Tool::Extrude:
+            if (mode == ProMesh::SelectionMode::Edge) {
+                label = "Extrude Edges";
+                if (edges.empty()) {
+                    LUMA_USER_WARN("ProMesh", "Select one or more edges to extrude");
+                    break;
+                }
+                ok = ProMeshEdit(label, [&](ProMesh::EditableMesh& mesh, std::string& error) {
+                    const ProMesh::MeshAdjacency adj = ProMesh::BuildAdjacency(mesh);
+                    return ProMesh::ExtrudeEdges(mesh, adj, edges, m_proMeshPanel.ExtrudeDistance(),
+                                                 &error);
+                });
+                break;
+            }
             label = "Extrude";
             ok = ProMeshEdit(label, [&](ProMesh::EditableMesh& mesh, std::string& error) {
                 return ProMesh::ExtrudeFaces(mesh, faces, m_proMeshPanel.ExtrudeDistance(), &error);
@@ -5432,6 +5445,94 @@ void EditorScreen::ApplyProMeshTool() {
                 return true;
             });
             break;
+        case Tool::TransformUV:
+            label = "Transform UV";
+            ok = ProMeshEdit(label, [&](ProMesh::EditableMesh& mesh, std::string&) {
+                ProMesh::UVOptions options;
+                options.scale = m_proMeshPanel.UVScale();
+                options.rotationDegrees = m_proMeshPanel.UVRotation();
+                options.offset = {m_proMeshPanel.UVOffsetX(), m_proMeshPanel.UVOffsetY()};
+                ProMesh::TransformUVs(mesh, faces, options);
+                return true;
+            });
+            break;
+        case Tool::LoopCut:
+            label = "Loop Cut";
+            if (edges.empty()) {
+                LUMA_USER_WARN("ProMesh", "Select an edge to cut across");
+                break;
+            }
+            ok = ProMeshEdit(label, [&](ProMesh::EditableMesh& mesh, std::string& error) {
+                const ProMesh::MeshAdjacency adj = ProMesh::BuildAdjacency(mesh);
+                return ProMesh::InsertEdgeLoop(mesh, adj, edges, m_proMeshPanel.LoopCuts(),
+                                               m_proMeshPanel.LoopPosition(), &error);
+            });
+            break;
+        case Tool::Bridge:
+            label = "Bridge Faces";
+            if (faces.size() != 2) {
+                LUMA_USER_WARN("ProMesh", "Select exactly two faces to bridge");
+                break;
+            }
+            ok = ProMeshEdit(label, [&](ProMesh::EditableMesh& mesh, std::string& error) {
+                return ProMesh::BridgeFaces(mesh, faces[0], faces[1], &error);
+            });
+            break;
+        case Tool::Mirror:
+            label = "Mirror";
+            ok = ProMeshEdit(label, [&](ProMesh::EditableMesh& mesh, std::string& error) {
+                return ProMesh::MirrorMesh(mesh, m_proMeshPanel.MirrorAxis(), 0.0f,
+                                           m_proMeshPanel.MirrorWeld(), 1.0e-4f, &error);
+            });
+            break;
+        case Tool::Array: {
+            label = "Array";
+            const int ax = m_proMeshPanel.ArrayAxis();
+            const f32 sp = m_proMeshPanel.ArraySpacing();
+            Math::Vec3 off{ax == 0 ? sp : 0.0f, ax == 1 ? sp : 0.0f, ax == 2 ? sp : 0.0f};
+            ok = ProMeshEdit(label, [&](ProMesh::EditableMesh& mesh, std::string& error) {
+                return ProMesh::ArrayMesh(mesh, m_proMeshPanel.ArrayCount(), off, &error);
+            });
+            break;
+        }
+        case Tool::Solidify:
+            label = "Solidify";
+            ok = ProMeshEdit(label, [&](ProMesh::EditableMesh& mesh, std::string& error) {
+                return ProMesh::SolidifyMesh(mesh, m_proMeshPanel.SolidifyThickness(), &error);
+            });
+            break;
+        case Tool::Boolean: {
+            label = "Boolean";
+            // The tool mesh is another selected ProMesh actor, baked into this
+            // actor's local space.
+            Entity toolEnt = kNullEntity;
+            for (Entity e : m_selection) {
+                if (e != target && ActiveScene().IsValid(e) &&
+                    ActiveScene().Registry().all_of<ProMeshComponent>(e)) {
+                    toolEnt = e;
+                    break;
+                }
+            }
+            if (toolEnt == kNullEntity) {
+                LUMA_USER_WARN("ProMesh", "Select a second ProMesh actor as the boolean tool");
+                break;
+            }
+            const auto& toolComp = ActiveScene().Registry().get<ProMeshComponent>(toolEnt);
+            const Math::Mat4 toolModel =
+                ActiveScene().Registry().get<TransformComponent>(toolEnt).Matrix();
+            const Math::Mat4 selfModel =
+                ActiveScene().Registry().get<TransformComponent>(target).Matrix();
+            const Math::Mat4 toLocal = Math::Inverse(selfModel) * toolModel;
+            ProMesh::EditableMesh toolMesh = toolComp.mesh;
+            for (Math::Vec3& p : toolMesh.positions) p = ProMeshTransformPoint(toLocal, p);
+            const auto bop = m_proMeshPanel.BooleanOpSel() == 1 ? ProMesh::BooleanOp::Difference
+                             : m_proMeshPanel.BooleanOpSel() == 2 ? ProMesh::BooleanOp::Intersect
+                                                                  : ProMesh::BooleanOp::Union;
+            ok = ProMeshEdit(label, [&](ProMesh::EditableMesh& mesh, std::string& error) {
+                return ProMesh::BooleanMesh(mesh, toolMesh, bop, &error);
+            });
+            break;
+        }
         case Tool::Select:
         case Tool::Move:
         case Tool::Rotate:

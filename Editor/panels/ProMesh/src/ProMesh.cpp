@@ -42,8 +42,15 @@ const char* ToolName(ProMeshTool tool) {
         case ProMeshTool::Recalculate: return "Recalculate Normals";
         case ProMeshTool::Cleanup: return "Cleanup";
         case ProMeshTool::BoxUV: return "Box UV";
+        case ProMeshTool::TransformUV: return "Transform UV";
         case ProMeshTool::Smooth: return "Smooth Shading";
         case ProMeshTool::Flat: return "Flat Shading";
+        case ProMeshTool::LoopCut: return "Loop Cut";
+        case ProMeshTool::Bridge: return "Bridge";
+        case ProMeshTool::Mirror: return "Mirror";
+        case ProMeshTool::Array: return "Array";
+        case ProMeshTool::Solidify: return "Solidify";
+        case ProMeshTool::Boolean: return "Boolean";
     }
     return "Tool";
 }
@@ -68,8 +75,15 @@ const char* ToolShort(ProMeshTool tool) {
         case ProMeshTool::Recalculate: return "Recalc";
         case ProMeshTool::Cleanup: return "Cleanup";
         case ProMeshTool::BoxUV: return "Box UV";
+        case ProMeshTool::TransformUV: return "Move UV";
         case ProMeshTool::Smooth: return "Smooth";
         case ProMeshTool::Flat: return "Flat";
+        case ProMeshTool::LoopCut: return "Loop Cut";
+        case ProMeshTool::Bridge: return "Bridge";
+        case ProMeshTool::Mirror: return "Mirror";
+        case ProMeshTool::Array: return "Array";
+        case ProMeshTool::Solidify: return "Solidify";
+        case ProMeshTool::Boolean: return "Boolean";
     }
     return "Tool";
 }
@@ -93,8 +107,15 @@ const char* ToolTip(ProMeshTool tool) {
         case ProMeshTool::Recalculate: return "Orient a closed mesh outward.";
         case ProMeshTool::Cleanup: return "Remove degenerate faces and unused vertices.";
         case ProMeshTool::BoxUV: return "Box-project UVs for the selected faces.";
+        case ProMeshTool::TransformUV: return "Offset, scale and rotate the UVs of the selected faces.";
         case ProMeshTool::Smooth: return "Smooth-shade the selected faces.";
         case ProMeshTool::Flat: return "Flat-shade the selected faces.";
+        case ProMeshTool::LoopCut: return "Insert edge loops across the quad ring of the selected edge.";
+        case ProMeshTool::Bridge: return "Bridge two selected faces of equal corner count into a tube.";
+        case ProMeshTool::Mirror: return "Mirror the whole mesh across an axis plane (welds the seam).";
+        case ProMeshTool::Array: return "Repeat the whole mesh in a row along an axis.";
+        case ProMeshTool::Solidify: return "Give the mesh wall thickness (closed shell).";
+        case ProMeshTool::Boolean: return "Combine with another selected ProMesh actor (union / difference / intersect).";
     }
     return "";
 }
@@ -120,8 +141,15 @@ Icon ToolIcon(ProMeshTool tool) {
         case ProMeshTool::Recalculate: return Icon::PmRecalculateNormals;
         case ProMeshTool::Cleanup: return Icon::Reset;
         case ProMeshTool::BoxUV: return Icon::PmBoxUV;
+        case ProMeshTool::TransformUV: return Icon::PmBoxUV;
         case ProMeshTool::Smooth: return Icon::PmSmoothShading;
         case ProMeshTool::Flat: return Icon::PmFlatShading;
+        case ProMeshTool::LoopCut: return Icon::LandscapeCellGrid;
+        case ProMeshTool::Bridge: return Icon::StaticMesh;
+        case ProMeshTool::Mirror: return Icon::Refresh;
+        case ProMeshTool::Array: return Icon::LandscapeComponentGrid;
+        case ProMeshTool::Solidify: return Icon::Cube;
+        case ProMeshTool::Boolean: return Icon::Focus;
     }
     return Icon::Cube;
 }
@@ -485,6 +513,125 @@ void ProMeshPanel::DrawActiveToolParams(Slate::Context& ui, const Rect& body, f3
         ro.suffix = " deg";
         ui.SpinBox(Slate::Context::ID("pm.tool.uv.rot"), {fieldX, y, fieldW, kRow}, m_uvRot, ro);
         y += kRow + 4.0f;
+    } else if (m_tool == ProMeshTool::TransformUV) {
+        rowLabel("Offset U", "uvoffu");
+        Slate::SpinBoxOptions uo;
+        uo.delta = 0.01;
+        ui.SpinBox(Slate::Context::ID("pm.tool.uv.offu"), {fieldX, y, fieldW, kRow}, m_uvOffX, uo);
+        y += kRow + 4.0f;
+        rowLabel("Offset V", "uvoffv");
+        ui.SpinBox(Slate::Context::ID("pm.tool.uv.offv"), {fieldX, y, fieldW, kRow}, m_uvOffY, uo);
+        y += kRow + 4.0f;
+        rowLabel("Scale", "uvtscale");
+        Slate::SpinBoxOptions so;
+        so.min = 0.01;
+        so.delta = 0.05;
+        ui.SpinBox(Slate::Context::ID("pm.tool.uv.tscale"), {fieldX, y, fieldW, kRow}, m_uvScale, so);
+        y += kRow + 4.0f;
+        rowLabel("Rotation", "uvtrot");
+        Slate::SpinBoxOptions ro;
+        ro.delta = 1.0;
+        ro.suffix = " deg";
+        ui.SpinBox(Slate::Context::ID("pm.tool.uv.trot"), {fieldX, y, fieldW, kRow}, m_uvRot, ro);
+        y += kRow + 4.0f;
+    } else if (m_tool == ProMeshTool::LoopCut) {
+        rowLabel("Cuts", "loopcuts");
+        f32 cf = static_cast<f32>(m_loopCuts);
+        Slate::SpinBoxOptions co;
+        co.min = 1.0;
+        co.max = 32.0;
+        co.delta = 1.0;
+        co.speed = 0.15;
+        co.minFractionalDigits = 0;
+        co.maxFractionalDigits = 0;
+        if (ui.SpinBox(Slate::Context::ID("pm.tool.loop.cuts"), {fieldX, y, fieldW, kRow}, cf, co)
+                .changed)
+            m_loopCuts = static_cast<u32>(std::lround(std::clamp(cf, 1.0f, 32.0f)));
+        y += kRow + 4.0f;
+        if (m_loopCuts == 1) {
+            rowLabel("Position", "looppos");
+            Slate::SpinBoxOptions po;
+            po.min = 0.02;
+            po.max = 0.98;
+            po.delta = 0.01;
+            ui.SpinBox(Slate::Context::ID("pm.tool.loop.pos"), {fieldX, y, fieldW, kRow}, m_loopPos, po);
+            y += kRow + 4.0f;
+        }
+        ui.LabelIn({body.x + 12.0f, y + 2.0f, body.w - 24.0f, kRow},
+                   "Edge mode: pick an edge, apply to cut across its quad ring.", t.textDim);
+        y += kRow;
+    } else if (m_tool == ProMeshTool::Mirror) {
+        rowLabel("Axis", "miraxis");
+        const f32 segW = (fieldW - 12.0f) / 3.0f;
+        const char* an[3] = {"X", "Y", "Z"};
+        const char* aid[3] = {"pm.mir.x", "pm.mir.y", "pm.mir.z"};
+        for (int s = 0; s < 3; ++s) {
+            const Rect r{fieldX + static_cast<f32>(s) * (segW + 6.0f), y, segW, kRow};
+            if (ui.Selectable(Slate::Context::ID(aid[s]), r, an[s], m_mirrorAxis == s))
+                m_mirrorAxis = s;
+        }
+        y += kRow + 4.0f;
+        ui.Checkbox(Slate::Context::ID("pm.mir.weld"), {body.x + 12.0f, y, body.w - 24.0f, kRow},
+                    "Weld Seam", m_mirrorWeld);
+        y += kRow + 4.0f;
+        ui.LabelIn({body.x + 12.0f, y + 2.0f, body.w - 24.0f, kRow},
+                   "Mirrors the whole mesh across the local origin.", t.textDim);
+        y += kRow;
+    } else if (m_tool == ProMeshTool::Array) {
+        rowLabel("Count", "arrcount");
+        f32 nf = static_cast<f32>(m_arrayCount);
+        Slate::SpinBoxOptions no;
+        no.min = 2.0;
+        no.max = 64.0;
+        no.delta = 1.0;
+        no.speed = 0.15;
+        no.minFractionalDigits = 0;
+        no.maxFractionalDigits = 0;
+        if (ui.SpinBox(Slate::Context::ID("pm.tool.arr.count"), {fieldX, y, fieldW, kRow}, nf, no)
+                .changed)
+            m_arrayCount = static_cast<u32>(std::lround(std::clamp(nf, 2.0f, 64.0f)));
+        y += kRow + 4.0f;
+        rowLabel("Axis", "arraxis");
+        const f32 segW = (fieldW - 12.0f) / 3.0f;
+        const char* an[3] = {"X", "Y", "Z"};
+        const char* aid[3] = {"pm.arr.x", "pm.arr.y", "pm.arr.z"};
+        for (int s = 0; s < 3; ++s) {
+            const Rect r{fieldX + static_cast<f32>(s) * (segW + 6.0f), y, segW, kRow};
+            if (ui.Selectable(Slate::Context::ID(aid[s]), r, an[s], m_arrayAxis == s))
+                m_arrayAxis = s;
+        }
+        y += kRow + 4.0f;
+        rowLabel("Spacing", "arrspace");
+        Slate::SpinBoxOptions po;
+        po.delta = 0.05;
+        po.suffix = " m";
+        ui.SpinBox(Slate::Context::ID("pm.tool.arr.space"), {fieldX, y, fieldW, kRow}, m_arraySpacing, po);
+        y += kRow + 4.0f;
+    } else if (m_tool == ProMeshTool::Solidify) {
+        rowLabel("Thickness", "solid");
+        Slate::SpinBoxOptions o;
+        o.min = 0.001;
+        o.delta = 0.01;
+        o.suffix = " m";
+        ui.SpinBox(Slate::Context::ID("pm.tool.solid.thk"), {fieldX, y, fieldW, kRow}, m_solidify, o);
+        y += kRow + 4.0f;
+    } else if (m_tool == ProMeshTool::Boolean) {
+        rowLabel("Operation", "boolop");
+        const f32 segW = (fieldW - 12.0f) / 3.0f;
+        const char* bn[3] = {"Union", "Diff", "Inter"};
+        const char* bid[3] = {"pm.bool.u", "pm.bool.d", "pm.bool.i"};
+        for (int s = 0; s < 3; ++s) {
+            const Rect r{fieldX + static_cast<f32>(s) * (segW + 6.0f), y, segW, kRow};
+            if (ui.Selectable(Slate::Context::ID(bid[s]), r, bn[s], m_boolOp == s)) m_boolOp = s;
+        }
+        y += kRow + 4.0f;
+        ui.LabelIn({body.x + 12.0f, y + 2.0f, body.w - 24.0f, kRow * 2.0f},
+                   "Select this actor plus one other ProMesh actor, then apply.", t.textDim);
+        y += kRow + 12.0f;
+    } else if (m_tool == ProMeshTool::Bridge) {
+        ui.LabelIn({body.x + 12.0f, y + 2.0f, body.w - 24.0f, kRow * 2.0f},
+                   "Face mode: select exactly two faces of equal corner count.", t.textDim);
+        y += kRow + 12.0f;
     }
 
     // Mode-driven tools (Extrude) confirm in the viewport via the Done / Cancel
@@ -520,16 +667,19 @@ void ProMeshPanel::DrawXForm(Slate::Context& ui, const Rect& body, f32& y) {
 }
 
 void ProMeshPanel::DrawModel(Slate::Context& ui, const Rect& body, f32& y) {
-    static constexpr ProMeshTool kTools[] = {ProMeshTool::Extrude,     ProMeshTool::Inset,
-                                             ProMeshTool::Bevel,       ProMeshTool::Duplicate,
-                                             ProMeshTool::DeleteFaces, ProMeshTool::Weld};
+    static constexpr ProMeshTool kTools[] = {
+        ProMeshTool::Extrude,  ProMeshTool::Inset,       ProMeshTool::Bevel,
+        ProMeshTool::LoopCut,  ProMeshTool::Bridge,      ProMeshTool::Duplicate,
+        ProMeshTool::DeleteFaces, ProMeshTool::Weld,     ProMeshTool::Boolean};
     DrawToolGrid(ui, body, y, kTools, static_cast<int>(std::size(kTools)));
     DrawActiveToolParams(ui, body, y);
 }
 
 void ProMeshPanel::DrawMesh(Slate::Context& ui, const Rect& body, f32& y) {
-    static constexpr ProMeshTool kTools[] = {ProMeshTool::Subdivide, ProMeshTool::Triangulate,
-                                             ProMeshTool::FillHoles, ProMeshTool::Cleanup};
+    static constexpr ProMeshTool kTools[] = {
+        ProMeshTool::Subdivide, ProMeshTool::Triangulate, ProMeshTool::FillHoles,
+        ProMeshTool::Mirror,    ProMeshTool::Array,       ProMeshTool::Solidify,
+        ProMeshTool::Cleanup};
     DrawToolGrid(ui, body, y, kTools, static_cast<int>(std::size(kTools)));
     DrawActiveToolParams(ui, body, y);
 }
@@ -542,7 +692,7 @@ void ProMeshPanel::DrawNormals(Slate::Context& ui, const Rect& body, f32& y) {
 }
 
 void ProMeshPanel::DrawUVs(Slate::Context& ui, const Rect& body, f32& y) {
-    static constexpr ProMeshTool kTools[] = {ProMeshTool::BoxUV};
+    static constexpr ProMeshTool kTools[] = {ProMeshTool::BoxUV, ProMeshTool::TransformUV};
     DrawToolGrid(ui, body, y, kTools, static_cast<int>(std::size(kTools)));
     DrawActiveToolParams(ui, body, y);
 }

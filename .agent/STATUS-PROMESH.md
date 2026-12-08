@@ -191,7 +191,7 @@ running editor.
 | PM-05-02 | Inset faces | Done | `InsetFaces`; test |
 | PM-05-03 | Duplicate faces | Done | `DuplicateFaces` |
 | PM-05-04 | Delete faces (+ orphan cleanup) | Done | `DeleteFaces`; test |
-| PM-05-05 | Extrude edges | Partial | Operation exists; no panel tool wired |
+| PM-05-05 | Extrude edges | Done | `ExtrudeEdges`; the Model **Extrude** tool extrudes edges when the selection mode is Edge (faces otherwise) |
 | PM-05-06 | Weld / merge by distance | Done | `MergeByDistance`; test |
 | PM-05-07 | Subdivide (per-face) | Done | `Subdivide`; test |
 | PM-05-08 | Triangulate | Done | `Triangulate` |
@@ -199,8 +199,8 @@ running editor.
 | PM-05-10 | Flip / recalculate normals | Done | `FlipNormals`, `RecalculateNormals` |
 | PM-05-11 | Mesh cleanup operation | Done | `CleanupMesh`; degenerate-face test |
 | PM-05-12 | Bevel edges | Done | `BevelEdges` (chamfer strips + corner caps, watertight on a closed manifold); Model-category **Bevel** tool (Amount), Edge/Face/Vertex/Object selection. Tests: `[promesh]` "Bevel turns every cube edge into a watertight chamfer" (26 faces / 24 verts, 0 boundary edges), single-edge watertight, amount validation. Single-segment (flat) chamfer only — no rounded multi-segment profile yet |
-| PM-05-13 | Loop cut / edge loops | Missing | Deliberately not declared |
-| PM-05-14 | Bridge, chamfer, boolean, mirror, array modifiers | Missing | Not started |
+| PM-05-13 | Loop cut / edge loops | Done | `InsertEdgeLoop` (N evenly-spaced loops across the quad ring, or one sliddable loop); Model **Loop Cut** tool, Edge mode. Tests: `[promesh]` loop-cut row/multi/cube-watertight/reject |
+| PM-05-14 | Bridge, chamfer, boolean, mirror, array modifiers | Done | `BridgeFaces` (Model **Bridge**, two faces), `BevelEdges` chamfer (done earlier), `BooleanMesh` union/difference/intersect (Model **Boolean**, BSP CSG against a second selected ProMesh actor baked into local space), `MirrorMesh` (Mesh **Mirror**), `ArrayMesh` (Mesh **Array**), plus `SolidifyMesh` shell (Mesh **Solidify**). Tests: `[promesh]` mirror/array/solidify/bridge/boolean(union,difference,intersect,reject). Boolean output is geometrically closed but may carry T-junctions (BSP property; renders fine, not combinatorially manifold) |
 | PM-05-15 | Interactive viewport preview with confirm/cancel for tools | Missing | Tools apply on Apply with numeric parameters (still validated + undoable) |
 
 Every destructive operation returns an error string, restores the previous mesh
@@ -221,7 +221,7 @@ Topology-changing operations clear the element selection because indices move.
 | ID | Item | Status | Evidence / notes |
 |---|---|---|---|
 | PM-07-01 | Box-projection UVs with scale/rotation | Done | `BoxProjectUVs`; panel tool; test |
-| PM-07-02 | Transform UVs on selection | Partial | `TransformUVs` exists; no panel tool |
+| PM-07-02 | Transform UVs on selection | Done | `TransformUVs`; UVs **Transform UV** tool (Offset U/V, Scale, Rotation) |
 | PM-07-03 | Material slots with per-face assignment | Done | `AssignMaterial`, panel Materials tab; test |
 | PM-07-04 | Slot add/remove with face remap | Done | Panel + `ProMeshRemoveMaterialSlot` |
 | PM-07-05 | Slot path editing via text field | Done | `ProMeshSetMaterialPath` |
@@ -280,10 +280,11 @@ Topology-changing operations clear the element selection because indices move.
 - `cmake --build build --config Development --target LumaPanelViewport` — pass.
 - `cmake --build build --config Development --target LumaEditor` — pass, `LumaEditor.exe` linked.
 - `cmake --build build --config Development --target LumaTests` — pass.
-- `LumaTests.exe [promesh]` — 18 cases / 314 assertions pass.
-- `LumaTests.exe [scene],[serialization],[promesh]` — 121 cases / 1466 assertions pass
-  (built-in component registry count updated for `ProMeshComponent`).
-- Full `LumaTests.exe` suite — see roadmap change log for the recorded result.
+- `LumaTests.exe [promesh]` — 51 cases / 595 assertions pass (loop cut, mirror,
+  array, solidify, bridge, boolean union/difference/intersect added).
+- Full `LumaTests.exe` suite — 1312 cases / 72522 assertions pass (no regressions).
+- `cmake --build build --config Development --target LumaTests LumaEditor` — pass;
+  `LumaTests.exe` and `LumaEditor.exe` both linked.
 
 Not verified: manual in-editor interaction (mode entry, picking, gizmo drag,
 material editing, conversion) because the editor's UI cannot be driven by the
@@ -292,13 +293,19 @@ scripted editor run is recorded.
 
 ## Known limitations (must not be advertised as done)
 
-- Edge bevel is a single-segment (flat) chamfer; no rounded multi-segment
-  profile. No loop cut, bridge, boolean, mirror or array tools.
-- Tool application is parameter-driven ("Apply"), not an interactive viewport
-  preview with confirm/cancel (validation + undo are implemented).
+- Loop cut, edge extrude, bridge, mirror, array, solidify and boolean
+  (union/difference/intersect) are implemented and unit-tested. Boolean uses a
+  BSP CSG and produces geometrically-closed solids that may carry T-junctions
+  (not combinatorially manifold); no convex decomposition of a single concave
+  shell. Boolean operates between the active actor and one other selected
+  ProMesh actor.
+- Modelling tools (except interactive face Extrude) apply via "Apply" with
+  numeric parameters, not an interactive viewport drag preview (validation +
+  undo are implemented).
 - No numeric transform entry, no local-orientation/pivot switching for geometry
   transforms. (Marquee box-select and region/loop selection are implemented.)
-- UV tooling is limited to box projection (plus an unwired transform helper).
+- UV tooling: box projection and a transform tool (offset/scale/rotate); no UV
+  unwrap editor.
 - Material slots store virtual paths typed by hand; no asset picker yet.
 - No collision/navigation generation from ProMesh geometry.
 - `castShadow`/`affectGI` settings serialize but are not consumed by the
