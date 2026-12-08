@@ -112,6 +112,13 @@ ComponentRegistry& Components();
 // set owns the registrations.
 RegistrationSet RegisterBuiltinComponents(ComponentRegistry& registry);
 
+// Registers the ProMesh component (owner "ProMesh"). This is NOT part of the
+// always-on built-in set: the ProMesh editor ships as a plugin (off by default)
+// that calls this from its Startup, so when the plugin is disabled ProMesh data
+// in a scene stays unresolved (owner "ProMesh") instead of loading. The returned
+// set owns the registration and unregisters it on Reset().
+RegistrationSet RegisterProMeshComponents(ComponentRegistry& registry);
+
 // Registered components present on `entity`, in registration order.
 std::vector<const ComponentDesc*> ComponentsOf(const Scene& scene, Entity entity,
                                                const ComponentRegistry& registry = Components());

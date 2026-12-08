@@ -6,6 +6,7 @@
 #include "Luma/AssetImport/TranslatorRegistry.h"
 #include "EditorScreen.h"
 
+#include "ProMeshPlugin.h"
 #include "Luma/AssetImport/ImportMetadata.h"
 #include "Luma/Profiling/Profiler.h"
 #include "Luma/Serialization/Json.h"
@@ -379,6 +380,25 @@ EditorScreen::EditorScreen(const std::filesystem::path& projectFile)
             m_waterscapeRegistrations.Add(Editor::InspectorDrawers().Register(std::move(waterDrawer)));
         }
         m_waterscapeRegistrations.Add(Waterscape::RegisterWaterscapeSystem(SceneSystems()));
+        // ProMesh (native polygon modelling) is a compiled-in plugin, off by
+        // default; its ProMeshComponent registers and its Tools-menu entry
+        // appears only when the project enables it (m_plugins.StartAll below).
+        Editor::RegisterProMeshPlugin([this](Plugins::PluginContext& ctx) {
+            if (!ctx.Editor()) return;
+            Editor::MenuEntryDesc e;
+            e.id = "Tools.OpenProMesh";
+            e.menu = "Tools";
+            e.section = "Modelling";
+            e.label = "ProMesh Modelling";
+            e.icon = "Cube";
+            e.tooltip = "Open the ProMesh polygon modelling workspace.";
+            e.shortcut = "Shift+3";
+            e.order = 0;
+            e.owner = std::string(Editor::kProMeshPluginId);
+            e.execute = [this] { OpenProMeshWindow(); };
+            e.isEnabled = [this] { return m_project.has_value() && !m_runner.PlayScene(); };
+            ctx.Track(Editor::Menus().RegisterEntry(std::move(e)));
+        });
         // Waterscape (advanced water: fluid ocean, particle fluid, buoyancy,
         // water interaction) is a compiled-in plugin, off by default; its
         // components, actors, scene system and inspector drawers register
@@ -3087,7 +3107,18 @@ void EditorScreen::DrawProMeshTools(Slate::Context& ui, const Rect& body,
     if (m_proMeshPanel.ConsumeSetMaterialPath(slot, path)) ProMeshSetMaterialPath(slot, path);
 }
 
+bool EditorScreen::ProMeshEnabled() const {
+    const auto* status = m_plugins.Find(Editor::kProMeshPluginId);
+    return status && status->enabledInProject;
+}
+
 void EditorScreen::OpenProMeshWindow() {
+    // ProMesh is a plugin, off by default: ignore any stale entry point if the
+    // plugin is disabled (the Tools-menu entry only exists while it is enabled).
+    if (!ProMeshEnabled()) {
+        LUMA_USER_WARN("ProMesh", "Enable the ProMesh plugin (Edit > Plugins) to use modelling");
+        return;
+    }
     const std::string id = "promesh-window";
     // Entering ProMesh mode drives the shared viewport's picking / gizmo against
     // the editable geometry and sets up the modelling target + overlays.
@@ -8847,15 +8878,8 @@ void EditorScreen::Draw(Slate::Context& ui, f32 width, f32 height) {
         modeMenu.AddEntry("Landscape", Slate::Icon::Plane,
                           [this] { SetLevelMode(LevelMode::Landscape); }, landscape);
         modeMenu.EndSection();
-        // ProMesh is no longer a level sub-mode: it is its own dockable
-        // workspace window (opened below), so it leaves the mode dropdown.
-        modeMenu.BeginSection("Modelling");
-        Slate::MenuEntryOptions proMesh;
-        proMesh.checked = m_windows.Has("promesh-window");
-        proMesh.shortcut = "Shift+3";
-        modeMenu.AddEntry("Open ProMesh", Slate::Icon::Cube,
-                          [this] { OpenProMeshWindow(); }, proMesh);
-        modeMenu.EndSection();
+        // ProMesh is no longer in the mode dropdown: it ships as a plugin (off by
+        // default) and, when enabled, appears under the Tools menu instead.
         Slate::MenuOptions options;
         options.minWidth = 220.0f;
         ui.OpenMenuBelow(modeId, modeR, modeMenu.Build(), options);
@@ -9132,7 +9156,10 @@ void EditorScreen::HandleShortcuts(Slate::Context& ui) {
     if (!ctrl && ui.shiftDown()) {
         if (ui.keyPressed(49)) { SetLevelMode(LevelMode::Selection); return; }
         if (ui.keyPressed(50)) { SetLevelMode(LevelMode::Landscape); return; }
-        if (ui.keyPressed(51)) { OpenProMeshWindow(); return; }
+        if (ui.keyPressed(51) && ProMeshEnabled()) {
+            OpenProMeshWindow();
+            return;
+        }
     }
     if (ctrl && ui.keyPressed(kKeyS)) {
         const bool overMaterialEditor =

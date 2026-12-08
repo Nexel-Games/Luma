@@ -66,9 +66,11 @@ TEST_CASE("Built-in components are registered in order with their scene keys",
           "[scene][components]") {
     ComponentRegistry reg;
     Luma::RegistrationSet builtins = Luma::RegisterBuiltinComponents(reg);
-    REQUIRE(builtins.Size() == 25);
+    // ProMesh is no longer built-in: it registers through the ProMesh plugin
+    // (off by default), see "ProMesh registers through its plugin" below.
+    REQUIRE(builtins.Size() == 24);
     REQUIRE(Ids(reg) == std::vector<std::string>{"Name", "Transform", "MeshRenderer", "LandscapeAssetBlend",
-                                                 "Landscape", "ProMesh", "AnimationPlayer",
+                                                 "Landscape", "AnimationPlayer",
                                                  "AnimationBlueprint", "CharacterController", "NavMeshBoundsVolume",
                                                  "NavigationModifier", "NavigationObstacle", "NavigationLink", "NavigationAgent", "PathFollowing", "SkeletonJoint", "Canvas",
                                                  "XGraph",
@@ -93,6 +95,23 @@ TEST_CASE("Built-in components are registered in order with their scene keys",
 
     builtins.Reset();
     REQUIRE(reg.All().empty());
+}
+
+TEST_CASE("ProMesh registers through its plugin, not the built-in set",
+          "[scene][components]") {
+    ComponentRegistry reg;
+    Luma::RegistrationSet builtins = Luma::RegisterBuiltinComponents(reg);
+    REQUIRE(reg.Find("ProMesh") == nullptr);  // off by default
+
+    Luma::RegistrationSet proMesh = Luma::RegisterProMeshComponents(reg);
+    REQUIRE(proMesh.Size() == 1);
+    const ComponentDesc* d = reg.Find("ProMesh");
+    REQUIRE(d != nullptr);
+    REQUIRE(d->owner == "ProMesh");  // unresolved under "ProMesh" when disabled
+
+    proMesh.Reset();
+    REQUIRE(reg.Find("ProMesh") == nullptr);  // plugin shutdown unregisters it
+    builtins.Reset();
 }
 
 TEST_CASE("The process-wide registry carries the built-ins", "[scene][components]") {

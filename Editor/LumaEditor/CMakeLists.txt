@@ -11,6 +11,7 @@ add_executable(LumaEditor
     EditorScreenCanvas.cpp
     RigBuilderWindow.cpp
     ProMeshWindow.cpp
+    ProMeshPlugin.cpp
     AnimationBlueprintEditor.cpp
     AnimationBlueprintPreview.cpp
     AnimationBlueprintDetails.cpp
