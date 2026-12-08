@@ -441,6 +441,11 @@ int main(int argc, char** argv) {
     // controller graph -> movement path without a human at the keyboard.
     const char* holdKeyEnv = std::getenv("LUMA_SANDBOX_HOLD_KEY");
     const i32 holdKey = holdKeyEnv ? std::atoi(holdKeyEnv) : -1;
+    // LUMA_SANDBOX_LOOK_DX=<pixels/frame> injects a steady horizontal mouse delta
+    // so a headless run can exercise the "Look" action -> spring-arm camera orbit.
+    const char* lookDxEnv = std::getenv("LUMA_SANDBOX_LOOK_DX");
+    const f32 lookDx = lookDxEnv ? static_cast<f32>(std::atof(lookDxEnv)) : 0.0f;
+    f32 lookAccumX = 0.0f;
     const char* capturePath = std::getenv("LUMA_SANDBOX_CAPTURE");
     u64 captureFrame = 90;
     if (const char* cf = std::getenv("LUMA_SANDBOX_CAPTURE_FRAME")) {
@@ -464,6 +469,7 @@ int main(int argc, char** argv) {
         // controller graph (Add Movement Input); the default-binding feed below is
         // only a fallback for player characters that have no input asset authored.
         if (holdKey >= 0) Input::Runtime().OnKey(holdKey, true);
+        if (lookDx != 0.0f) { lookAccumX += lookDx; Input::Runtime().OnMouseMove(lookAccumX, 0.0f); }
         Input::Runtime().NewFrame();
         if (Scene* play = sceneRunner.PlayScene()) {
             const Input::KeyActionMap& keymap = Input::KeyActionMap::Default();

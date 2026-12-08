@@ -409,10 +409,17 @@ void RegisterThirdPersonBindings(NodeRegistry& reg) {
         f32 yaw = vars.count(yawKey) ? static_cast<f32>(vars[yawKey].AsFloat(0.0)) : 0.0f;
         f32 pitch = vars.count(pitchKey) ? static_cast<f32>(vars[pitchKey].AsFloat(-12.0)) : -12.0f;
 
-        const Math::Vec2 mouse = Input::Runtime().MouseDelta();
+        // Look input comes from the player's "Look" action (Input Action Asset),
+        // so the binding is rebindable (mouse delta, right stick, ...) — not a
+        // hardcoded device read. Falls back to raw mouse delta when no input asset
+        // is active (e.g. a scene with no InputComponent, or a unit test).
+        const i32 player = PlayerIndexFor(ctx);
+        const Math::Vec2 look = Input::ActiveInput().HasPlayer(player)
+                                    ? Input::ActiveInput().ReadValue(player, "Look").ReadVector2()
+                                    : Input::Runtime().MouseDelta();
         constexpr f32 kSensitivity = 0.15f;
-        yaw -= mouse.x * kSensitivity;
-        pitch = std::clamp(pitch - mouse.y * kSensitivity, -70.0f, 70.0f);
+        yaw -= look.x * kSensitivity;
+        pitch = std::clamp(pitch - look.y * kSensitivity, -70.0f, 70.0f);
         vars[yawKey] = RuntimeValue(static_cast<f64>(yaw));
         vars[pitchKey] = RuntimeValue(static_cast<f64>(pitch));
 
