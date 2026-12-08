@@ -27,6 +27,8 @@
 #include "Luma/API/Context.h"
 #include "Luma/Asset/AssetPath.h"
 #include "Luma/Asset/AssetRegistry.h"
+#include "Luma/Input/Engine/InputComponent.h"
+#include "Luma/Input/Engine/InputSceneSystem.h"
 #include "Luma/Input/Runtime/InputState.h"
 #include "Luma/Input/Runtime/KeyActionMap.h"
 #include "Luma/Packaging/BootConfig.h"
@@ -247,6 +249,17 @@ int main(int argc, char** argv) {
     RegistrationToken animSystem =
         RegisterAnimationBlueprintSystem(SceneSystems(), std::move(animServices));
 
+    // Native Input: register the Input component (so the scene deserializes it)
+    // and the play-mode input system that loads each entity's .linput, evaluates
+    // it from the real devices, and publishes actions for the controller graph.
+    RegistrationToken inputComponentReg = Input::RegisterInputComponent(Components());
+    Input::InputSceneSystemServices inputServices;
+    inputServices.resolveInputAsset = [&assetPaths](std::string_view p) {
+        return assetPaths.ToFile(p, {"linput"});
+    };
+    RegistrationToken inputSystem =
+        Input::RegisterInputSceneSystem(SceneSystems(), std::move(inputServices));
+
     // Components must be registered by runtime plugins before deserializing;
     // otherwise the serializer correctly preserves them as unresolved data but
     // the game cannot execute their systems.
@@ -423,6 +436,11 @@ int main(int argc, char** argv) {
     // swapchain (world + HUD) on frame LUMA_SANDBOX_CAPTURE_FRAME (default 90, to
     // let shaders compile and the first animation pose settle), then exits. Lets
     // a standalone run be checked without a human at the window.
+    // Verification aid: LUMA_SANDBOX_HOLD_KEY=<GLFW keycode> holds that key down
+    // every frame (e.g. 87 = W), so a headless run can exercise the input asset ->
+    // controller graph -> movement path without a human at the keyboard.
+    const char* holdKeyEnv = std::getenv("LUMA_SANDBOX_HOLD_KEY");
+    const i32 holdKey = holdKeyEnv ? std::atoi(holdKeyEnv) : -1;
     const char* capturePath = std::getenv("LUMA_SANDBOX_CAPTURE");
     u64 captureFrame = 90;
     if (const char* cf = std::getenv("LUMA_SANDBOX_CAPTURE_FRAME")) {
@@ -440,10 +458,12 @@ int main(int argc, char** argv) {
         Timestep dt = clock.Tick();
         app.RunOneFrame(dt);
 
-        // Roll this frame's input so gameplay sees fresh pressed-edges and mouse
-        // delta, then feed WASD/arrow movement into player-controlled characters
-        // (the same default bindings the built-in ControllerSystem uses) before
-        // ticking the simulation.
+        // Roll this frame's input so gameplay (the input system, the XGraph camera
+        // and controller) sees fresh pressed-edges and mouse delta, then tick.
+        // A character with an InputComponent is driven entirely by its .linput +
+        // controller graph (Add Movement Input); the default-binding feed below is
+        // only a fallback for player characters that have no input asset authored.
+        if (holdKey >= 0) Input::Runtime().OnKey(holdKey, true);
         Input::Runtime().NewFrame();
         if (Scene* play = sceneRunner.PlayScene()) {
             const Input::KeyActionMap& keymap = Input::KeyActionMap::Default();
@@ -452,6 +472,7 @@ int main(int argc, char** argv) {
             for (Entity entity : play->Registry().view<CharacterControllerComponent>()) {
                 auto& controller = play->Registry().get<CharacterControllerComponent>(entity);
                 if (!controller.playerControlled) continue;
+                if (play->Registry().all_of<Input::InputComponent>(entity)) continue;
                 controller.inputForward = std::clamp(forward, -1.0f, 1.0f);
                 controller.inputRight = std::clamp(right, -1.0f, 1.0f);
             }

@@ -10,7 +10,9 @@
 #include "Luma/CRXSH/Engine/PhysicsApi.h"
 #include "Luma/CRXSH/Engine/PhysicsComponents.h"
 #include "Luma/CRXSH/Engine/PhysicsSceneSystem.h"
+#include "Luma/Input/Engine/InputComponent.h"
 #include "Luma/Input/Runtime/InputState.h"
+#include "Luma/Input/Runtime/RuntimeInput.h"
 #include "Luma/Math/MathUtils.h"
 #include "Luma/Math/Quat.h"
 #include "Luma/Scene/Components.h"
@@ -35,6 +37,17 @@ API::EntityHandle ResolveTarget(ExecutionContext& ctx, const Inputs& in, std::st
     auto e = GetIn(in, key).AsEntity();
     if (e.IsNull()) e = ctx.OwnerEntity();
     return e;
+}
+
+// The local player slot whose input this graph reads: the owner's InputComponent
+// playerIndex when it has one, else player 0 (the single-player default).
+i32 PlayerIndexFor(ExecutionContext& ctx) {
+    if (Scene* scene = ctx.GetScene()) {
+        const Entity e = static_cast<Entity>(ctx.OwnerEntity().entity);
+        if (scene->Registry().valid(e) && scene->Registry().all_of<Input::InputComponent>(e))
+            return scene->Registry().get<Input::InputComponent>(e).playerIndex;
+    }
+    return 0;
 }
 
 RuntimeStruct MakeHitStruct(const API::ApiContext& api, const PhysicsRayHit& hit, const Math::Vec3& fallbackPt) {
@@ -67,23 +80,32 @@ void RegisterThirdPersonBindings(NodeRegistry& reg) {
     }
 
     // --- Input Queries & Configuration ---
+    // Reads a live, asset-defined action from the play-mode input system
+    // (Input::ActiveInput(), fed by InputSceneSystem from the entity's .linput),
+    // so bindings come from the Input Action Asset, not hardcoded keys. The value
+    // shape follows the action (Vector2 for Move/Look, Bool for buttons, etc.).
     bind("xg.input_queries_and_configuration.get_action_value", [](ExecutionContext& ctx, const NodeInstance&, const Inputs& in, Outputs& out) {
-        std::string key = "__input_action_" + GetIn(in, "Action").AsString();
-        auto it = ctx.State().variables.find(key);
-        if (it != ctx.State().variables.end()) {
-            out["Value"] = it->second;
-            out["Valid"] = RuntimeValue(true);
-        } else {
+        const std::string action = GetIn(in, "Action").AsString();
+        const i32 player = PlayerIndexFor(ctx);
+        if (!Input::ActiveInput().HasPlayer(player)) {
             out["Value"] = RuntimeValue(Math::Vec2{0.0f, 0.0f});
             out["Valid"] = RuntimeValue(false);
+            return Ok("");
         }
+        const Input::InputValue value = Input::ActiveInput().ReadValue(player, action);
+        switch (value.Type()) {
+            case Input::InputValueType::Vector3: out["Value"] = RuntimeValue(value.ReadVector3()); break;
+            case Input::InputValueType::Vector2: out["Value"] = RuntimeValue(value.ReadVector2()); break;
+            case Input::InputValueType::Bool: out["Value"] = RuntimeValue(value.ReadBool()); break;
+            default: out["Value"] = RuntimeValue(static_cast<f64>(value.ReadFloat())); break;
+        }
+        out["Valid"] = RuntimeValue(true);
         return Ok("");
     });
     bind("xg.input_queries_and_configuration.is_action_down", [](ExecutionContext& ctx, const NodeInstance&, const Inputs& in, Outputs& out) {
-        std::string key = "__input_action_" + GetIn(in, "Action").AsString();
-        auto it = ctx.State().variables.find(key);
-        bool down = it != ctx.State().variables.end() && it->second.AsBool(false);
-        out["Down"] = RuntimeValue(down);
+        const std::string action = GetIn(in, "Action").AsString();
+        const i32 player = PlayerIndexFor(ctx);
+        out["Down"] = RuntimeValue(Input::ActiveInput().IsPressed(player, action));
         return Ok("");
     });
     bind("xg.input_queries_and_configuration.get_action_held_duration", [](ExecutionContext& ctx, const NodeInstance&, const Inputs& in, Outputs& out) {
