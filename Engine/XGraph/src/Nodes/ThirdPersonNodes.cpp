@@ -10,6 +10,7 @@
 #include "Luma/CRXSH/Engine/PhysicsApi.h"
 #include "Luma/CRXSH/Engine/PhysicsComponents.h"
 #include "Luma/CRXSH/Engine/PhysicsSceneSystem.h"
+#include "Luma/Input/Runtime/InputState.h"
 #include "Luma/Math/MathUtils.h"
 #include "Luma/Math/Quat.h"
 #include "Luma/Scene/Components.h"
@@ -339,10 +340,74 @@ void RegisterThirdPersonBindings(NodeRegistry& reg) {
         out["Direction"] = RuntimeValue(dir.Ok() ? dir.Value() : Math::Vec3{0, 0, 1});
         return Ok("");
     });
-    bind("xg.camera_and_projection.set_spring_arm_length", [](ExecutionContext& ctx, const NodeInstance&, const Inputs& in, Outputs& out) {
-        auto arm = ResolveTarget(ctx, in, "Arm");
-        f64 len = std::max(0.0, GetIn(in, "Length").AsFloat(4.0));
-        ctx.State().variables["__spring_arm_len_" + std::to_string(arm.entity)] = RuntimeValue(len);
+    // Spring-arm third-person camera. Each Tick: orbit (yaw/pitch) from mouse
+    // motion, then place `Arm` (the camera entity; defaults to the graph owner)
+    // on a boom behind the follow target and look back at it. `Target` is
+    // optional — when unset it follows the first player-controlled
+    // CharacterController. Per-camera yaw/pitch persist in graph state. Reads
+    // Input::Runtime() (populated during Play in editor and standalone), so the
+    // whole third-person camera rig is authorable in XGraph yet runs packaged.
+    bind("xg.camera_and_projection.set_spring_arm_length", [](ExecutionContext& ctx, const NodeInstance& node, const Inputs& in, Outputs& out) {
+        Scene* scene = ctx.GetScene();
+        if (!scene) return ctx.Fail(node, "Set Spring Arm Length requires an active Scene.", "XG_NO_SCENE");
+        auto& registry = scene->Registry();
+
+        const API::EntityHandle armH = ResolveTarget(ctx, in, "Arm");
+        const Entity camEntity = static_cast<Entity>(armH.entity);
+        // A non-positive length is a degenerate boom (camera at the pivot); fall
+        // back to the default follow distance so an unset pin still trails.
+        f32 armLength = static_cast<f32>(GetIn(in, "Length").AsFloat(4.5));
+        if (!(armLength > 0.0f)) armLength = 4.5f;
+
+        // Resolve the follow target: explicit "Target" pin, else the first
+        // player-controlled CharacterController (else any CharacterController).
+        Entity target = entt::null;
+        if (auto t = GetIn(in, "Target").AsEntity(); !t.IsNull())
+            target = static_cast<Entity>(t.entity);
+        if (!registry.valid(target)) {
+            Entity fallback = entt::null;
+            for (Entity e : registry.view<CharacterControllerComponent, TransformComponent>()) {
+                if (e == camEntity) continue;
+                if (registry.get<CharacterControllerComponent>(e).playerControlled) { fallback = e; break; }
+                if (!registry.valid(fallback)) fallback = e;
+            }
+            target = fallback;
+        }
+        if (!registry.valid(camEntity) || !registry.valid(target) ||
+            !registry.all_of<TransformComponent>(camEntity) ||
+            !registry.all_of<TransformComponent>(target)) {
+            out["Applied"] = RuntimeValue(false);
+            return Ok("Then");
+        }
+
+        // Orbit state (degrees), persisted per camera in graph variables.
+        const std::string yawKey = "__spring_yaw_" + std::to_string(armH.entity);
+        const std::string pitchKey = "__spring_pitch_" + std::to_string(armH.entity);
+        auto& vars = ctx.State().variables;
+        f32 yaw = vars.count(yawKey) ? static_cast<f32>(vars[yawKey].AsFloat(0.0)) : 0.0f;
+        f32 pitch = vars.count(pitchKey) ? static_cast<f32>(vars[pitchKey].AsFloat(-12.0)) : -12.0f;
+
+        const Math::Vec2 mouse = Input::Runtime().MouseDelta();
+        constexpr f32 kSensitivity = 0.15f;
+        yaw -= mouse.x * kSensitivity;
+        pitch = std::clamp(pitch - mouse.y * kSensitivity, -70.0f, 70.0f);
+        vars[yawKey] = RuntimeValue(static_cast<f64>(yaw));
+        vars[pitchKey] = RuntimeValue(static_cast<f64>(pitch));
+
+        // Boom. Transform convention RotateY(yaw)*RotateX(pitch) looks down -Z, so
+        // forward = (-cos(p)sin(y), sin(p), -cos(p)cos(y)); the camera sits one arm
+        // length back along -forward, above the pivot, looking at it.
+        constexpr f32 kHeight = 1.6f;
+        const f32 yawR = Math::Radians(yaw);
+        const f32 pitchR = Math::Radians(pitch);
+        const f32 cp = std::cos(pitchR);
+        const Math::Vec3 forward{-cp * std::sin(yawR), std::sin(pitchR), -cp * std::cos(yawR)};
+        const Math::Vec3 pivot =
+            registry.get<TransformComponent>(target).position + Math::Vec3{0.0f, kHeight, 0.0f};
+        TransformComponent& camTf = registry.get<TransformComponent>(camEntity);
+        camTf.position = pivot - forward * armLength;
+        camTf.rotationEuler = Math::Vec3{pitch, yaw, 0.0f};
+
         out["Applied"] = RuntimeValue(true);
         return Ok("Then");
     });

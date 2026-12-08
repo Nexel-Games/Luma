@@ -154,6 +154,7 @@ XGraph/XGraphPinNameContractTests.cpp
     XGraph/XGraphBindingTests.cpp
     XGraph/XGraphCompilerTests.cpp
     XGraph/XGraphSceneSystemTests.cpp
+    XGraph/ThirdPersonCameraNodeTests.cpp
     ${CMAKE_SOURCE_DIR}/Editor/LumaEditor/XGraphGraphModel.cpp
     Editor/MeshPlacementTests.cpp
     Editor/TransformGizmoTests.cpp
