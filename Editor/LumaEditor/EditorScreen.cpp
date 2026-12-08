@@ -5666,18 +5666,55 @@ void EditorScreen::ProMeshBoxSelect(const Math::Mat4& viewProj, const Math::Vec2
     RefreshProMeshPanel();
 }
 
+Entity EditorScreen::PickProMeshActor(const Math::Vec3& origin, const Math::Vec3& dir) const {
+    auto& reg = const_cast<Scene&>(ActiveScene()).Registry();
+    Entity picked = kNullEntity;
+    f32 bestT = std::numeric_limits<f32>::max();
+    auto view = reg.view<const ProMeshComponent, const TransformComponent>();
+    for (Entity e : view) {
+        if (reg.all_of<EditorHiddenComponent>(e)) continue;
+        const auto& comp = view.get<const ProMeshComponent>(e);
+        const Math::Mat4 model = view.get<const TransformComponent>(e).Matrix();
+        ProMesh::MeshRayHit h;
+        if (ProMesh::RaycastMesh(comp.mesh, model, origin, dir, h) && h.t >= 0.0f && h.t < bestT) {
+            bestT = h.t;
+            picked = e;
+        }
+    }
+    return picked;
+}
+
 void EditorScreen::ProMeshPick(const Math::Vec3& origin, const Math::Vec3& dir, bool additive) {
+    const auto mode = m_proMeshPanel.SelectionMode();
     const Entity target = ProMeshTarget();
-    if (target == kNullEntity) return;
-    const auto& comp = ActiveScene().Registry().get<ProMeshComponent>(target);
-    const Math::Mat4 model =
-        ActiveScene().Registry().get<TransformComponent>(target).Matrix();
+
+    // Does the click land on the mesh currently being edited?
     ProMesh::MeshRayHit hit;
-    if (!ProMesh::RaycastMesh(comp.mesh, model, origin, dir, hit)) {
-        if (!additive) m_proMeshSelection.Clear();
+    bool hitTarget = false;
+    Math::Mat4 model{};
+    if (target != kNullEntity) {
+        const auto& comp = ActiveScene().Registry().get<ProMeshComponent>(target);
+        model = ActiveScene().Registry().get<TransformComponent>(target).Matrix();
+        hitTarget = ProMesh::RaycastMesh(comp.mesh, model, origin, dir, hit);
+    }
+
+    // A click that is not sub-element editing (Object mode, no target yet, or a
+    // ray that misses the current mesh) selects the ProMesh actor under the
+    // cursor, so you can choose which mesh to edit straight from the viewport.
+    if (mode == ProMesh::SelectionMode::Object || target == kNullEntity || !hitTarget) {
+        const Entity picked = PickProMeshActor(origin, dir);
+        if (picked != kNullEntity) {
+            if (picked != target) m_proMeshSelection.Clear();  // fresh sub-selection
+            m_proMeshTarget = picked;
+            SelectOnly(picked);
+        } else if (!additive) {
+            m_proMeshSelection.Clear();
+        }
         RefreshProMeshPanel();
         return;
     }
+
+    const auto& comp = ActiveScene().Registry().get<ProMeshComponent>(target);
     auto toggle = [&](std::vector<u32>& list, u32 value) {
         if (!additive) {
             list.clear();
@@ -5690,10 +5727,8 @@ void EditorScreen::ProMeshPick(const Math::Vec3& origin, const Math::Vec3& dir, 
         else
             list.push_back(value);
     };
-    const auto mode = m_proMeshPanel.SelectionMode();
-    if (mode == ProMesh::SelectionMode::Object) {
-        if (!additive) m_proMeshSelection.Clear();
-    } else if (mode == ProMesh::SelectionMode::Face) {
+    // Object mode and misses were handled above; only sub-element picks reach here.
+    if (mode == ProMesh::SelectionMode::Face) {
         toggle(m_proMeshSelection.faces, hit.face);
     } else if (mode == ProMesh::SelectionMode::Vertex) {
         const auto& face = comp.mesh.faces[hit.face];
@@ -9006,10 +9041,18 @@ void EditorScreen::Draw(Slate::Context& ui, f32 width, f32 height) {
 Entity EditorScreen::PickEntity(const Math::Vec3& origin, const Math::Vec3& dir) const {
     using namespace Math;
     auto& reg = const_cast<Scene&>(ActiveScene()).Registry();
+    // Nearest object the ray enters ahead of the camera (tEnter >= 0). An object
+    // that merely encloses the camera (tEnter < 0 <= tExit) must not win over a
+    // properly hovered one, so it is only kept as a fallback for when nothing is
+    // hit ahead; otherwise a big nearby/enclosing mesh steals every click.
     Entity best = kNullEntity;
     f32 bestT = 1e30f;
-    // Slab test of a ray against an AABB; returns the entry parameter.
-    auto rayBox = [](const Vec3& o, const Vec3& d, const Vec3& lo, const Vec3& hi, f32& t) {
+    Entity bestInside = kNullEntity;
+    f32 bestInsideT = 1e30f;
+    // Slab test of a ray against an AABB. Reports the entry/exit parameters and
+    // returns false only when the whole box lies behind the ray origin.
+    auto rayBox = [](const Vec3& o, const Vec3& d, const Vec3& lo, const Vec3& hi,
+                     f32& tEnter, f32& tExit) {
         f32 tmin = -1e30f, tmax = 1e30f;
         const f32 os[3] = {o.x, o.y, o.z}, ds[3] = {d.x, d.y, d.z};
         const f32 los[3] = {lo.x, lo.y, lo.z}, his[3] = {hi.x, hi.y, hi.z};
@@ -9025,7 +9068,8 @@ Entity EditorScreen::PickEntity(const Math::Vec3& origin, const Math::Vec3& dir)
             if (tmin > tmax) return false;
         }
         if (tmax < 0.0f) return false;
-        t = tmin >= 0.0f ? tmin : tmax;
+        tEnter = tmin;
+        tExit = tmax;
         return true;
     };
     auto transformPoint = [](const Mat4& m, const Vec3& p) {
@@ -9043,7 +9087,7 @@ Entity EditorScreen::PickEntity(const Math::Vec3& origin, const Math::Vec3& dir)
     for (Entity e : view) {
         if (reg.all_of<EditorHiddenComponent>(e)) continue;
         const auto& tf = view.get<const TransformComponent>(e);
-        f32 t = 0.0f;
+        f32 tEnter = 0.0f, tExit = 0.0f;
         bool hit = false;
         if (const auto* mr = reg.try_get<MeshRendererComponent>(e)) {
             // Local-space bounds, tested against the ray in local space (the
@@ -9078,7 +9122,7 @@ Entity EditorScreen::PickEntity(const Math::Vec3& origin, const Math::Vec3& dir)
                 hi.y = 0.02f;
             }
             const Mat4 inv = Inverse(tf.Matrix());
-            hit = rayBox(transformPoint(inv, origin), transformDir(inv, dir), lo, hi, t);
+            hit = rayBox(transformPoint(inv, origin), transformDir(inv, dir), lo, hi, tEnter, tExit);
         } else {
             // Non-mesh actors (lights, cameras, volumes...): a small sphere.
             constexpr f32 kRadius = 0.35f;
@@ -9087,16 +9131,26 @@ Entity EditorScreen::PickEntity(const Math::Vec3& origin, const Math::Vec3& dir)
             const f32 c = Dot(oc, oc) - kRadius * kRadius;
             const f32 disc = b * b - c;
             if (disc >= 0.0f) {
-                t = -b - std::sqrt(disc);
-                hit = t >= 0.0f;
+                const f32 s = std::sqrt(disc);
+                tEnter = -b - s;
+                tExit = -b + s;
+                hit = tExit >= 0.0f;
             }
         }
-        if (hit && t < bestT) {
-            bestT = t;
-            best = e;
+        if (!hit) continue;
+        if (tEnter >= 0.0f) {
+            // Entered ahead of the camera: the usual nearest-surface pick.
+            if (tEnter < bestT) {
+                bestT = tEnter;
+                best = e;
+            }
+        } else if (tExit < bestInsideT) {
+            // Camera sits inside this volume; keep only as a last resort.
+            bestInsideT = tExit;
+            bestInside = e;
         }
     }
-    return best;
+    return best != kNullEntity ? best : bestInside;
 }
 
 std::string EditorScreen::ProjectRelative(const std::filesystem::path& path) const {
