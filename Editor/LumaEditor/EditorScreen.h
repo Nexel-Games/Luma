@@ -836,6 +836,8 @@ private:
     // Asset editor windows (window row above the toolbar; Home = level editor).
     Editor::AssetWindowManager m_windows;
     RegistrationToken m_inputAssetRegistration;
+    RegistrationToken m_inputComponentRegistration;
+    RegistrationSet m_inputRegistrations;
     Slate::Rect m_windowWorkArea{0, 60, 1280, 640};  // under the row, above the status bar
     std::vector<std::string> m_editorsToDelete;  // closed tabs, freed after the dock draws
     bool m_showAnimationBlueprintDialog = false;

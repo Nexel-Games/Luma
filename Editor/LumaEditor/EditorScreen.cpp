@@ -11,6 +11,8 @@
 #include "Luma/Serialization/Json.h"
 #include "Luma/Material/GraphAssets.h"
 #include "Luma/Input/Engine/InputAssetType.h"
+#include "Luma/Input/Engine/InputComponent.h"
+#include "Luma/Input/Engine/InputSceneSystem.h"
 #include "Luma/Input/Asset/InputAssetTemplates.h"
 
 #include <atomic>
@@ -278,6 +280,8 @@ EditorScreen::EditorScreen(const std::filesystem::path& projectFile)
         AssetTypes(), [this](const std::filesystem::path& file) {
             OpenInputMappingEditor(file);
         });
+    // Register the Input component so scenes that author it deserialize it.
+    m_inputComponentRegistration = Input::RegisterInputComponent(Components());
     std::string err;
     m_project = Project::Load(projectFile, &err);
     if (m_project) {
@@ -577,6 +581,18 @@ EditorScreen::EditorScreen(const std::filesystem::path& projectFile)
             m_animationBlueprintRegistrations.Add(
                 RegisterAnimationBlueprintSystem(SceneSystems(), makeServices()));
             m_animationBlueprintPreview = std::make_unique<AnimationBlueprintSystem>(makeServices());
+        }
+
+        // Native Input play-mode system: loads each entity's .linput, evaluates it
+        // from the real devices during Play, and publishes actions for the XGraph
+        // input nodes — the same engine code the standalone runtime uses.
+        {
+            Input::InputSceneSystemServices inputServices;
+            inputServices.resolveInputAsset = [this](std::string_view p) {
+                return m_assetPaths.ToFile(p, {"linput"});
+            };
+            m_inputRegistrations.Add(
+                Input::RegisterInputSceneSystem(SceneSystems(), std::move(inputServices)));
         }
 
         Plugins::PluginHostServices host;
@@ -7456,6 +7472,10 @@ void EditorScreen::SetPlayMovementInput(f32 forward, f32 right) {
     for (Entity entity : playScene->Registry().view<CharacterControllerComponent>()) {
         auto& controller = playScene->Registry().get<CharacterControllerComponent>(entity);
         if (!controller.playerControlled) continue;
+        // A character driven by an Input asset + controller graph (Add Movement
+        // Input) is not fed the default WASD bindings; this stays a fallback for
+        // player characters with no input asset authored.
+        if (playScene->Registry().all_of<Input::InputComponent>(entity)) continue;
         controller.inputForward = std::clamp(forward, -1.0f, 1.0f);
         controller.inputRight = std::clamp(right, -1.0f, 1.0f);
     }
