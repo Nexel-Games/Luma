@@ -519,6 +519,9 @@ private:
     // Nearest actor hit by a world ray (bounds of its mesh / a small sphere
     // for non-mesh actors). kNullEntity when nothing is hit.
     Entity PickEntity(const Math::Vec3& origin, const Math::Vec3& dir) const;
+    // Nearest ProMesh actor hit by the ray (kNullEntity when none); used by
+    // ProMesh mode so a viewport click can choose which mesh to edit.
+    Entity PickProMeshActor(const Math::Vec3& origin, const Math::Vec3& dir) const;
     // Nearest mesh actor surface along the ray (its bounds), in world space.
     std::optional<Editor::Panels::PlacementHit> PickSurface(const Math::Vec3& origin,
                                                             const Math::Vec3& dir) const;
