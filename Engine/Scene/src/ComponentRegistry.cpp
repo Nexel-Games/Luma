@@ -214,50 +214,12 @@ ComponentVariant LightVariant(std::string name, LightType type, std::string tool
 
 }  // namespace
 
-RegistrationSet RegisterBuiltinComponents(ComponentRegistry& registry) {
+RegistrationSet RegisterProMeshComponents(ComponentRegistry& registry) {
     RegistrationSet set;
-
-    ComponentDesc name = EngineComponent("Name", "Name", "General", "",
-                                         "The object's display name in the World Outliner.");
-    name.userAddable = false;
-    set.Add(registry.Register<NameComponent>(std::move(name)));
-
-    ComponentDesc transform = EngineComponent(
-        "Transform", "Transform", "General", "", "Position, rotation and scale in the world.");
-    transform.userAddable = false;
-    set.Add(registry.Register<TransformComponent>(std::move(transform)));
-
-    ComponentDesc mesh = EngineComponent("MeshRenderer", "Mesh Renderer", "Rendering", "Cube",
-                                         "Draws a primitive or mesh asset with a PBR material.");
-    mesh.outlinerPriority = 30;
-    mesh.outlinerIcon = [](const Scene& scene, Entity e) -> std::string {
-        const auto& mr = scene.Registry().get<MeshRendererComponent>(e);
-        if (mr.UsesMeshAsset()) return "ActorMesh";
-        switch (mr.primitive) {
-            case MeshPrimitive::Plane: return "ActorPlane";
-            case MeshPrimitive::Sphere: return "ActorSphere";
-            case MeshPrimitive::Cylinder: return "ActorCylinder";
-            default: return "ActorCube";
-        }
-    };
-    set.Add(registry.Register<MeshRendererComponent>(std::move(mesh)));
-
-    ComponentDesc assetBlend = EngineComponent(
-        "LandscapeAssetBlend", "Landscape Asset Blend", "Rendering", "ActorPlane",
-        "Blends this mesh into the landscape where it meets the ground (add to a mesh on terrain).");
-    set.Add(registry.Register<LandscapeAssetBlendComponent>(std::move(assetBlend)));
-
-    ComponentDesc landscape = EngineComponent(
-        "Landscape", "Landscape", "Rendering", "ActorPlane",
-        "Editable height-field terrain with sculpting and material layers.");
-    landscape.outlinerPriority = 35;
-    landscape.outlinerIcon = [](const Scene&, Entity) { return "ActorPlane"; };
-    landscape.onePerScene = true;
-    set.Add(registry.Register<LandscapeComponent>(std::move(landscape)));
-
     ComponentDesc proMesh = EngineComponent(
         "ProMesh", "ProMesh", "Rendering", "ActorMesh",
         "A native editable polygon mesh authored with the ProMesh modelling tools.");
+    proMesh.owner = "ProMesh";
     proMesh.outlinerPriority = 36;
     proMesh.outlinerIcon = [](const Scene&, Entity) { return "ActorMesh"; };
     proMesh.write = [](const Scene& scene, Entity e, SerialValue& out) {
@@ -309,6 +271,52 @@ RegistrationSet RegisterBuiltinComponents(ComponentRegistry& registry) {
         }
     };
     set.Add(registry.Register<ProMeshComponent>(std::move(proMesh)));
+    return set;
+}
+
+RegistrationSet RegisterBuiltinComponents(ComponentRegistry& registry) {
+    RegistrationSet set;
+
+    ComponentDesc name = EngineComponent("Name", "Name", "General", "",
+                                         "The object's display name in the World Outliner.");
+    name.userAddable = false;
+    set.Add(registry.Register<NameComponent>(std::move(name)));
+
+    ComponentDesc transform = EngineComponent(
+        "Transform", "Transform", "General", "", "Position, rotation and scale in the world.");
+    transform.userAddable = false;
+    set.Add(registry.Register<TransformComponent>(std::move(transform)));
+
+    ComponentDesc mesh = EngineComponent("MeshRenderer", "Mesh Renderer", "Rendering", "Cube",
+                                         "Draws a primitive or mesh asset with a PBR material.");
+    mesh.outlinerPriority = 30;
+    mesh.outlinerIcon = [](const Scene& scene, Entity e) -> std::string {
+        const auto& mr = scene.Registry().get<MeshRendererComponent>(e);
+        if (mr.UsesMeshAsset()) return "ActorMesh";
+        switch (mr.primitive) {
+            case MeshPrimitive::Plane: return "ActorPlane";
+            case MeshPrimitive::Sphere: return "ActorSphere";
+            case MeshPrimitive::Cylinder: return "ActorCylinder";
+            default: return "ActorCube";
+        }
+    };
+    set.Add(registry.Register<MeshRendererComponent>(std::move(mesh)));
+
+    ComponentDesc assetBlend = EngineComponent(
+        "LandscapeAssetBlend", "Landscape Asset Blend", "Rendering", "ActorPlane",
+        "Blends this mesh into the landscape where it meets the ground (add to a mesh on terrain).");
+    set.Add(registry.Register<LandscapeAssetBlendComponent>(std::move(assetBlend)));
+
+    ComponentDesc landscape = EngineComponent(
+        "Landscape", "Landscape", "Rendering", "ActorPlane",
+        "Editable height-field terrain with sculpting and material layers.");
+    landscape.outlinerPriority = 35;
+    landscape.outlinerIcon = [](const Scene&, Entity) { return "ActorPlane"; };
+    landscape.onePerScene = true;
+    set.Add(registry.Register<LandscapeComponent>(std::move(landscape)));
+
+    // ProMesh is registered by the ProMesh plugin (off by default), not here.
+    // See RegisterProMeshComponents.
 
     ComponentDesc animation;
     animation.id = "AnimationPlayer";

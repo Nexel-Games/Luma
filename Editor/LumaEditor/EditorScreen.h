@@ -355,6 +355,8 @@ private:
     void ExitProMeshMode();
     // The actor currently edited by ProMesh mode (kNullEntity when none).
     Entity ProMeshTarget() const;
+    // True when the ProMesh plugin is enabled in the current project.
+    bool ProMeshEnabled() const;
     // Recomputes the panel's stats from the target mesh + selection.
     void RefreshProMeshPanel();
     void CreateProMeshPrimitive(ProMesh::PrimitiveKind kind, const ProMesh::PrimitiveParams& params);
