@@ -50,6 +50,7 @@ enum class ProMeshTool {
     Scale,
     Extrude,
     Inset,
+    Bevel,
     Duplicate,
     DeleteFaces,
     Weld,
@@ -63,6 +64,9 @@ enum class ProMeshTool {
     Smooth,
     Flat
 };
+
+// Selection-set operations raised by the panel or the viewport context menu.
+enum class ProMeshSelectOp { None, Grow, Shrink, Linked, Inner, LoopX, LoopY, LoopZ };
 
 // Live numbers the panel shows (filled by EditorScreen before Draw).
 struct ProMeshPanelStats {
@@ -94,6 +98,8 @@ public:
     // Tool parameters.
     f32 ExtrudeDistance() const { return m_extrude; }
     f32 InsetAmount() const { return m_inset; }
+    f32 BevelAmount() const { return m_bevel; }
+    u32 BevelSegments() const { return m_bevelSegments; }
     f32 WeldDistance() const { return m_weld; }
     f32 UVScale() const { return m_uvScale; }
     f32 UVRotation() const { return m_uvRot; }
@@ -139,6 +145,13 @@ public:
     bool ConsumeApplyTool() { return Consume(m_applyTool); }
     bool ConsumeSelectAll() { return Consume(m_selectAll); }
     bool ConsumeClearSelection() { return Consume(m_clearSelection); }
+    // Selection-set op raised this frame (grow/shrink/linked/inner/loop), or None.
+    ProMeshSelectOp ConsumeSelectOp() {
+        const ProMeshSelectOp op = m_selectOp;
+        m_selectOp = ProMeshSelectOp::None;
+        return op;
+    }
+    void RaiseSelectOp(ProMeshSelectOp op) { m_selectOp = op; }
     bool ConsumeConvertToStaticMesh() { return Consume(m_convert); }
     bool ConsumeAddMaterialSlot() { return Consume(m_addMaterial); }
     bool ConsumeRemoveMaterialSlot(int& slot) {
@@ -203,6 +216,8 @@ private:
 
     f32 m_extrude = 0.25f;
     f32 m_inset = 0.1f;
+    f32 m_bevel = 0.1f;
+    u32 m_bevelSegments = 1;
     f32 m_weld = 0.001f;
     f32 m_uvScale = 1.0f;
     f32 m_uvRot = 0.0f;
@@ -216,6 +231,7 @@ private:
     bool m_applyTool = false;
     bool m_selectAll = false;
     bool m_clearSelection = false;
+    ProMeshSelectOp m_selectOp = ProMeshSelectOp::None;
     bool m_convert = false;
     bool m_addMaterial = false;
     int m_removeMaterial = -1;

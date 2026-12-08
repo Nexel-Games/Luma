@@ -31,6 +31,7 @@ const char* ToolName(ProMeshTool tool) {
         case ProMeshTool::Scale: return "Scale";
         case ProMeshTool::Extrude: return "Extrude";
         case ProMeshTool::Inset: return "Inset";
+        case ProMeshTool::Bevel: return "Bevel";
         case ProMeshTool::Duplicate: return "Duplicate";
         case ProMeshTool::DeleteFaces: return "Delete Faces";
         case ProMeshTool::Weld: return "Weld";
@@ -56,6 +57,7 @@ const char* ToolShort(ProMeshTool tool) {
         case ProMeshTool::Scale: return "Scale";
         case ProMeshTool::Extrude: return "Extrude";
         case ProMeshTool::Inset: return "Inset";
+        case ProMeshTool::Bevel: return "Bevel";
         case ProMeshTool::Duplicate: return "Duplicate";
         case ProMeshTool::DeleteFaces: return "Delete";
         case ProMeshTool::Weld: return "Weld";
@@ -80,6 +82,7 @@ const char* ToolTip(ProMeshTool tool) {
         case ProMeshTool::Scale: return "Drag the gizmo to scale the selected vertices.";
         case ProMeshTool::Extrude: return "Extrude the selected faces along their averaged normal.";
         case ProMeshTool::Inset: return "Inset the selected faces by the given amount.";
+        case ProMeshTool::Bevel: return "Bevel the selected edges into chamfer strips.";
         case ProMeshTool::Duplicate: return "Duplicate the selected faces in place.";
         case ProMeshTool::DeleteFaces: return "Delete the selected faces.";
         case ProMeshTool::Weld: return "Merge selected vertices (or all) within the distance.";
@@ -106,6 +109,7 @@ Icon ToolIcon(ProMeshTool tool) {
         case ProMeshTool::Scale: return Icon::Focus;
         case ProMeshTool::Extrude: return Icon::StaticMesh;
         case ProMeshTool::Inset: return Icon::Plane;
+        case ProMeshTool::Bevel: return Icon::PmBevel;
         case ProMeshTool::Duplicate: return Icon::Duplicate;
         case ProMeshTool::DeleteFaces: return Icon::Trash;
         case ProMeshTool::Weld: return Icon::Dot;
@@ -296,6 +300,28 @@ void ProMeshPanel::DrawSelectionStrip(Slate::Context& ui, const Rect& body, f32&
     if (ui.Button(Slate::Context::ID("pm.sel.all"), all, "Select All")) m_selectAll = true;
     if (ui.Button(Slate::Context::ID("pm.sel.clear"), clr, "Clear")) m_clearSelection = true;
     y += rowH + 4.0f;
+
+    // Grow / Shrink / Linked / Inner — quick selection-set ops (all categories).
+    ui.Panel({body.x, y, body.w, rowH + 4.0f}, t.surface2);
+    const f32 qw = (body.w - pad * 2.0f - 6.0f * 3.0f) / 4.0f;
+    struct QuickOp {
+        const char* id;
+        const char* label;
+        const char* tip;
+        ProMeshSelectOp op;
+    };
+    const QuickOp quick[] = {
+        {"pm.sel.grow", "Grow", "Grow the selection by one ring of neighbours.", ProMeshSelectOp::Grow},
+        {"pm.sel.shrink", "Shrink", "Shrink the selection by one ring.", ProMeshSelectOp::Shrink},
+        {"pm.sel.linked", "Linked", "Select the whole connected island.", ProMeshSelectOp::Linked},
+        {"pm.sel.inner", "Inner", "Fill the region enclosed by the current selection.",
+         ProMeshSelectOp::Inner}};
+    for (int i = 0; i < 4; ++i) {
+        const Rect r{body.x + pad + (qw + 6.0f) * i, y + 2.0f, qw, rowH};
+        if (ui.Button(Slate::Context::ID(quick[i].id), r, quick[i].label)) m_selectOp = quick[i].op;
+        ui.Tooltip(Slate::Context::ID(std::string(quick[i].id) + ".tip"), r, quick[i].tip);
+    }
+    y += rowH + 4.0f;
     ui.Panel({body.x, y, body.w, 1.0f}, t.propertyDivider);
     y += 1.0f;
 }
@@ -413,6 +439,31 @@ void ProMeshPanel::DrawActiveToolParams(Slate::Context& ui, const Rect& body, f3
         o.suffix = " m";
         ui.SpinBox(Slate::Context::ID("pm.tool.inset.amt"), {fieldX, y, fieldW, kRow}, m_inset, o);
         y += kRow + 4.0f;
+    } else if (m_tool == ProMeshTool::Bevel) {
+        rowLabel("Amount", "bevel");
+        Slate::SpinBoxOptions o;
+        o.min = 0.0;
+        o.delta = 0.01;
+        o.suffix = " m";
+        ui.SpinBox(Slate::Context::ID("pm.tool.bevel.amt"), {fieldX, y, fieldW, kRow}, m_bevel, o);
+        y += kRow + 4.0f;
+        rowLabel("Segments", "bevelseg");
+        f32 segf = static_cast<f32>(m_bevelSegments);
+        Slate::SpinBoxOptions so;
+        so.min = 1.0;
+        so.max = 32.0;
+        so.delta = 1.0;
+        so.speed = 0.15;
+        so.minFractionalDigits = 0;
+        so.maxFractionalDigits = 0;
+        if (ui.SpinBox(Slate::Context::ID("pm.tool.bevel.seg"), {fieldX, y, fieldW, kRow}, segf, so)
+                .changed) {
+            m_bevelSegments = static_cast<u32>(std::lround(std::clamp(segf, 1.0f, 32.0f)));
+        }
+        y += kRow + 4.0f;
+        ui.LabelIn({body.x + 12.0f, y + 2.0f, body.w - 24.0f, kRow},
+                   "Select edges to bevel. Segments > 1 rounds the edge.", t.textDim);
+        y += kRow;
     } else if (m_tool == ProMeshTool::Weld) {
         rowLabel("Distance", "weld");
         Slate::SpinBoxOptions o;
@@ -469,9 +520,9 @@ void ProMeshPanel::DrawXForm(Slate::Context& ui, const Rect& body, f32& y) {
 }
 
 void ProMeshPanel::DrawModel(Slate::Context& ui, const Rect& body, f32& y) {
-    static constexpr ProMeshTool kTools[] = {ProMeshTool::Extrude, ProMeshTool::Inset,
-                                             ProMeshTool::Duplicate, ProMeshTool::DeleteFaces,
-                                             ProMeshTool::Weld};
+    static constexpr ProMeshTool kTools[] = {ProMeshTool::Extrude,     ProMeshTool::Inset,
+                                             ProMeshTool::Bevel,       ProMeshTool::Duplicate,
+                                             ProMeshTool::DeleteFaces, ProMeshTool::Weld};
     DrawToolGrid(ui, body, y, kTools, static_cast<int>(std::size(kTools)));
     DrawActiveToolParams(ui, body, y);
 }
@@ -658,6 +709,7 @@ void ProMeshPanel::DrawParametricProps(Slate::Context& ui, const Rect& body, f32
             len("pm.pp.r", "Radius", p.radius, 0.01);
             count("pm.pp.sd", "Sides", p.sides, 3, 256);
             count("pm.pp.rg", "Rings", p.rings, 2, 256);
+            deg("pm.pp.ar", "Arc (180=full)", p.angularRange, 1.0, 180.0);
             break;
         case K::Cone:
             len("pm.pp.r", "Base Radius", p.radius, 0.01);
@@ -672,6 +724,7 @@ void ProMeshPanel::DrawParametricProps(Slate::Context& ui, const Rect& body, f32
             len("pm.pp.nr", "Minor Radius", p.minorRadius, 0.01);
             count("pm.pp.sd", "Sides", p.sides, 3, 256);
             count("pm.pp.rg", "Rings", p.rings, 3, 256);
+            deg("pm.pp.ar", "Arc (360=full)", p.angularRange, 1.0, 360.0);
             break;
         case K::Capsule:
             len("pm.pp.r", "Radius", p.radius, 0.01);

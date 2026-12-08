@@ -368,6 +368,7 @@ PrimitiveParams DefaultPrimitiveParams(PrimitiveKind kind) {
             break;
         case PrimitiveKind::Torus:
             p.majorRadius = 0.6f; p.minorRadius = 0.2f; p.sides = 16; p.rings = 8;
+            p.angularRange = 360.0f;  // full torus; < 360 makes an arc
             break;
         case PrimitiveKind::Capsule:
             p.radius = 0.35f; p.height = 1.4f; p.sides = 16; p.rings = 8;
@@ -662,13 +663,21 @@ bool BuildSphere(const PrimitiveParams& p, EditableMesh& out, std::string* error
         return false;
     }
     Builder b(out);
+    // Polar sweep: 180 deg = full sphere, 90 = hemisphere. Any sweep < 180
+    // leaves the bottom open, which a flat cap closes into a solid.
+    const f32 sweep = Math::Radians(std::clamp(p.angularRange, 1.0f, 180.0f));
     std::vector<Vec2> rings;
     rings.reserve(p.rings + 1);
     for (u32 i = 0; i <= p.rings; ++i) {
-        const f32 theta = kPi * static_cast<f32>(i) / static_cast<f32>(p.rings);
+        const f32 theta = sweep * static_cast<f32>(i) / static_cast<f32>(p.rings);
         rings.push_back({p.radius * std::cos(theta), p.radius * std::sin(theta)});
     }
     EmitLathe(b, rings, p.sides, p.uvScale, p.uvOffset, true);
+    if (sweep < kPi - 1.0e-4f) {
+        // Close the open bottom; the solid is above, so the disk faces down.
+        EmitCap(b, p.radius * std::cos(sweep), p.radius * std::sin(sweep), p.sides, false,
+                p.uvScale, p.uvOffset);
+    }
     OrientClosedOutward(out);
     Finish(out);
     return true;
@@ -708,18 +717,36 @@ bool BuildTorus(const PrimitiveParams& p, EditableMesh& out, std::string* error)
     Builder b(out);
     const u32 nu = p.rings;  // around the major ring
     const u32 nv = p.sides;  // around the tube
+    // Major sweep: 360 deg = full torus, less = an arc (a curved tube) whose two
+    // ends are capped into a solid.
+    const bool full = p.angularRange >= 359.5f;
+    const f32 sweep = full ? 2.0f * kPi : Math::Radians(std::clamp(p.angularRange, 1.0f, 360.0f));
     auto point = [&](u32 i, u32 j) {
-        const f32 u = 2.0f * kPi * static_cast<f32>(i) / static_cast<f32>(nu);
+        const f32 u = sweep * static_cast<f32>(i) / static_cast<f32>(nu);
         const f32 v = 2.0f * kPi * static_cast<f32>(j) / static_cast<f32>(nv);
         const f32 rr = p.majorRadius + p.minorRadius * std::cos(v);
         return V(rr * std::cos(u), p.minorRadius * std::sin(v), rr * std::sin(u));
     };
     for (u32 i = 0; i < nu; ++i) {
+        const u32 iN = full ? (i + 1) % nu : (i + 1);
         for (u32 j = 0; j < nv; ++j) {
-            b.Face({point(i, j), point(i, (j + 1) % nv), point((i + 1) % nu, (j + 1) % nv),
-                    point((i + 1) % nu, j)},
+            b.Face({point(i, j), point(i, (j + 1) % nv), point(iN, (j + 1) % nv), point(iN, j)},
                    p.uvScale, p.uvOffset, true);
         }
+    }
+    if (!full) {
+        // Cap the two tube ends. Winding is the topological opposite of the
+        // adjacent wall edges so the solid stays watertight and consistent.
+        std::vector<Vec3> start, end;
+        start.reserve(nv);
+        end.reserve(nv);
+        for (u32 j = 0; j < nv; ++j) {
+            start.push_back(point(0, j));
+            end.push_back(point(nu, j));
+        }
+        std::reverse(start.begin(), start.end());
+        b.Face(start, p.uvScale, p.uvOffset, true);
+        b.Face(end, p.uvScale, p.uvOffset, true);
     }
     OrientClosedOutward(out);
     Finish(out);

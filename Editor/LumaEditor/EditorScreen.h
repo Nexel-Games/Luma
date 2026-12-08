@@ -391,6 +391,9 @@ private:
     bool ProMeshOperationPending() const;
     void ProMeshSelectAll();
     void ProMeshClearSelection();
+    void ApplyProMeshSelectOp(Editor::Panels::ProMeshSelectOp op);
+    void ProMeshBoxSelect(const Math::Mat4& viewProj, const Math::Vec2& ndcMin,
+                          const Math::Vec2& ndcMax, bool additive, bool subtract);
     // Viewport click: picks the nearest vertex / edge / face (additive = Shift).
     void ProMeshPick(const Math::Vec3& origin, const Math::Vec3& dir, bool additive);
     // Gizmo-driven geometry transform (one undo step per drag).

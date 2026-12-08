@@ -3036,6 +3036,9 @@ void EditorScreen::DrawProMeshTools(Slate::Context& ui, const Rect& body,
     if (m_proMeshPanel.ConsumeApplyTool()) ApplyProMeshTool();
     if (m_proMeshPanel.ConsumeSelectAll()) ProMeshSelectAll();
     if (m_proMeshPanel.ConsumeClearSelection()) ProMeshClearSelection();
+    if (const auto selOp = m_proMeshPanel.ConsumeSelectOp();
+        selOp != Editor::Panels::ProMeshSelectOp::None)
+        ApplyProMeshSelectOp(selOp);
     if (m_proMeshPanel.ConsumeConvertToStaticMesh()) ProMeshConvertToStaticMesh();
     if (m_proMeshPanel.ConsumeAddMaterialSlot()) ProMeshAddMaterialSlot();
     if (m_proMeshPanel.ConsumeRemoveMaterialSlot(slot)) ProMeshRemoveMaterialSlot(slot);
@@ -3921,6 +3924,37 @@ void ProMeshSelectionFaces(const ProMesh::EditableMesh& mesh,
     }
 }
 
+// Resolves the set of adjacency edge indices a tool should act on for the given
+// selection. Edge mode uses the selected edges; Face/Object use the edges
+// bounding the selected faces; Vertex uses edges whose both endpoints are
+// selected.
+void ProMeshSelectionEdges(const ProMesh::EditableMesh& mesh,
+                           const ProMesh::MeshAdjacency& adjacency, ProMesh::SelectionMode mode,
+                           const ProMesh::MeshSelection& selection, std::vector<u32>& out) {
+    out.clear();
+    switch (mode) {
+        case ProMesh::SelectionMode::Edge:
+            for (u32 e : selection.edges)
+                if (e < adjacency.edges.size()) out.push_back(e);
+            break;
+        case ProMesh::SelectionMode::Vertex: {
+            std::unordered_set<u32> sel(selection.vertices.begin(), selection.vertices.end());
+            for (u32 e = 0; e < adjacency.edges.size(); ++e) {
+                const ProMesh::EdgeKey& k = adjacency.edges[e].key;
+                if (sel.count(k.a) && sel.count(k.b)) out.push_back(e);
+            }
+            break;
+        }
+        case ProMesh::SelectionMode::Object:
+            out.resize(adjacency.edges.size());
+            for (u32 e = 0; e < out.size(); ++e) out[e] = e;
+            break;
+        case ProMesh::SelectionMode::Face:
+            ProMesh::EdgesFromFaces(mesh, adjacency, selection.faces, out);
+            break;
+    }
+}
+
 f32 DistancePointSegment(const Math::Vec3& p, const Math::Vec3& a, const Math::Vec3& b) {
     const Math::Vec3 ab = b - a;
     const f32 len2 = Math::Dot(ab, ab);
@@ -4119,6 +4153,16 @@ Editor::Panels::PanelContext EditorScreen::BuildPanelContext() {
     }
     ctx.onProMeshPickRay = [this](const Math::Vec3& origin, const Math::Vec3& dir, bool additive) {
         ProMeshPick(origin, dir, additive);
+    };
+    ctx.onProMeshBoxSelect = [this](const Math::Mat4& viewProj, const Math::Vec2& ndcMin,
+                                    const Math::Vec2& ndcMax, bool additive, bool subtract) {
+        ProMeshBoxSelect(viewProj, ndcMin, ndcMax, additive, subtract);
+    };
+    ctx.onProMeshSelectOp = [this](int op) {
+        using Op = Editor::Panels::ProMeshSelectOp;
+        const Op ops[] = {Op::Grow,  Op::Shrink, Op::Linked, Op::Inner,
+                          Op::LoopX, Op::LoopY,  Op::LoopZ};
+        if (op >= 0 && op < static_cast<int>(std::size(ops))) ApplyProMeshSelectOp(ops[op]);
     };
     ctx.onProMeshGizmoBegin = [this] { ProMeshBeginGizmo(); };
     ctx.onProMeshGizmoDrag = [this](const Math::Vec3& position, const Math::Vec3& rotationEuler,
@@ -5278,8 +5322,10 @@ void EditorScreen::ApplyProMeshTool() {
     const ProMesh::SelectionMode mode = m_proMeshPanel.SelectionMode();
     std::vector<u32> faces;
     std::vector<u32> vertices;
+    std::vector<u32> edges;
     ProMeshSelectionFaces(comp->mesh, adjacency, mode, m_proMeshSelection, faces);
     ProMeshSelectionVertices(comp->mesh, adjacency, mode, m_proMeshSelection, vertices);
+    ProMeshSelectionEdges(comp->mesh, adjacency, mode, m_proMeshSelection, edges);
 
     bool ok = false;
     const char* label = "Modify";
@@ -5294,6 +5340,18 @@ void EditorScreen::ApplyProMeshTool() {
             label = "Inset";
             ok = ProMeshEdit(label, [&](ProMesh::EditableMesh& mesh, std::string& error) {
                 return ProMesh::InsetFaces(mesh, faces, m_proMeshPanel.InsetAmount(), &error);
+            });
+            break;
+        case Tool::Bevel:
+            label = "Bevel Edges";
+            if (edges.empty()) {
+                LUMA_USER_WARN("ProMesh", "Select one or more edges to bevel");
+                break;
+            }
+            ok = ProMeshEdit(label, [&](ProMesh::EditableMesh& mesh, std::string& error) {
+                const ProMesh::MeshAdjacency adj = ProMesh::BuildAdjacency(mesh);
+                return ProMesh::BevelEdges(mesh, adj, edges, m_proMeshPanel.BevelAmount(),
+                                           m_proMeshPanel.BevelSegments(), &error);
             });
             break;
         case Tool::Duplicate:
@@ -5412,6 +5470,130 @@ void EditorScreen::ProMeshSelectAll() {
 
 void EditorScreen::ProMeshClearSelection() {
     m_proMeshSelection.Clear();
+    RefreshProMeshPanel();
+}
+
+void EditorScreen::ApplyProMeshSelectOp(Editor::Panels::ProMeshSelectOp op) {
+    using Op = Editor::Panels::ProMeshSelectOp;
+    const Entity target = ProMeshTarget();
+    if (target == kNullEntity) {
+        LUMA_USER_WARN("ProMesh", "Select a ProMesh actor first");
+        return;
+    }
+    auto* comp = ActiveScene().Registry().try_get<ProMeshComponent>(target);
+    if (!comp) return;
+    const ProMesh::MeshAdjacency adj = ProMesh::BuildAdjacency(comp->mesh);
+    const ProMesh::SelectionMode mode = m_proMeshPanel.SelectionMode();
+
+    // Grow / Shrink honour the active element mode.
+    if (op == Op::Grow || op == Op::Shrink) {
+        if (mode == ProMesh::SelectionMode::Vertex) {
+            if (op == Op::Grow) ProMesh::GrowVertices(comp->mesh, adj, m_proMeshSelection.vertices);
+            else ProMesh::ShrinkVertices(comp->mesh, adj, m_proMeshSelection.vertices);
+        } else if (mode == ProMesh::SelectionMode::Edge) {
+            if (op == Op::Grow) ProMesh::GrowEdges(comp->mesh, adj, m_proMeshSelection.edges);
+            else ProMesh::ShrinkEdges(comp->mesh, adj, m_proMeshSelection.edges);
+        } else {
+            if (op == Op::Grow) ProMesh::GrowFaces(comp->mesh, adj, m_proMeshSelection.faces);
+            else ProMesh::ShrinkFaces(comp->mesh, adj, m_proMeshSelection.faces);
+        }
+        RefreshProMeshPanel();
+        return;
+    }
+
+    // Linked / Inner / Loop operate on faces: resolve the current selection to a
+    // face set, transform it, and switch to Face mode to show the result.
+    std::vector<u32> faces;
+    ProMeshSelectionFaces(comp->mesh, adj, mode, m_proMeshSelection, faces);
+    if (faces.empty()) {
+        LUMA_USER_WARN("ProMesh", "Select one or more faces first");
+        return;
+    }
+    switch (op) {
+        case Op::Linked: ProMesh::SelectLinkedFaces(comp->mesh, adj, faces); break;
+        case Op::Inner: ProMesh::SelectInnerFaces(comp->mesh, adj, faces); break;
+        case Op::LoopX: {
+            std::vector<u32> out;
+            ProMesh::SelectFaceLoop(comp->mesh, adj, faces, 0, out);
+            faces = std::move(out);
+            break;
+        }
+        case Op::LoopY: {
+            std::vector<u32> out;
+            ProMesh::SelectFaceLoop(comp->mesh, adj, faces, 1, out);
+            faces = std::move(out);
+            break;
+        }
+        case Op::LoopZ: {
+            std::vector<u32> out;
+            ProMesh::SelectFaceLoop(comp->mesh, adj, faces, 2, out);
+            faces = std::move(out);
+            break;
+        }
+        default: break;
+    }
+    m_proMeshSelection.Clear();
+    m_proMeshSelection.faces = std::move(faces);
+    m_proMeshPanel.SetSelectionMode(ProMesh::SelectionMode::Face);
+    RefreshProMeshPanel();
+}
+
+void EditorScreen::ProMeshBoxSelect(const Math::Mat4& viewProj, const Math::Vec2& ndcMin,
+                                    const Math::Vec2& ndcMax, bool additive, bool subtract) {
+    const Entity target = ProMeshTarget();
+    if (target == kNullEntity) return;
+    auto* comp = ActiveScene().Registry().try_get<ProMeshComponent>(target);
+    if (!comp) return;
+    const Math::Mat4 model = ActiveScene().Registry().get<TransformComponent>(target).Matrix();
+    const Math::Mat4 mvp = viewProj * model;
+    const ProMesh::EditableMesh& mesh = comp->mesh;
+
+    auto project = [&](const Math::Vec3& p, Math::Vec2& ndc) -> bool {
+        const f32 x = mvp.m[0] * p.x + mvp.m[4] * p.y + mvp.m[8] * p.z + mvp.m[12];
+        const f32 y = mvp.m[1] * p.x + mvp.m[5] * p.y + mvp.m[9] * p.z + mvp.m[13];
+        const f32 w = mvp.m[3] * p.x + mvp.m[7] * p.y + mvp.m[11] * p.z + mvp.m[15];
+        if (w <= 1.0e-5f) return false;  // at or behind the camera plane
+        ndc = {x / w, y / w};
+        return true;
+    };
+    auto inRect = [&](const Math::Vec2& n) {
+        return n.x >= ndcMin.x && n.x <= ndcMax.x && n.y >= ndcMin.y && n.y <= ndcMax.y;
+    };
+
+    const ProMesh::SelectionMode mode = m_proMeshPanel.SelectionMode();
+    std::vector<u32> hits;
+    Math::Vec2 ndc;
+    if (mode == ProMesh::SelectionMode::Vertex) {
+        for (u32 i = 0; i < mesh.VertexCount(); ++i)
+            if (project(mesh.positions[i], ndc) && inRect(ndc)) hits.push_back(i);
+    } else if (mode == ProMesh::SelectionMode::Face) {
+        for (u32 f = 0; f < mesh.FaceCount(); ++f)
+            if (project(mesh.FaceCenter(f), ndc) && inRect(ndc)) hits.push_back(f);
+    } else if (mode == ProMesh::SelectionMode::Edge) {
+        const ProMesh::MeshAdjacency adj = ProMesh::BuildAdjacency(mesh);
+        for (u32 e = 0; e < adj.edges.size(); ++e) {
+            const ProMesh::EdgeKey& k = adj.edges[e].key;
+            const Math::Vec3 mid{(mesh.positions[k.a].x + mesh.positions[k.b].x) * 0.5f,
+                                 (mesh.positions[k.a].y + mesh.positions[k.b].y) * 0.5f,
+                                 (mesh.positions[k.a].z + mesh.positions[k.b].z) * 0.5f};
+            if (project(mid, ndc) && inRect(ndc)) hits.push_back(e);
+        }
+    } else {
+        return;  // Object mode has no sub-element box select
+    }
+
+    std::vector<u32>& list = mode == ProMesh::SelectionMode::Vertex ? m_proMeshSelection.vertices
+                             : mode == ProMesh::SelectionMode::Edge ? m_proMeshSelection.edges
+                                                                    : m_proMeshSelection.faces;
+    if (!additive && !subtract) list.clear();
+    for (u32 h : hits) {
+        auto it = std::find(list.begin(), list.end(), h);
+        if (subtract) {
+            if (it != list.end()) list.erase(it);
+        } else if (it == list.end()) {
+            list.push_back(h);
+        }
+    }
     RefreshProMeshPanel();
 }
 

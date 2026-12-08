@@ -1,6 +1,7 @@
 #include "Luma/ProMesh/Operations.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <tuple>
 #include <unordered_map>
@@ -164,6 +165,214 @@ void ShrinkVertices(const EditableMesh& mesh, const MeshAdjacency& adjacency,
     }
     vertices = std::move(kept);
     (void)mesh;
+}
+
+void GrowFaces(const EditableMesh& mesh, const MeshAdjacency& adjacency, std::vector<u32>& faces) {
+    std::unordered_set<u32> selected(faces.begin(), faces.end());
+    std::vector<u32> grown = faces;
+    for (const EdgeRecord& rec : adjacency.edges) {
+        bool any = false;
+        for (u32 f : rec.faces)
+            if (selected.count(f)) {
+                any = true;
+                break;
+            }
+        if (!any) continue;
+        for (u32 f : rec.faces) AppendUnique(grown, f);
+    }
+    faces = std::move(grown);
+    (void)mesh;
+}
+
+void ShrinkFaces(const EditableMesh& mesh, const MeshAdjacency& adjacency, std::vector<u32>& faces) {
+    std::unordered_set<u32> selected(faces.begin(), faces.end());
+    // A selected face is on the rim if it shares an edge with an unselected face
+    // or has an open boundary edge; the rim is removed.
+    std::unordered_set<u32> rim;
+    for (const EdgeRecord& rec : adjacency.edges) {
+        bool hasSel = false, exposed = rec.faces.size() < 2;
+        for (u32 f : rec.faces) {
+            if (selected.count(f)) hasSel = true;
+            else exposed = true;
+        }
+        if (!hasSel || !exposed) continue;
+        for (u32 f : rec.faces)
+            if (selected.count(f)) rim.insert(f);
+    }
+    std::vector<u32> kept;
+    for (u32 f : faces)
+        if (!rim.count(f)) kept.push_back(f);
+    faces = std::move(kept);
+    (void)mesh;
+}
+
+void GrowEdges(const EditableMesh& mesh, const MeshAdjacency& adjacency, std::vector<u32>& edges) {
+    std::unordered_set<u32> selVerts;
+    for (u32 e : edges) {
+        if (e >= adjacency.edges.size()) continue;
+        selVerts.insert(adjacency.edges[e].key.a);
+        selVerts.insert(adjacency.edges[e].key.b);
+    }
+    std::vector<u32> grown = edges;
+    for (u32 e = 0; e < adjacency.edges.size(); ++e) {
+        const EdgeKey& k = adjacency.edges[e].key;
+        if (selVerts.count(k.a) || selVerts.count(k.b)) AppendUnique(grown, e);
+    }
+    edges = std::move(grown);
+    (void)mesh;
+}
+
+void ShrinkEdges(const EditableMesh& mesh, const MeshAdjacency& adjacency, std::vector<u32>& edges) {
+    std::unordered_set<u32> selEdges(edges.begin(), edges.end());
+    std::unordered_set<u32> vertexHasUnsel;
+    for (u32 e = 0; e < adjacency.edges.size(); ++e) {
+        if (selEdges.count(e)) continue;
+        vertexHasUnsel.insert(adjacency.edges[e].key.a);
+        vertexHasUnsel.insert(adjacency.edges[e].key.b);
+    }
+    std::vector<u32> kept;
+    for (u32 e : edges) {
+        if (e >= adjacency.edges.size()) continue;
+        const EdgeKey& k = adjacency.edges[e].key;
+        if (!vertexHasUnsel.count(k.a) && !vertexHasUnsel.count(k.b)) kept.push_back(e);
+    }
+    edges = std::move(kept);
+    (void)mesh;
+}
+
+void SelectLinkedFaces(const EditableMesh& mesh, const MeshAdjacency& adjacency,
+                       std::vector<u32>& faces) {
+    const u32 fc = mesh.FaceCount();
+    std::vector<std::vector<u32>> nbr(fc);
+    for (const EdgeRecord& rec : adjacency.edges)
+        if (rec.faces.size() == 2) {
+            nbr[rec.faces[0]].push_back(rec.faces[1]);
+            nbr[rec.faces[1]].push_back(rec.faces[0]);
+        }
+    std::unordered_set<u32> visited;
+    std::vector<u32> stack;
+    for (u32 f : faces)
+        if (f < fc && visited.insert(f).second) stack.push_back(f);
+    while (!stack.empty()) {
+        const u32 f = stack.back();
+        stack.pop_back();
+        for (u32 g : nbr[f])
+            if (visited.insert(g).second) stack.push_back(g);
+    }
+    faces.assign(visited.begin(), visited.end());
+}
+
+void SelectInnerFaces(const EditableMesh& mesh, const MeshAdjacency& adjacency,
+                      std::vector<u32>& faces) {
+    const u32 fc = mesh.FaceCount();
+    std::unordered_set<u32> selected(faces.begin(), faces.end());
+    std::vector<std::vector<u32>> nbr(fc);
+    std::vector<bool> touchesBoundary(fc, false);
+    for (const EdgeRecord& rec : adjacency.edges) {
+        if (rec.faces.size() == 1) touchesBoundary[rec.faces[0]] = true;
+        if (rec.faces.size() == 2) {
+            nbr[rec.faces[0]].push_back(rec.faces[1]);
+            nbr[rec.faces[1]].push_back(rec.faces[0]);
+        }
+    }
+    // Connected components of the unselected faces (the selection walls them off).
+    std::vector<int> comp(fc, -1);
+    std::vector<std::vector<u32>> comps;
+    std::vector<bool> compBoundary;
+    for (u32 f = 0; f < fc; ++f) {
+        if (selected.count(f) || comp[f] != -1) continue;
+        const int id = static_cast<int>(comps.size());
+        comps.emplace_back();
+        compBoundary.push_back(false);
+        std::vector<u32> stack{f};
+        comp[f] = id;
+        while (!stack.empty()) {
+            const u32 c = stack.back();
+            stack.pop_back();
+            comps[id].push_back(c);
+            if (touchesBoundary[c]) compBoundary[id] = true;
+            for (u32 g : nbr[c])
+                if (!selected.count(g) && comp[g] == -1) {
+                    comp[g] = id;
+                    stack.push_back(g);
+                }
+        }
+    }
+    std::vector<u32> add;
+    for (usize i = 0; i < comps.size(); ++i)
+        if (!compBoundary[i]) add.insert(add.end(), comps[i].begin(), comps[i].end());
+    if (add.empty() && !comps.empty()) {
+        usize best = 0;
+        for (usize i = 1; i < comps.size(); ++i)
+            if (comps[i].size() < comps[best].size()) best = i;
+        add = comps[best];
+    }
+    for (u32 f : add) selected.insert(f);
+    faces.assign(selected.begin(), selected.end());
+}
+
+void SelectFaceLoop(const EditableMesh& mesh, const MeshAdjacency& adjacency,
+                    const std::vector<u32>& seedFaces, int axis, std::vector<u32>& out) {
+    const Vec3 axisVec =
+        axis == 0 ? Vec3{1, 0, 0} : axis == 1 ? Vec3{0, 1, 0} : Vec3{0, 0, 1};
+    std::unordered_set<u32> result(seedFaces.begin(), seedFaces.end());
+    auto across = [&](u32 edge, u32 face) -> u32 {
+        const auto& fs = adjacency.edges[edge].faces;
+        if (fs.size() != 2) return kInvalid;
+        return fs[0] == face ? fs[1] : fs[0];
+    };
+    auto cornerMid = [&](const MeshFace& f, int c) {
+        return Mul(Add(mesh.positions[f.vertices[c]], mesh.positions[f.vertices[(c + 1) % 4]]), 0.5f);
+    };
+    auto align = [&](const Vec3& d) {
+        const f32 l = std::sqrt(Dot(d, d));
+        return l < 1.0e-8f ? 0.0f : std::fabs(Dot(Mul(d, 1.0f / l), axisVec));
+    };
+    for (u32 seed : seedFaces) {
+        if (seed >= mesh.FaceCount()) continue;
+        const MeshFace& sf = mesh.faces[seed];
+        if (sf.vertices.size() != 4) continue;  // only quads form a loop
+        const f32 a02 = align(Sub(cornerMid(sf, 2), cornerMid(sf, 0)));
+        const f32 a13 = align(Sub(cornerMid(sf, 3), cornerMid(sf, 1)));
+        int startCorners[2];
+        if (a02 >= a13) {
+            startCorners[0] = 0;
+            startCorners[1] = 2;
+        } else {
+            startCorners[0] = 1;
+            startCorners[1] = 3;
+        }
+        for (int d = 0; d < 2; ++d) {
+            u32 curFace = seed;
+            int corner = startCorners[d];
+            std::unordered_set<u32> seen{seed};
+            while (true) {
+                const MeshFace& cf = mesh.faces[curFace];
+                if (cf.vertices.size() != 4) break;
+                const u32 a = cf.vertices[corner], b = cf.vertices[(corner + 1) % 4];
+                const u32 e = adjacency.FindEdge(EdgeKey::Make(a, b));
+                if (e == kInvalid) break;
+                const u32 nf = across(e, curFace);
+                if (nf == kInvalid || seen.count(nf)) break;
+                const MeshFace& nff = mesh.faces[nf];
+                if (nff.vertices.size() != 4) break;
+                int entry = -1;
+                for (int c = 0; c < 4; ++c) {
+                    const u32 x = nff.vertices[c], y = nff.vertices[(c + 1) % 4];
+                    if ((x == a && y == b) || (x == b && y == a)) {
+                        entry = c;
+                        break;
+                    }
+                }
+                if (entry < 0) break;
+                result.insert(nf);
+                seen.insert(nf);
+                curFace = nf;
+                corner = (entry + 2) % 4;  // continue across the opposite edge
+            }
+        }
+    }
+    out.assign(result.begin(), result.end());
 }
 
 static bool ExtrudeImpl(EditableMesh& mesh, const std::vector<u32>& faces, f32 distance,
@@ -393,6 +602,310 @@ bool ExtrudeEdges(EditableMesh& mesh, const MeshAdjacency& adjacency,
         if (Dot(n, normal) < 0.0f) std::reverse(quad.vertices.begin(), quad.vertices.end());
         mesh.faces.push_back(std::move(quad));
     }
+    mesh.Touch();
+    return true;
+}
+
+bool BevelEdges(EditableMesh& mesh, const MeshAdjacency& adjacency,
+                const std::vector<u32>& edges, f32 amount, u32 segments, std::string* error) {
+    if (edges.empty()) return true;
+    if (amount <= 1.0e-6f) {
+        if (error) *error = "ProMesh bevel: amount must be positive";
+        return false;
+    }
+    const u32 segs = std::max(1u, std::min(segments, 64u));
+
+    auto len = [](const Vec3& v) { return std::sqrt(Dot(v, v)); };
+    auto rotate = [](const Vec3& v, const Vec3& axis, f32 angle) {  // Rodrigues
+        const f32 c = std::cos(angle), s = std::sin(angle);
+        return Add(Add(Mul(v, c), Mul(Cross(axis, v), s)), Mul(axis, Dot(axis, v) * (1.0f - c)));
+    };
+
+    // Set of beveled edge keys, and the affected vertices (an endpoint of a
+    // beveled edge).
+    std::unordered_set<u64> beveled;
+    std::unordered_set<u32> affected;
+    for (u32 e : edges) {
+        if (e >= adjacency.edges.size()) {
+            if (error) *error = "ProMesh bevel: edge index out of range";
+            return false;
+        }
+        const EdgeKey& k = adjacency.edges[e].key;
+        beveled.insert((static_cast<u64>(k.a) << 32) | k.b);
+        affected.insert(k.a);
+        affected.insert(k.b);
+    }
+    auto isBeveled = [&](u32 a, u32 b) {
+        return beveled.count((static_cast<u64>(std::min(a, b)) << 32) | std::max(a, b)) != 0;
+    };
+
+    const usize faceCount = mesh.faces.size();
+
+    // Cache original face normals (used for offsets and for orienting the new
+    // bridge/cap faces); offsets are computed entirely from the original
+    // geometry before any vertex is appended or any face rewritten.
+    std::vector<Vec3> faceNormal(faceCount);
+    for (u32 f = 0; f < faceCount; ++f) faceNormal[f] = mesh.FaceNormal(f);
+
+    // Per (face, corner) new vertex: affected corners are split into one new
+    // vertex per incident face (position = original slid inward away from the
+    // face's beveled boundary edges); unaffected corners keep their index.
+    std::vector<std::vector<u32>> cornerVert(faceCount);
+    std::unordered_map<u64, u32> vfToNew;  // (vertex<<32 | face) -> new index
+    for (u32 f = 0; f < faceCount; ++f) {
+        const MeshFace& face = mesh.faces[f];
+        const usize n = face.vertices.size();
+        std::vector<Vec3> offset(n, Vec3{0.0f, 0.0f, 0.0f});
+        // Each beveled boundary edge pushes both of its corners inward (into the
+        // face, perpendicular to the edge).
+        for (usize i = 0; i < n; ++i) {
+            const usize j = (i + 1) % n;
+            const u32 vi = face.vertices[i];
+            const u32 vj = face.vertices[j];
+            if (!isBeveled(vi, vj)) continue;
+            const Vec3 dir = Sub(mesh.positions[vj], mesh.positions[vi]);
+            const f32 dl = len(dir);
+            if (dl < 1.0e-8f) continue;
+            Vec3 inward = Normalize(Cross(faceNormal[f], Mul(dir, 1.0f / dl)));
+            offset[i] = Add(offset[i], Mul(inward, amount));
+            offset[j] = Add(offset[j], Mul(inward, amount));
+        }
+        cornerVert[f].resize(n);
+        for (usize i = 0; i < n; ++i) {
+            const u32 v = face.vertices[i];
+            if (!affected.count(v)) {
+                cornerVert[f][i] = v;
+                continue;
+            }
+            // Clamp the slide so it cannot cross the face's incident edges.
+            const usize p = (i + n - 1) % n;
+            const usize q = (i + 1) % n;
+            const f32 lp = len(Sub(mesh.positions[face.vertices[p]], mesh.positions[v]));
+            const f32 lq = len(Sub(mesh.positions[face.vertices[q]], mesh.positions[v]));
+            const f32 maxOff = 0.45f * std::min(lp, lq);
+            Vec3 off = offset[i];
+            const f32 ol = len(off);
+            if (ol > maxOff && ol > 1.0e-8f) off = Mul(off, maxOff / ol);
+            const u32 index = static_cast<u32>(mesh.positions.size());
+            mesh.positions.push_back(Add(mesh.positions[v], off));
+            cornerVert[f][i] = index;
+            vfToNew[(static_cast<u64>(v) << 32) | f] = index;
+        }
+    }
+
+    auto lookup = [&](u32 v, u32 f) -> u32 {
+        auto it = vfToNew.find((static_cast<u64>(v) << 32) | f);
+        return it != vfToNew.end() ? it->second : v;  // unaffected -> original
+    };
+
+    // Rewrite the original faces to their shrunk corners (UVs/material/smooth and
+    // corner count are preserved).
+    for (u32 f = 0; f < faceCount; ++f) mesh.faces[f].vertices = cornerVert[f];
+
+    auto orient = [&](std::vector<u32>& poly, const Vec3& desired) {
+        if (poly.size() < 3) return;
+        const Vec3 n = Normalize(Cross(Sub(mesh.positions[poly[1]], mesh.positions[poly[0]]),
+                                       Sub(mesh.positions[poly[2]], mesh.positions[poly[0]])));
+        if (Dot(n, desired) < 0.0f) std::reverse(poly.begin(), poly.end());
+    };
+    // Drops consecutive (and wrap-around) duplicate corners so a bridge that
+    // collapses to a triangle stays a clean triangle.
+    auto dedupRing = [](std::vector<u32>& poly) {
+        std::vector<u32> out;
+        for (u32 v : poly)
+            if (out.empty() || out.back() != v) out.push_back(v);
+        while (out.size() > 1 && out.front() == out.back()) out.pop_back();
+        poly = std::move(out);
+    };
+
+    // Per (beveled edge, endpoint): the arc of vertex indices across the bevel
+    // profile, ordered from the faces[0] corner to the faces[1] corner. segs==1
+    // is just the two shrunk corners (flat chamfer); segs>=2 inserts intermediate
+    // vertices on a circular arc tangent to both faces (the rounded profile).
+    auto ringKey = [](u32 e, u32 x) { return (static_cast<u64>(e) << 32) | x; };
+    std::unordered_map<u64, std::vector<u32>> arcRing;
+    for (u32 e = 0; e < adjacency.edges.size(); ++e) {
+        const EdgeRecord& rec = adjacency.edges[e];
+        if (rec.faces.size() != 2) continue;
+        const u32 v = rec.key.a, u = rec.key.b;
+        if (!isBeveled(v, u)) continue;
+        const u32 f1 = rec.faces[0], f2 = rec.faces[1];
+        if (f1 == f2) continue;
+        Vec3 axisE = Sub(mesh.positions[u], mesh.positions[v]);
+        const f32 el = len(axisE);
+        const bool round = segs >= 2 && el >= 1.0e-8f;
+        const Vec3 n1 = Mul(faceNormal[f1], -1.0f);  // inward (into the solid)
+        const Vec3 n2 = Mul(faceNormal[f2], -1.0f);
+        for (u32 x : {v, u}) {
+            const u32 c1 = lookup(x, f1), c2 = lookup(x, f2);
+            std::vector<u32> ring;
+            ring.push_back(c1);
+            if (round) {
+                const Vec3 P1 = mesh.positions[c1], P2 = mesh.positions[c2];
+                const Vec3 dn = Sub(n2, n1);
+                const f32 dn2 = Dot(dn, dn);
+                if (dn2 > 1.0e-10f) {
+                    // Circle tangent to both faces: centre r along each inward
+                    // normal from the tangent (shrunk-corner) points.
+                    const f32 r = Dot(Sub(P1, P2), dn) / dn2;
+                    const Vec3 C =
+                        Mul(Add(Add(P1, Mul(n1, r)), Add(P2, Mul(n2, r))), 0.5f);
+                    const Vec3 rP1 = Sub(P1, C), rP2 = Sub(P2, C);
+                    const f32 l1 = len(rP1), l2 = len(rP2);
+                    Vec3 axis = Cross(rP1, rP2);
+                    const f32 al = len(axis);
+                    if (l1 > 1.0e-6f && l2 > 1.0e-6f && al > 1.0e-8f) {
+                        const Vec3 u1 = Mul(rP1, 1.0f / l1);
+                        const f32 cosA = std::clamp(Dot(u1, Mul(rP2, 1.0f / l2)), -1.0f, 1.0f);
+                        const f32 phi = std::acos(cosA);
+                        axis = Mul(axis, 1.0f / al);
+                        for (u32 k = 1; k < segs; ++k) {
+                            const f32 t = static_cast<f32>(k) / static_cast<f32>(segs);
+                            const Vec3 dir = rotate(u1, axis, phi * t);
+                            const f32 rad = l1 + (l2 - l1) * t;
+                            const u32 idx = static_cast<u32>(mesh.positions.size());
+                            mesh.positions.push_back(Add(C, Mul(dir, rad)));
+                            ring.push_back(idx);
+                        }
+                    }
+                }
+            }
+            ring.push_back(c2);
+            arcRing[ringKey(e, x)] = std::move(ring);
+        }
+    }
+
+    // Bridge every interior edge that touches an affected vertex. Beveled edges
+    // become the bevel strip (one quad per profile segment); non-beveled edges
+    // next to an affected vertex get a thin triangle that closes the crack left
+    // by the shrink.
+    for (u32 e = 0; e < adjacency.edges.size(); ++e) {
+        const EdgeRecord& rec = adjacency.edges[e];
+        if (rec.faces.size() != 2) continue;
+        const u32 v = rec.key.a, u = rec.key.b;
+        if (!affected.count(v) && !affected.count(u)) continue;
+        const u32 f1 = rec.faces[0], f2 = rec.faces[1];
+        if (f1 == f2) continue;
+        const Vec3 desired = Normalize(Add(faceNormal[f1], faceNormal[f2]));
+        if (isBeveled(v, u)) {
+            const std::vector<u32>& rv = arcRing[ringKey(e, v)];
+            const std::vector<u32>& ru = arcRing[ringKey(e, u)];
+            const usize m = std::min(rv.size(), ru.size());
+            // One winding decision for the whole strip keeps it manifold.
+            int flip = -1;
+            for (usize k = 0; k + 1 < m && flip < 0; ++k) {
+                std::vector<u32> q{rv[k], ru[k], ru[k + 1], rv[k + 1]};
+                dedupRing(q);
+                if (q.size() < 3) continue;
+                const Vec3 nn = Normalize(Cross(Sub(mesh.positions[q[1]], mesh.positions[q[0]]),
+                                                Sub(mesh.positions[q[2]], mesh.positions[q[0]])));
+                flip = Dot(nn, desired) < 0.0f ? 1 : 0;
+            }
+            for (usize k = 0; k + 1 < m; ++k) {
+                std::vector<u32> quad{rv[k], ru[k], ru[k + 1], rv[k + 1]};
+                dedupRing(quad);
+                if (quad.size() < 3) continue;
+                if (flip == 1) std::reverse(quad.begin(), quad.end());
+                MeshFace strip;
+                strip.vertices = std::move(quad);
+                strip.material = mesh.faces[f1].material;
+                mesh.faces.push_back(std::move(strip));
+            }
+        } else {
+            std::vector<u32> quad{lookup(v, f1), lookup(u, f1), lookup(u, f2), lookup(v, f2)};
+            dedupRing(quad);
+            if (quad.size() < 3) continue;
+            MeshFace strip;
+            strip.vertices = std::move(quad);
+            strip.material = mesh.faces[f1].material;
+            orient(strip.vertices, desired);
+            mesh.faces.push_back(std::move(strip));
+        }
+    }
+
+    // Vertex -> incident edges (for ordering the faces around an affected vertex).
+    std::unordered_map<u32, std::vector<u32>> vertexEdges;
+    for (u32 e = 0; e < adjacency.edges.size(); ++e) {
+        vertexEdges[adjacency.edges[e].key.a].push_back(e);
+        vertexEdges[adjacency.edges[e].key.b].push_back(e);
+    }
+
+    // Cap each affected vertex with a polygon that runs through its per-face
+    // corners in rotational order, following the bevel arc along every beveled
+    // edge so the cap shares those edges with the strips (watertight).
+    for (u32 v : affected) {
+        const std::vector<u32>& incFaces = adjacency.vertexFaces[v];
+        if (incFaces.size() < 3) continue;  // boundary / sliver: leave open
+        // Face adjacency around v, labelled by the connecting edge.
+        std::unordered_map<u32, std::vector<std::pair<u32, u32>>> fanNbr;  // face -> (other, edge)
+        bool manifold = true;
+        auto itv = vertexEdges.find(v);
+        if (itv != vertexEdges.end()) {
+            for (u32 e : itv->second) {
+                const EdgeRecord& rec = adjacency.edges[e];
+                if (rec.faces.size() != 2) {
+                    manifold = false;
+                    continue;
+                }
+                fanNbr[rec.faces[0]].push_back({rec.faces[1], e});
+                fanNbr[rec.faces[1]].push_back({rec.faces[0], e});
+            }
+        }
+        std::vector<u32> faceOrder, edgeOrder;
+        if (manifold) {
+            u32 start = incFaces[0], prev = kInvalid, cur = start;
+            std::unordered_set<u32> seen;
+            while (cur != kInvalid && !seen.count(cur)) {
+                seen.insert(cur);
+                faceOrder.push_back(cur);
+                u32 next = kInvalid, via = kInvalid;
+                for (const auto& [nf, ne] : fanNbr[cur]) {
+                    if (nf != prev) {
+                        next = nf;
+                        via = ne;
+                        break;
+                    }
+                }
+                edgeOrder.push_back(via);
+                prev = cur;
+                cur = next;
+            }
+        }
+        const bool fan = faceOrder.size() == incFaces.size();
+        if (!fan) {  // fallback: straight polygon through the face corners
+            faceOrder = incFaces;
+            edgeOrder.clear();
+        }
+        std::vector<u32> ring;
+        for (usize i = 0; i < faceOrder.size(); ++i) {
+            const u32 f = faceOrder[i];
+            ring.push_back(lookup(v, f));
+            if (i >= edgeOrder.size() || edgeOrder[i] == kInvalid) continue;
+            const u32 e = edgeOrder[i];
+            const EdgeRecord& rec = adjacency.edges[e];
+            if (!isBeveled(rec.key.a, rec.key.b)) continue;
+            auto it = arcRing.find(ringKey(e, v));
+            if (it == arcRing.end()) continue;
+            const std::vector<u32>& rv = it->second;  // faces[0] -> faces[1]
+            if (rv.size() <= 2) continue;              // flat chamfer: no intermediates
+            if (rec.faces[0] == f)
+                for (usize k = 1; k + 1 < rv.size(); ++k) ring.push_back(rv[k]);
+            else
+                for (usize k = 1; k + 1 < rv.size(); ++k) ring.push_back(rv[rv.size() - 1 - k]);
+        }
+        dedupRing(ring);
+        if (ring.size() < 3) continue;
+        Vec3 desired{0.0f, 0.0f, 0.0f};
+        for (u32 f : incFaces) desired = Add(desired, faceNormal[f]);
+        MeshFace cap;
+        cap.vertices = std::move(ring);
+        cap.material = mesh.faces[incFaces[0]].material;
+        orient(cap.vertices, Normalize(desired));
+        mesh.faces.push_back(std::move(cap));
+    }
+
+    CompactVertices(mesh);
+    mesh.Cleanup();
     mesh.Touch();
     return true;
 }

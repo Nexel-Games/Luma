@@ -134,11 +134,29 @@ sync. `EditorScreen::ProMeshPlaceDrop` emplaces a `MeshColliderComponent` on eve
 placed primitive. Tests: `[crxsh][convex]` kernel (cube rests on floor, raycast),
 `[crxsh][integration][meshcollider]` (ProMesh box drops and rests). Variant
 `ShapeData` append is backward-compatible (existing physics suites green).
-Partial/Missing: remaining advanced generator behaviors not yet built (Sphere
-hemisphere, Torus arc); dedicated bounding-box dimension handles (resize
-currently via the Scale gizmo); convex collider raycast is AABB-approximate;
-non-convex primitives (stairs/arch) collide as their convex hull. Not yet
-visually verified in a running editor.
+**Sphere hemisphere + Torus arc**: Sphere reuses `angularRange` as a polar sweep
+(180 = full, 90 = hemisphere; a flat cap seals any partial sweep). Torus reuses
+`angularRange` as the major sweep (360 = full loop, less = a capped arc / curved
+tube); default set to 360. Panel: "Arc" deg fields. Tests: `[promesh]` "Sphere
+polar sweep makes a sealed hemisphere" and "Torus arc sweeps part of the ring and
+caps its ends" (both watertight — 0 boundary edges). This completes the approved
+advanced-generator list.
+**Compound decomposition — 2026-12-07**: `BuildMeshColliderShape`
+(`PhysicsSceneSystem.cpp`) splits the mesh into connected components (union-find
+over vertices joined through shared faces) and builds one `ConvexShape` per
+component, assembled into a kernel `CompoundShape` when there is more than one
+(single component → a lone hull). Disjoint pieces — open stair treads, window
+mullion bars, door jambs, arch legs — now collide as their own solids with the
+gaps between them left open, instead of one merged hull that fills the gaps. A
+mesh with no face connectivity falls back to a single all-vertex hull. Tests:
+`[crxsh][integration][meshcollider]` "a two-piece mesh collider keeps its gap
+open" (a ball dropped down the gap between two separate boxes falls through to the
+floor rather than resting on a merged hull) plus the existing single-box drop.
+Partial/Missing: dedicated bounding-box dimension handles (resize currently via
+the Scale gizmo); convex collider raycast is AABB-approximate; a single concave
+component still collides as its convex hull (decomposition is per connected
+component, not convex decomposition of one shell). Not yet visually verified in a
+running editor.
 
 ### Phase 03 — Selection
 
@@ -146,11 +164,12 @@ visually verified in a running editor.
 |---|---|---|---|
 | PM-03-01 | Object / Vertex / Edge / Face selection modes | Done | `SelectionMode`, panel palette |
 | PM-03-02 | Selection conversions (faces<->vertices<->edges) | Done | `Operations`; conversion test |
-| PM-03-03 | Grow / shrink vertex selection | Done | `GrowVertices`/`ShrinkVertices`; test |
+| PM-03-03 | Grow / shrink selection (vertex, edge, face) | Done | `GrowVertices`/`ShrinkVertices` + `GrowFaces`/`ShrinkFaces`/`GrowEdges`/`ShrinkEdges`; selection-strip Grow/Shrink buttons + viewport right-click menu; `[promesh]` grow/shrink tests |
 | PM-03-04 | Viewport picking (ray hit face, nearest vertex/edge on hit face) | Done | `RaycastMesh`; pick path in `EditorScreen::ProMeshPick` |
 | PM-03-05 | Additive (Shift) and toggle pick | Done | Viewport routes `additive`; `ProMeshPick` |
 | PM-03-06 | Select All / Clear Selection | Done | Panel buttons |
-| PM-03-07 | Marquee / rectangle drag selection | Missing | Only click picking |
+| PM-03-07 | Marquee / rectangle drag selection | Done | Viewport left-drag box-select in ProMesh mode (`ProMeshBoxSelect` projects verts/edge-mids/face-centres to NDC; Shift adds, Ctrl removes, Alt still orbits). Rectangle overlay drawn during the drag |
+| PM-03-09 | Region select: Linked / Inner / face loop along axis | Done | `SelectLinkedFaces`, `SelectInnerFaces`, `SelectFaceLoop` (X/Y/Z); selection-strip Linked/Inner buttons + viewport right-click context menu (`BuildProMeshSelectMenu`); `[promesh]` linked/inner/loop tests |
 | PM-03-08 | Element highlight in viewport | Done | `BuildProMeshOverlays` (selected edges/vertices/face loops) |
 
 ### Phase 04 — Geometry transforms
@@ -179,7 +198,7 @@ visually verified in a running editor.
 | PM-05-09 | Fill holes | Done | `FillHoles` |
 | PM-05-10 | Flip / recalculate normals | Done | `FlipNormals`, `RecalculateNormals` |
 | PM-05-11 | Mesh cleanup operation | Done | `CleanupMesh`; degenerate-face test |
-| PM-05-12 | Bevel edges | Missing | Deliberately not declared; no placeholder API |
+| PM-05-12 | Bevel edges | Done | `BevelEdges` (chamfer strips + corner caps, watertight on a closed manifold); Model-category **Bevel** tool (Amount), Edge/Face/Vertex/Object selection. Tests: `[promesh]` "Bevel turns every cube edge into a watertight chamfer" (26 faces / 24 verts, 0 boundary edges), single-edge watertight, amount validation. Single-segment (flat) chamfer only — no rounded multi-segment profile yet |
 | PM-05-13 | Loop cut / edge loops | Missing | Deliberately not declared |
 | PM-05-14 | Bridge, chamfer, boolean, mirror, array modifiers | Missing | Not started |
 | PM-05-15 | Interactive viewport preview with confirm/cancel for tools | Missing | Tools apply on Apply with numeric parameters (still validated + undoable) |
@@ -226,7 +245,7 @@ Topology-changing operations clear the element selection because indices move.
 
 | ID | Item | Status | Evidence / notes |
 |---|---|---|---|
-| PM-09-01 | Collision generation from ProMesh geometry | Missing | Not started |
+| PM-09-01 | Collision generation from ProMesh geometry | Partial | Auto convex-hull `MeshColliderComponent`, decomposed into a compound of per-connected-component hulls at play begin (see Phase 02 collider notes). No per-shell convex decomposition of a single concave component yet |
 | PM-09-02 | Navigation contribution | Missing | Not started |
 | PM-09-03 | Shipping path: convert to a static mesh asset | Done | `ProMeshConvertToStaticMesh` |
 
@@ -273,11 +292,12 @@ scripted editor run is recorded.
 
 ## Known limitations (must not be advertised as done)
 
-- No bevel, loop cut, bridge, boolean, mirror or array tools.
+- Edge bevel is a single-segment (flat) chamfer; no rounded multi-segment
+  profile. No loop cut, bridge, boolean, mirror or array tools.
 - Tool application is parameter-driven ("Apply"), not an interactive viewport
   preview with confirm/cancel (validation + undo are implemented).
-- No marquee selection, no numeric transform entry, no local-orientation/pivot
-  switching for geometry transforms.
+- No numeric transform entry, no local-orientation/pivot switching for geometry
+  transforms. (Marquee box-select and region/loop selection are implemented.)
 - UV tooling is limited to box projection (plus an unwired transform helper).
 - Material slots store virtual paths typed by hand; no asset picker yet.
 - No collision/navigation generation from ProMesh geometry.
