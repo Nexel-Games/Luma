@@ -119,6 +119,12 @@ void ProjectBrowser::CreateFromInputs(BrowserResult& result) {
     desc.name = m_name;
     desc.parentDirectory = m_directory;
     desc.gameTemplate = m_template;
+    desc.generateContent = m_starterContent;
+    // Seed from the selected template's shipped content (folder name == the
+    // template's ToString value, e.g. "ThirdPerson"). Empty root -> bare project.
+    if (!m_templateContentRoot.empty()) {
+        desc.templateContentDir = m_templateContentRoot / ToString(m_template);
+    }
     std::string err;
     if (auto project = Project::Create(desc, &err)) {
         RegisterOpened(project->ProjectFile());

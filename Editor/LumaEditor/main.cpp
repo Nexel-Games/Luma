@@ -441,6 +441,16 @@ int main(int argc, char** argv) {
         }
     }
 
+    // Shipped template content root (<editorContent>/Editor/Templates): resolved
+    // engine-relative so creating a project copies the selected template's scene
+    // and gameplay assets, from the build tree or a packaged install alike.
+    if (auto& vfs = Luma::VFS::VFS::Global(); vfs.IsMounted(Luma::VFS::Root::Content)) {
+        if (auto templatesRoot =
+                vfs.TryResolve(Luma::VFS::Path(Luma::VFS::Root::Content, "Editor/Templates"))) {
+            browser.SetTemplateContentRoot(*templatesRoot);
+        }
+    }
+
     // Editor toolbar icons.
     auto loadIcon = [&](const char* file) -> TextureHandle {
         std::string path = FindEditorAsset(file);

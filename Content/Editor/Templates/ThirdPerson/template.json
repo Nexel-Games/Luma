@@ -1,0 +1,6 @@
+{
+  "templateVersion": 1,
+  "displayName": "Third Person",
+  "description": "A third-person character scaffold: skeletal mesh, Character Controller, Animation Blueprint and a follow camera.",
+  "startupScene": "Assets/Scenes/ThirdPerson.lscene"
+}

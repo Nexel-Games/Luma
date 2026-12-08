@@ -1,0 +1,89 @@
+{
+  "version": 1,
+  "entities": [
+    {
+      "components": {
+        "Name": { "name": "Environment" },
+        "Transform": {
+          "position": [0, 0, 0],
+          "rotationEuler": [0, 0, 0],
+          "scale": [1, 1, 1]
+        },
+        "Environment": {
+          "skyEnabled": true,
+          "skyIntensity": 1,
+          "exposure": 2.4,
+          "iblIntensity": 1
+        }
+      }
+    },
+    {
+      "components": {
+        "Name": { "name": "Directional Light" },
+        "Transform": {
+          "position": [0, 8, 4],
+          "rotationEuler": [46, 35, 0],
+          "scale": [1, 1, 1]
+        },
+        "Light": {
+          "type": 0,
+          "color": [1, 0.96, 0.9],
+          "intensity": 3,
+          "castShadows": true,
+          "shadowDistance": 80,
+          "cascadeCount": 4
+        }
+      }
+    },
+    {
+      "components": {
+        "Name": { "name": "Ground" },
+        "Transform": {
+          "position": [0, 0, 0],
+          "rotationEuler": [0, 0, 0],
+          "scale": [40, 1, 40]
+        },
+        "MeshRenderer": { "primitive": 1 },
+        "BoxCollider": {}
+      }
+    },
+    {
+      "components": {
+        "Name": { "name": "Block A" },
+        "Transform": {
+          "position": [3, 1, 6],
+          "rotationEuler": [0, 20, 0],
+          "scale": [2, 2, 2]
+        },
+        "MeshRenderer": { "primitive": 0 },
+        "BoxCollider": {}
+      }
+    },
+    {
+      "components": {
+        "Name": { "name": "Block B" },
+        "Transform": {
+          "position": [-4, 0.75, 9],
+          "rotationEuler": [0, -15, 0],
+          "scale": [1.5, 1.5, 1.5]
+        },
+        "MeshRenderer": { "primitive": 0 },
+        "BoxCollider": {}
+      }
+    },
+    {
+      "components": {
+        "Name": { "name": "First Person Camera" },
+        "Transform": {
+          "position": [0, 1.7, 0],
+          "rotationEuler": [0, 0, 0],
+          "scale": [1, 1, 1]
+        },
+        "Camera": {
+          "primary": true,
+          "fovYDegrees": 75
+        }
+      }
+    }
+  ]
+}
