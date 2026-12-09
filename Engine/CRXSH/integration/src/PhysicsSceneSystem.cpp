@@ -469,6 +469,27 @@ void PhysicsSceneSystem::OnPlayBegin(Scene& scene) {
             std::make_unique<CRXSH::Gameplay::KinematicCharacterController>(d));
     }
 
+    // The engine CharacterController also runs as a kinematic capsule when it opts
+    // into physics (so it gains collision + gravity). The dedicated physics
+    // controller takes precedence if both are present.
+    for (auto [e, cc, tc] : reg.view<CharacterControllerComponent, TransformComponent>().each()) {
+        if (!cc.usePhysics) continue;
+        if (reg.all_of<PhysicsCharacterControllerComponent>(e)) continue;
+        CRXSH::Gameplay::CharacterControllerDesc d;
+        d.position = CRXSH::EngineBridge::ToKernel(tc.position);
+        d.height = cc.capsuleHeight;
+        d.radius = cc.capsuleRadius;
+        d.stepOffset = cc.stepOffset;
+        d.slopeLimitDegrees = cc.slopeLimitDeg;
+        d.walkSpeed = cc.moveSpeed;
+        d.jumpSpeed = cc.jumpSpeed;
+        d.airControl = cc.airControl;
+        session->characters.emplace(
+            static_cast<std::uint32_t>(e),
+            std::make_unique<CRXSH::Gameplay::KinematicCharacterController>(d));
+        cc.physicsGoverned = true;  // the simple mover now defers position to us
+    }
+
     // Vehicles (chassis = the entity's own dynamic rigid body; built last so the
     // chassis body already exists).
     for (auto [e, vc] : reg.view<VehicleComponent>().each()) {
@@ -609,12 +630,22 @@ void PhysicsSceneSystem::FixedUpdate(Scene& scene, f64 dt) {
     for (auto& [raw, controller] : session->characters) {
         const entt::entity e{raw};
         if (!reg.valid(e)) continue;
-        auto* cc = reg.try_get<PhysicsCharacterControllerComponent>(e);
         auto* tc = reg.try_get<TransformComponent>(e);
-        if (!cc || !tc) continue;
-        controller->update(static_cast<CRXSH::Real>(dt), CRXSH::EngineBridge::ToKernel(cc->moveInput),
-                           cc->jumpRequested, *session->world);
-        cc->jumpRequested = false;  // edge-triggered
+        if (!tc) continue;
+        if (auto* pc = reg.try_get<PhysicsCharacterControllerComponent>(e)) {
+            controller->update(static_cast<CRXSH::Real>(dt),
+                               CRXSH::EngineBridge::ToKernel(pc->moveInput), pc->jumpRequested,
+                               *session->world);
+            pc->jumpRequested = false;  // edge-triggered
+        } else if (auto* cc = reg.try_get<CharacterControllerComponent>(e)) {
+            controller->update(static_cast<CRXSH::Real>(dt),
+                               CRXSH::EngineBridge::ToKernel(cc->desiredMove), cc->jumpRequested,
+                               *session->world);
+            cc->jumpRequested = false;  // edge-triggered
+            cc->grounded = controller->isGrounded();
+        } else {
+            continue;
+        }
         tc->position = CRXSH::EngineBridge::ToEngine(controller->getPosition());
     }
 }

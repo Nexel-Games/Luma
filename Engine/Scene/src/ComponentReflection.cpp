@@ -205,6 +205,20 @@ const TypeInfo<CharacterControllerComponent>& GetTypeInfo<CharacterControllerCom
             .Category("Animation").DisplayName("Speed Parameter");
         b.Property("movingParameter", &CharacterControllerComponent::movingParameter)
             .Category("Animation").DisplayName("Moving Parameter");
+        b.Property("usePhysics", &CharacterControllerComponent::usePhysics)
+            .Category("Physics").DisplayName("Use Physics");
+        b.Property("capsuleHeight", &CharacterControllerComponent::capsuleHeight)
+            .Category("Physics").DisplayName("Capsule Height").Range(0.1, 5.0);
+        b.Property("capsuleRadius", &CharacterControllerComponent::capsuleRadius)
+            .Category("Physics").DisplayName("Capsule Radius").Range(0.05, 2.0);
+        b.Property("stepOffset", &CharacterControllerComponent::stepOffset)
+            .Category("Physics").DisplayName("Step Offset").Range(0.0, 2.0);
+        b.Property("slopeLimitDeg", &CharacterControllerComponent::slopeLimitDeg)
+            .Category("Physics").DisplayName("Slope Limit").Range(0.0, 89.0);
+        b.Property("jumpSpeed", &CharacterControllerComponent::jumpSpeed)
+            .Category("Physics").DisplayName("Jump Speed").Range(0.0, 20.0);
+        b.Property("airControl", &CharacterControllerComponent::airControl)
+            .Category("Physics").DisplayName("Air Control").Range(0.0, 1.0);
         return b.Build();
     }();
     return info;

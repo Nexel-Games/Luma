@@ -98,8 +98,15 @@ public:
             const Math::Vec3 wr = haveCamera ? camRight : Math::Vec3{1.0f, 0.0f, 0.0f};
             const Math::Vec3 move{wr.x * right + wf.x * forward, 0.0f,
                                   wr.z * right + wf.z * forward};
-            transform.position.x += move.x * controller.moveSpeed * static_cast<f32>(seconds);
-            transform.position.z += move.z * controller.moveSpeed * static_cast<f32>(seconds);
+            // Publish the world-space move direction for this step. When a physics
+            // system governs this capsule it consumes desiredMove (applying gravity
+            // and collision) and owns the position; otherwise the simple mover
+            // integrates the transform directly, as before (no collision).
+            controller.desiredMove = move;
+            if (!controller.physicsGoverned) {
+                transform.position.x += move.x * controller.moveSpeed * static_cast<f32>(seconds);
+                transform.position.z += move.z * controller.moveSpeed * static_cast<f32>(seconds);
+            }
             // Face the movement direction (same convention as before, applied to
             // the resolved world-space move vector).
             if (magnitude > 0.0001f)
