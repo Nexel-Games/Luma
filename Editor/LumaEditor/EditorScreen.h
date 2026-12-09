@@ -358,6 +358,9 @@ private:
     Entity ProMeshTarget() const;
     // True when the ProMesh plugin is enabled in the current project.
     bool ProMeshEnabled() const;
+    // True when the ProMesh editor window is the active viewport: its viewport
+    // does sub-element editing, the Home viewport stays normal actor selection.
+    bool InProMeshEditor() const;
     // Recomputes the panel's stats from the target mesh + selection.
     void RefreshProMeshPanel();
     void CreateProMeshPrimitive(ProMesh::PrimitiveKind kind, const ProMesh::PrimitiveParams& params);

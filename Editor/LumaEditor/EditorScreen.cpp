@@ -15,6 +15,7 @@
 #include "Luma/Input/Engine/InputComponent.h"
 #include "Luma/Input/Engine/InputSceneSystem.h"
 #include "Luma/Input/Asset/InputAssetTemplates.h"
+#include "Luma/Input/Serialization/InputAssetSerializer.h"
 
 #include <atomic>
 #include <algorithm>
@@ -3112,6 +3113,12 @@ bool EditorScreen::ProMeshEnabled() const {
     return status && status->enabledInProject;
 }
 
+bool EditorScreen::InProMeshEditor() const {
+    // The ProMesh editor is its own docked window (like Rig Builder), not a level
+    // mode: its viewport is active only while that tab is the one on screen.
+    return m_windows.ActiveTab() == "promesh-window" && !m_runner.PlayScene();
+}
+
 void EditorScreen::OpenProMeshWindow() {
     // ProMesh is a plugin, off by default: ignore any stale entry point if the
     // plugin is disabled (the Tools-menu entry only exists while it is enabled).
@@ -3120,13 +3127,14 @@ void EditorScreen::OpenProMeshWindow() {
         return;
     }
     const std::string id = "promesh-window";
-    // Entering ProMesh mode drives the shared viewport's picking / gizmo against
-    // the editable geometry and sets up the modelling target + overlays.
-    SetLevelMode(LevelMode::ProMesh);
     if (m_windows.Has(id)) {
         m_windows.Focus(id);
         return;
     }
+    // ProMesh is its own window, not a viewport mode: opening it must not flip the
+    // toolbar out of Selection. Set up the modelling target + overlays directly;
+    // InProMeshEditor() (the window being the active tab) drives the viewport.
+    EnterProMeshMode();
 
     // Every panel body draws an existing editor panel through the shared panel
     // context, so the workspace operates on the live scene. The viewport is the
@@ -3162,9 +3170,7 @@ void EditorScreen::OpenProMeshWindow() {
     desc.icon = m_icons.tabViewport;
     desc.draw = [this](Slate::Context& ui, const Rect& area) { m_proMeshWindow.Draw(ui, area); };
     desc.requestClose = [] { return true; };
-    desc.onClosed = [this] {
-        if (m_levelMode == LevelMode::ProMesh) SetLevelMode(LevelMode::Selection);
-    };
+    desc.onClosed = [this] { ExitProMeshMode(); };
     m_windows.Open(std::move(desc), m_windowWorkArea);
     m_windows.Dock(id);  // start as the active docked workspace, not floating
 }
@@ -4095,7 +4101,7 @@ Editor::Panels::PanelContext EditorScreen::BuildPanelContext() {
 
     // ProMesh mode: the viewport picks geometry and drives the gizmo against
     // the editable selection instead of the actor transform.
-    ctx.proMeshMode = m_levelMode == LevelMode::ProMesh && !m_runner.PlayScene();
+    ctx.proMeshMode = InProMeshEditor();
     {
         const Entity target = ProMeshTarget();
         ctx.proMeshHasTarget = target != kNullEntity;
@@ -4284,6 +4290,26 @@ Editor::Panels::PanelContext EditorScreen::BuildPanelContext() {
             if (auto path = m_assetPaths.ToVirtual(asset->packagePath)) out.push_back(*path);
         }
         std::sort(out.begin(), out.end());
+        return out;
+    };
+    ctx.listInputAssets = [this] {
+        // Input Action assets have no dedicated AssetType, so filter by extension.
+        std::vector<std::string> out;
+        for (const AssetData* asset : m_assetRegistry.FilterByName("")) {
+            if (asset->packagePath.extension() != ".linput") continue;
+            if (auto path = m_assetPaths.ToVirtual(asset->packagePath)) out.push_back(*path);
+        }
+        std::sort(out.begin(), out.end());
+        return out;
+    };
+    ctx.listActionMaps = [this](const std::string& inputAsset) {
+        std::vector<std::string> out;
+        if (inputAsset.empty()) return out;
+        auto file = m_assetPaths.ToFile(inputAsset, {"linput"});
+        if (!file) return out;
+        Input::LoadResult loaded = Input::LoadFromFile(*file);
+        if (!loaded.ok) return out;
+        for (const Input::ActionMap& map : loaded.asset.maps) out.push_back(map.name);
         return out;
     };
     ctx.meshSections = [this](Entity e) {
@@ -4883,9 +4909,7 @@ void EditorScreen::DrawNewLandscapePreview() {
 
 void EditorScreen::SetLevelMode(LevelMode mode) {
     if (m_levelMode == mode) return;
-    if (m_levelMode == LevelMode::ProMesh) ExitProMeshMode();
     m_levelMode = mode;
-    if (mode == LevelMode::ProMesh) EnterProMeshMode();
 }
 
 void EditorScreen::EnterProMeshMode() {
@@ -5708,7 +5732,11 @@ void EditorScreen::ProMeshPick(const Math::Vec3& origin, const Math::Vec3& dir, 
             m_proMeshTarget = picked;
             SelectOnly(picked);
         } else if (!additive) {
+            // Clicking empty space deselects: drop the sub-selection and the active
+            // mesh so nothing stays highlighted.
             m_proMeshSelection.Clear();
+            m_proMeshTarget = kNullEntity;
+            SelectOnly(kNullEntity);
         }
         RefreshProMeshPanel();
         return;
@@ -6320,7 +6348,7 @@ SceneView EditorScreen::BuildSceneView() {
         // ProMesh: the gizmo sits on the selected element, not the actor origin,
         // so size it by the eye-to-pivot distance. Zooming onto a face then keeps
         // the gizmo a comfortable on-screen size instead of overflowing the view.
-        if (m_levelMode == LevelMode::ProMesh) {
+        if (InProMeshEditor()) {
             const Entity pmTarget = ProMeshTarget();
             if (pmTarget != kNullEntity &&
                 ActiveScene().Registry().all_of<TransformComponent, ProMeshComponent>(pmTarget)) {
@@ -7225,7 +7253,7 @@ SceneView EditorScreen::BuildSceneView() {
                                            manage && m_landscapePanel.ShowProxyGrid(), selecting);
         }
     }
-    const bool proMeshMode = m_levelMode == LevelMode::ProMesh && !m_runner.PlayScene();
+    const bool proMeshMode = InProMeshEditor();
     if (proMeshMode) BuildProMeshOverlays();
     // Editor authoring overlays (transform gizmo, camera/light frustums) belong
     // to the edit view only: during Play the viewport shows the game camera, so
@@ -8892,13 +8920,10 @@ void EditorScreen::Draw(Slate::Context& ui, f32 width, f32 height) {
                "Generate Navigation\nBuild the current scene's navigation preview and show it in the viewport.");
     const Rect modeR{198.0f, top + 4.0f, 154.0f, 27.0f};
     const u64 modeId = Slate::Context::ID("toolbar.levelmode");
-    const char* modeLabel = m_levelMode == LevelMode::Selection   ? "Selection Mode"
-                            : m_levelMode == LevelMode::Landscape ? "Landscape Mode"
-                                                                  : "ProMesh Mode";
+    const char* modeLabel = m_levelMode == LevelMode::Landscape ? "Landscape Mode" : "Selection Mode";
     const bool modeOpen = ui.IsMenuOpen(modeId);
-    const Slate::Icon modeIcon = m_levelMode == LevelMode::Selection   ? Slate::Icon::UseSelected
-                                 : m_levelMode == LevelMode::Landscape ? Slate::Icon::Plane
-                                                                       : Slate::Icon::Cube;
+    const Slate::Icon modeIcon =
+        m_levelMode == LevelMode::Landscape ? Slate::Icon::Plane : Slate::Icon::UseSelected;
     if (ui.IconTextButton(modeId, modeR, modeIcon, modeLabel, t.textDim, modeOpen, 15.0f)) {
         Slate::MenuBuilder modeMenu;
         modeMenu.BeginSection("Editor Mode");
@@ -8922,7 +8947,7 @@ void EditorScreen::Draw(Slate::Context& ui, f32 width, f32 height) {
     Slate::DrawIcon(ui, {modeR.Right() - 20.0f, modeR.y + 7.0f, 13.0f, 13.0f},
                     modeOpen ? Slate::Icon::ChevronUp : Slate::Icon::ChevronDown, t.textDim);
     ui.Tooltip(Slate::Context::ID("tip.levelmode"), modeR,
-               "Switch between actor selection, terrain editing and ProMesh modelling.");
+               "Switch between actor selection and terrain editing.");
     const Rect playR{width / 2 - 46, top + 3.0f, 30, 28};
     const Rect pauseR{width / 2 - 14, top + 3.0f, 30, 28};
     const Rect stopR{width / 2 + 18, top + 3.0f, 30, 28};
@@ -9089,7 +9114,17 @@ Entity EditorScreen::PickEntity(const Math::Vec3& origin, const Math::Vec3& dir)
         const auto& tf = view.get<const TransformComponent>(e);
         f32 tEnter = 0.0f, tExit = 0.0f;
         bool hit = false;
-        if (const auto* mr = reg.try_get<MeshRendererComponent>(e)) {
+        if (const auto* pm = reg.try_get<ProMeshComponent>(e)) {
+            // ProMesh actors carry no MeshRenderer; pick against the real mesh so
+            // a click lands on the geometry instead of a tiny origin sphere (which
+            // let the ground plane win every click).
+            ProMesh::MeshRayHit mh;
+            if (ProMesh::RaycastMesh(pm->mesh, tf.Matrix(), origin, dir, mh) && mh.t >= 0.0f) {
+                tEnter = mh.t;
+                tExit = mh.t;
+                hit = true;
+            }
+        } else if (const auto* mr = reg.try_get<MeshRendererComponent>(e)) {
             // Local-space bounds, tested against the ray in local space (the
             // unnormalized local direction keeps t in world ray units).
             Vec3 lo{-0.5f, -0.5f, -0.5f}, hi{0.5f, 0.5f, 0.5f};
@@ -9845,7 +9880,7 @@ void EditorScreen::BeginPropertyEditFrame() {
     m_propFrameCaptured = false;
     // Only track while editing a scene selection (not in Landscape mode, which
     // has its own undo) and not while an undo/redo is being applied.
-    if (m_history.Applying() || m_levelMode != LevelMode::Selection) return;
+    if (m_history.Applying() || m_levelMode != LevelMode::Selection || InProMeshEditor()) return;
     if (m_selection.empty() && !ActiveScene().IsValid(m_selected)) return;
     m_propFrameBefore = CapturePropertySnapshot();
     m_propFrameCaptured = true;
