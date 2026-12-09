@@ -282,6 +282,10 @@ struct PanelContext {
     std::function<std::vector<std::string>()> listAnimationBlueprints;
     // Virtual paths of every XGraph Blueprint asset.
     std::function<std::vector<std::string>()> listXGraphs;
+    // Virtual paths of every Input Action asset (.linput).
+    std::function<std::vector<std::string>()> listInputAssets;
+    // Action-map names inside an Input Action asset (empty path or unknown -> {}).
+    std::function<std::vector<std::string>(const std::string& inputAssetPath)> listActionMaps;
     // Resolves a skeleton virtual path to its associated preview skeletal mesh.
     std::function<std::string(const std::string& skeletonPath)> previewMeshForSkeleton;
     // Resolves a virtual asset path to its on-disk package file.
