@@ -52,6 +52,17 @@ using namespace Luma;
 
 namespace {
 
+// True while the running game has captured the mouse (Play + a graph that asked
+// for it). The editor UI then ignores mouse motion/buttons so the hidden cursor
+// never highlights the editor behind the game.
+bool g_gameMouseCaptured = false;
+
+// True while the game viewport holds input focus during Play. Clicking the
+// viewport focuses it (the game reads the mouse and can capture); pressing Esc or
+// clicking any other panel unfocuses it, so the mouse drives the editor, not the
+// camera, until the viewport is clicked again.
+bool g_gameViewportFocused = false;
+
 // Resolves an editor asset (e.g. "Fonts/Inter-Regular.ttf") through the VFS
 // using the Content root. Returns the absolute filesystem path or an empty
 // string if the asset doesn't exist.
@@ -87,26 +98,36 @@ void FeedEvent(Slate::Context& ui, Event& e, bool& running, EditorScreen* editor
     });
     // While a game is playing, mirror raw input into the runtime input state so
     // gameplay (the controller, plugin systems) can read it. The editor UI still
-    // receives every event too, so Stop / menus keep working during Play.
+    // receives keys (so Stop / menus keep working), but while the game has
+    // captured the mouse the editor UI ignores mouse motion/buttons — the pointer
+    // belongs entirely to the game, so nothing highlights behind the hidden cursor.
     const bool toGame = editor != nullptr && editor->IsPlaying();
+    const bool toUiMouse = !g_gameMouseCaptured;
+    // The game reads the mouse (camera / look) only while the viewport is focused.
+    const bool toGameMouse = toGame && g_gameViewportFocused;
     d.Dispatch<MouseMovedEvent>([&](MouseMovedEvent& m) {
-        ui.OnMouseMove(m.X(), m.Y());
-        if (toGame) Input::Runtime().OnMouseMove(m.X(), m.Y());
+        if (toUiMouse) ui.OnMouseMove(m.X(), m.Y());
+        if (toGameMouse) Input::Runtime().OnMouseMove(m.X(), m.Y());
         return false;
     });
     d.Dispatch<MouseButtonPressedEvent>([&](MouseButtonPressedEvent& m) {
-        ui.OnMouseButton(m.Button(), true);
-        if (toGame) Input::Runtime().OnMouseButton(m.Button(), true);
+        if (toUiMouse) ui.OnMouseButton(m.Button(), true);
+        if (toGameMouse) Input::Runtime().OnMouseButton(m.Button(), true);
+        // During Play, a left click focuses the viewport (so the game takes the
+        // mouse and may re-capture) or unfocuses it when it lands on any other
+        // panel. ui.mouse() and the viewport rect are both in Slate coordinates.
+        if (toGame && m.Button() == 0 && editor != nullptr)
+            g_gameViewportFocused = editor->ViewportRect().Contains(ui.mouse());
         return false;
     });
     d.Dispatch<MouseButtonReleasedEvent>([&](MouseButtonReleasedEvent& m) {
-        ui.OnMouseButton(m.Button(), false);
-        if (toGame) Input::Runtime().OnMouseButton(m.Button(), false);
+        if (toUiMouse) ui.OnMouseButton(m.Button(), false);
+        if (toGameMouse) Input::Runtime().OnMouseButton(m.Button(), false);
         return false;
     });
     d.Dispatch<MouseScrolledEvent>([&](MouseScrolledEvent& m) {
-        ui.OnScroll(m.OffsetY());
-        if (toGame) Input::Runtime().OnScroll(m.OffsetY());
+        if (toUiMouse) ui.OnScroll(m.OffsetY());
+        if (toGameMouse) Input::Runtime().OnScroll(m.OffsetY());
         return false;
     });
     d.Dispatch<KeyTypedEvent>([&](KeyTypedEvent& k) {
@@ -629,9 +650,10 @@ int main(int argc, char** argv) {
     std::optional<u64> canvasCameraSignature;
     i64 benchmarkFrame = 0;
     int exitCode = 0;
-    // Play-in-Editor mouse capture: Esc (or losing focus) releases a graph's
-    // cursor capture so the editor UI is never trapped and Stop stays reachable.
-    bool cursorEscaped = false;
+    // Play-in-Editor viewport focus: the viewport grabs input focus on Play and on
+    // a click inside it; Esc or a click on another panel drops focus so the mouse
+    // drives the editor, not the game.
+    bool wasPlaying = false;
     while (running && !window->ShouldClose()) {
         // Frame pacing first, so the wait counts in the frame time but not in
         // the CPU time. The browser relies on VSync instead.
@@ -705,14 +727,18 @@ int main(int argc, char** argv) {
                     if (editor->IsPlaying()) Input::Runtime().OnKey(static_cast<i32>(key), true);
                 editor->TickSimulation(dt.Seconds());
 
-                // Track the Esc-to-release latch for Play mouse capture. The
-                // capture itself is applied at the single pointer-lock decision
-                // below (shared with spin-box scrubbing), so the two never fight.
-                if (!editor->IsPlaying()) {
-                    cursorEscaped = false;
-                } else if (Input::Runtime().KeyPressed(Input::Key::Escape)) {
-                    cursorEscaped = true;
+                // Viewport focus for Play: focus on the first play frame; Esc drops
+                // focus. Clicks in/out of the viewport are handled in FeedEvent.
+                // (KeyDown, not KeyPressed: the frame's NewFrame already consumed the
+                // press edge before we get here.)
+                const bool playingNow = editor->IsPlaying();
+                if (!playingNow) {
+                    g_gameViewportFocused = false;
+                } else {
+                    if (!wasPlaying) g_gameViewportFocused = true;
+                    if (Input::Runtime().KeyDown(Input::Key::Escape)) g_gameViewportFocused = false;
                 }
+                wasPlaying = playingNow;
             }
             Slate::Rect vp = editor->ViewportRect();
             if (vp.w > 4.0f && vp.h > 4.0f) {
@@ -908,6 +934,7 @@ int main(int argc, char** argv) {
             window->SetPointerLocked(false);
             window->SetCursorPosition(restore->x, restore->y);
             ui.WarpMouse(restore->x, restore->y);
+            g_gameMouseCaptured = false;
         } else {
             // One pointer-lock decision per frame: a spin-box scrub (UI) OR a
             // running game's gameplay-requested mouse capture. The game only
@@ -915,8 +942,11 @@ int main(int argc, char** argv) {
             // released it, so editing is never trapped.
             const bool playCapture = editor && editor->IsPlaying() &&
                                      window->IsFocused() && !window->IsMinimized() &&
-                                     !cursorEscaped && Input::DesiredCursor().pointerLocked;
+                                     g_gameViewportFocused && Input::DesiredCursor().pointerLocked;
             window->SetPointerLocked(ui.PointerLockRequested() || playCapture);
+            // Tell the event pump to withhold the mouse from the editor UI while
+            // the game owns it (read next frame by FeedEvent).
+            g_gameMouseCaptured = playCapture;
         }
 
         if (!screenshotPath.empty() && frameCount == kCaptureFrame) {
