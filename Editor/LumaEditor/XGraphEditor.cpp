@@ -605,27 +605,13 @@ void XGraphEditor::DrawNodeDetails(Slate::Context& ui, const Slate::Rect& body, 
     }
     y += 26.0f;
 
-    ui.LabelIn({body.x + 2.0f, y, body.w - 6.0f, 16.0f}, node->nodeTypeId, theme.textDim);
-    y += 18.0f;
-
-    if (def) {
-        if (!def->description.empty()) {
-            ui.LabelIn({body.x + 2.0f, y, body.w - 6.0f, 16.0f}, def->description,
-                       theme.textDisabled);
-            y += 18.0f;
-        }
-        const bool bound = XGraph::NodeRegistry::Default().FindRuntimeBinding(
-                               node->nodeTypeId) != nullptr;
-        ui.LabelIn({body.x + 2.0f, y, body.w - 6.0f, 16.0f},
-                   std::string("Availability: ") + XGraph::ToString(def->availability),
-                   def->availability == XGraph::ImplementationStatus::ApiPending
-                       ? theme.warning
-                       : theme.textDim);
-        y += 18.0f;
-        ui.LabelIn({body.x + 2.0f, y, body.w - 6.0f, 16.0f},
-                   bound ? "Runtime handler: bound" : "Runtime handler: none",
-                   bound ? theme.success : theme.warning);
-        y += 20.0f;
+    // A comment box is just its text (what shows on the block); none of the node
+    // metadata applies, so stop here — the title field above renames it.
+    if (node->nodeTypeId == kCommentId) {
+        ui.LabelIn({body.x + 2.0f, y, body.w - 6.0f, 15.0f},
+                   "The title above is the comment's text.", theme.textDisabled);
+        y += 17.0f;
+        return;
     }
 
     if (const std::string* error = m_model.FindNodeError(m_model.ActiveGraphId(),
@@ -773,6 +759,32 @@ void XGraphEditor::DrawNodeDetails(Slate::Context& ui, const Slate::Rect& body, 
     };
     drawPins("INPUTS", node->inputs);
     drawPins("OUTPUTS", node->outputs);
+
+    // Footer: the technical details, kept small and muted at the very bottom so the
+    // top of the panel stays clean and readable.
+    if (def) {
+        y += 10.0f;
+        ui.Panel({body.x + 2.0f, y, body.w - 4.0f, 1.0f}, theme.separator);
+        y += 7.0f;
+        ui.LabelIn({body.x + 2.0f, y, body.w - 6.0f, 15.0f}, node->nodeTypeId, theme.textDisabled);
+        y += 16.0f;
+        if (!def->description.empty()) {
+            ui.LabelIn({body.x + 2.0f, y, body.w - 6.0f, 15.0f}, def->description,
+                       theme.textDisabled);
+            y += 16.0f;
+        }
+        const bool bound =
+            XGraph::NodeRegistry::Default().FindRuntimeBinding(node->nodeTypeId) != nullptr;
+        ui.LabelIn({body.x + 2.0f, y, body.w - 6.0f, 15.0f},
+                   std::string("Availability: ") + XGraph::ToString(def->availability),
+                   def->availability == XGraph::ImplementationStatus::ApiPending ? theme.warning
+                                                                                 : theme.textDisabled);
+        y += 16.0f;
+        ui.LabelIn({body.x + 2.0f, y, body.w - 6.0f, 15.0f},
+                   bound ? "Runtime handler: bound" : "Runtime handler: none",
+                   bound ? theme.success : theme.warning);
+        y += 17.0f;
+    }
 }
 
 void XGraphEditor::DrawVariableDetails(Slate::Context& ui, const Slate::Rect& body, f32& y) {
