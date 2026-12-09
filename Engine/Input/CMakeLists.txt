@@ -39,6 +39,7 @@ add_library(LumaInput ${LUMA_LIBRARY_TYPE}
     # Polled play-mode state + default key bindings read by built-in gameplay
     # (Scene's ControllerSystem, the editor's Play input feed).
     src/Runtime/InputState.cpp
+    src/Runtime/CursorControl.cpp
     src/Runtime/KeyActionMap.cpp
     # Milestone F — play-mode action lookup for gameplay (XGraph).
     src/Runtime/RuntimeInput.cpp)

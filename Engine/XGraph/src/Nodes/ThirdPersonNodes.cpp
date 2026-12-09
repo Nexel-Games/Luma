@@ -1,6 +1,7 @@
 #include "Luma/XGraph/Nodes/BuiltinNodes.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 
 #include "Luma/API/Animation.h"
@@ -11,6 +12,7 @@
 #include "Luma/CRXSH/Engine/PhysicsComponents.h"
 #include "Luma/CRXSH/Engine/PhysicsSceneSystem.h"
 #include "Luma/Input/Engine/InputComponent.h"
+#include "Luma/Input/Runtime/CursorControl.h"
 #include "Luma/Input/Runtime/InputState.h"
 #include "Luma/Input/Runtime/RuntimeInput.h"
 #include "Luma/Math/MathUtils.h"
@@ -136,6 +138,14 @@ void RegisterThirdPersonBindings(NodeRegistry& reg) {
     });
     bind("xg.input_queries_and_configuration.set_input_mode", [](ExecutionContext& ctx, const NodeInstance&, const Inputs& in, Outputs& out) {
         ctx.State().variables["__input_mode_" + std::to_string(GetIn(in, "Player").AsInt(0))] = GetIn(in, "Mode");
+        // Translate the focus mode into a desired cursor state the host applies to
+        // the window: "Game Only" captures the mouse (hidden + relative motion);
+        // any UI-inclusive mode frees it. Mode names vary, so match leniently.
+        std::string mode = GetIn(in, "Mode").AsString();
+        for (char& c : mode) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        const bool gameOnly = mode.find("game") != std::string::npos && mode.find("ui") == std::string::npos;
+        Input::DesiredCursor().pointerLocked = gameOnly;
+        Input::DesiredCursor().cursorVisible = !gameOnly;
         out["Applied"] = RuntimeValue(true);
         return Ok("Then");
     });
@@ -148,7 +158,11 @@ void RegisterThirdPersonBindings(NodeRegistry& reg) {
         return Ok("");
     });
     bind("xg.input_queries_and_configuration.set_cursor_visible", [](ExecutionContext& ctx, const NodeInstance&, const Inputs& in, Outputs& out) {
-        ctx.State().variables["__cursor_visible"] = RuntimeValue(GetIn(in, "Visible").AsBool(true));
+        const bool visible = GetIn(in, "Visible").AsBool(true);
+        ctx.State().variables["__cursor_visible"] = RuntimeValue(visible);
+        // Hiding the cursor captures it for mouse-look; showing it releases.
+        Input::DesiredCursor().cursorVisible = visible;
+        Input::DesiredCursor().pointerLocked = !visible;
         out["Applied"] = RuntimeValue(true);
         return Ok("Then");
     });

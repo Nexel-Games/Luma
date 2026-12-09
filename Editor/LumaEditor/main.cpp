@@ -8,6 +8,7 @@
 #include "Luma/Core/EngineLoop.h"
 #include "Luma/Core/Events.h"
 #include "Luma/Input/Devices/KeyCodes.h"
+#include "Luma/Input/Runtime/CursorControl.h"
 #include "Luma/Input/Runtime/InputState.h"
 #include "Luma/Core/Log.h"
 #include "Luma/Core/LogBuffer.h"
@@ -628,6 +629,9 @@ int main(int argc, char** argv) {
     std::optional<u64> canvasCameraSignature;
     i64 benchmarkFrame = 0;
     int exitCode = 0;
+    // Play-in-Editor mouse capture: Esc (or losing focus) releases a graph's
+    // cursor capture so the editor UI is never trapped and Stop stays reachable.
+    bool cursorEscaped = false;
     while (running && !window->ShouldClose()) {
         // Frame pacing first, so the wait counts in the frame time but not in
         // the CPU time. The browser relies on VSync instead.
@@ -700,6 +704,15 @@ int main(int argc, char** argv) {
                 for (const Input::Key key : playHoldKeys)
                     if (editor->IsPlaying()) Input::Runtime().OnKey(static_cast<i32>(key), true);
                 editor->TickSimulation(dt.Seconds());
+
+                // Track the Esc-to-release latch for Play mouse capture. The
+                // capture itself is applied at the single pointer-lock decision
+                // below (shared with spin-box scrubbing), so the two never fight.
+                if (!editor->IsPlaying()) {
+                    cursorEscaped = false;
+                } else if (Input::Runtime().KeyPressed(Input::Key::Escape)) {
+                    cursorEscaped = true;
+                }
             }
             Slate::Rect vp = editor->ViewportRect();
             if (vp.w > 4.0f && vp.h > 4.0f) {
@@ -896,7 +909,14 @@ int main(int argc, char** argv) {
             window->SetCursorPosition(restore->x, restore->y);
             ui.WarpMouse(restore->x, restore->y);
         } else {
-            window->SetPointerLocked(ui.PointerLockRequested());
+            // One pointer-lock decision per frame: a spin-box scrub (UI) OR a
+            // running game's gameplay-requested mouse capture. The game only
+            // captures while playing, the window is focused, and Esc hasn't
+            // released it, so editing is never trapped.
+            const bool playCapture = editor && editor->IsPlaying() &&
+                                     window->IsFocused() && !window->IsMinimized() &&
+                                     !cursorEscaped && Input::DesiredCursor().pointerLocked;
+            window->SetPointerLocked(ui.PointerLockRequested() || playCapture);
         }
 
         if (!screenshotPath.empty() && frameCount == kCaptureFrame) {

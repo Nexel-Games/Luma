@@ -2,6 +2,7 @@
 
 #include "Luma/Input/Core/InputClock.h"
 #include "Luma/Input/Devices/KeyboardDevice.h"
+#include "Luma/Input/Runtime/CursorControl.h"
 #include "Luma/Input/Devices/MouseDevice.h"
 #include "Luma/Input/Engine/InputComponent.h"
 #include "Luma/Input/Runtime/InputState.h"
@@ -28,6 +29,7 @@ void InputSceneSystem::OnPlayBegin(Luma::Scene& scene) {
     EnsureDevices();
     m_players.clear();
     ActiveInput().Clear();
+    DesiredCursor() = {};  // start each run with the cursor free; the graph opts in
 
     auto& registry = scene.Registry();
     for (Luma::Entity entity : registry.view<InputComponent>()) {
@@ -89,6 +91,7 @@ void InputSceneSystem::Update(Luma::Scene& scene, f64) {
 void InputSceneSystem::OnPlayEnd(Luma::Scene&) {
     ActiveInput().Clear();
     m_players.clear();
+    DesiredCursor() = {};  // release any capture when play stops
 }
 
 RegistrationToken RegisterInputSceneSystem(SceneSystemRegistry& registry,

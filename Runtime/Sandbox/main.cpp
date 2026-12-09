@@ -29,6 +29,7 @@
 #include "Luma/Asset/AssetRegistry.h"
 #include "Luma/Input/Engine/InputComponent.h"
 #include "Luma/Input/Engine/InputSceneSystem.h"
+#include "Luma/Input/Runtime/CursorControl.h"
 #include "Luma/Input/Runtime/InputState.h"
 #include "Luma/Input/Runtime/KeyActionMap.h"
 #include "Luma/Packaging/BootConfig.h"
@@ -484,6 +485,11 @@ int main(int argc, char** argv) {
             }
         }
         sceneRunner.Tick(dt.Seconds());
+
+        // Apply the gameplay-requested cursor state (Set Cursor Visible / Set
+        // Input Mode nodes) to the window: a captured cursor is hidden and
+        // reports relative motion for mouse-look.
+        window->SetPointerLocked(Input::DesiredCursor().pointerLocked);
 
         // World render: draw the running scene through its primary camera into
         // the deferred renderer's offscreen snapshot, then composite it to the
