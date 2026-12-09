@@ -1,6 +1,8 @@
 #include <Luma/CRXSH/Collision/Narrowphase.hpp>
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <functional>
 #include <vector>
 
 namespace Luma::CRXSH::Collision {
@@ -114,6 +116,261 @@ void sphereContacts(const HeightfieldData& d, const Math::Transform& tB, const M
     Math::Vec3 surface;
     if (!sphereAgainstHeightfield(d, c, r, n, depth, surface)) return;
     out.push_back({tB.transformPoint(surface), -tB.transformVector(n), depth});
+}
+
+// --- Convex hull collision (GJK + EPA over shape support functions) -------
+//
+// Any collision pair involving a ConvexShape (against Sphere/Box/Capsule/Convex)
+// is resolved generically through GJK (intersection) + EPA (penetration normal
+// and depth). Convex-vs-Plane and Convex-vs-Heightfield are handled by testing
+// the hull's vertices against the half-space / terrain surface, like the box
+// paths. Scale is baked into the hull points at build time, so the shape support
+// needs only the body transform.
+
+using SupportFn = std::function<Math::Vec3(const Math::Vec3&)>;
+
+template <class T>
+constexpr bool isBoundedConvex() {
+    return std::is_same_v<T, SphereShape> || std::is_same_v<T, BoxShape> ||
+           std::is_same_v<T, CapsuleShape> || std::is_same_v<T, ConvexShape>;
+}
+
+Math::Vec3 shapeSupportWorld(const ConvexShape& c, const Math::Transform& tf, const Math::Vec3& dir) {
+    return tf.transformPoint(c.support(tf.inverseTransformVector(dir)));
+}
+Math::Vec3 shapeSupportWorld(const SphereShape& s, const Math::Transform& tf, const Math::Vec3& dir) {
+    return tf.position + dir.safeNormalize(Math::Vec3::unitY()) * s.radius;
+}
+Math::Vec3 shapeSupportWorld(const BoxShape& b, const Math::Transform& tf, const Math::Vec3& dir) {
+    const Math::Vec3 ld = tf.inverseTransformVector(dir);
+    return tf.transformPoint(Math::Vec3{ld.x >= 0.0f ? b.halfExtents.x : -b.halfExtents.x,
+                                        ld.y >= 0.0f ? b.halfExtents.y : -b.halfExtents.y,
+                                        ld.z >= 0.0f ? b.halfExtents.z : -b.halfExtents.z});
+}
+Math::Vec3 shapeSupportWorld(const CapsuleShape& c, const Math::Transform& tf, const Math::Vec3& dir) {
+    const Math::Vec3 ld = tf.inverseTransformVector(dir);
+    const Math::Vec3 seg =
+        ld.y >= 0.0f ? Math::Vec3{0.0f, c.halfHeight, 0.0f} : Math::Vec3{0.0f, -c.halfHeight, 0.0f};
+    return tf.transformPoint(seg + ld.safeNormalize(Math::Vec3::unitY()) * c.radius);
+}
+
+struct MinkVert {
+    Math::Vec3 v;    // support on A minus support on B (Minkowski difference point)
+    Math::Vec3 onA;  // the support point on A (world), to recover a contact point
+};
+
+MinkVert minkSupport(const SupportFn& a, const SupportFn& b, const Math::Vec3& dir) {
+    const Math::Vec3 pa = a(dir);
+    const Math::Vec3 pb = b(-dir);
+    return {pa - pb, pa};
+}
+
+constexpr Real kGjkEps = 1e-8f;
+
+bool sameDir(const Math::Vec3& a, const Math::Vec3& b) { return a.dot(b) > 0.0f; }
+
+// Evolves the simplex toward the origin; returns true once it encloses it.
+bool doSimplex(std::vector<MinkVert>& s, Math::Vec3& dir) {
+    if (s.size() == 2) {
+        const Math::Vec3 a = s[1].v, b = s[0].v;
+        const Math::Vec3 ab = b - a, ao = -a;
+        if (sameDir(ab, ao)) {
+            dir = ab.cross(ao).cross(ab);
+        } else {
+            s = {s[1]};
+            dir = ao;
+        }
+        if (dir.lengthSquared() < kGjkEps) dir = ab.cross(Math::Vec3{1, 0, 0});
+        if (dir.lengthSquared() < kGjkEps) dir = ab.cross(Math::Vec3{0, 1, 0});
+        return false;
+    }
+    if (s.size() == 3) {
+        const Math::Vec3 a = s[2].v, b = s[1].v, c = s[0].v;
+        const Math::Vec3 ab = b - a, ac = c - a, ao = -a;
+        const Math::Vec3 abc = ab.cross(ac);
+        if (sameDir(abc.cross(ac), ao)) {
+            if (sameDir(ac, ao)) {
+                s = {s[0], s[2]};
+                dir = ac.cross(ao).cross(ac);
+            } else {
+                s = {s[1], s[2]};
+                return doSimplex(s, dir);
+            }
+        } else if (sameDir(ab.cross(abc), ao)) {
+            s = {s[1], s[2]};
+            return doSimplex(s, dir);
+        } else {
+            if (sameDir(abc, ao)) {
+                dir = abc;
+            } else {
+                s = {s[1], s[0], s[2]};
+                dir = -abc;
+            }
+        }
+        return false;
+    }
+    const Math::Vec3 a = s[3].v, b = s[2].v, c = s[1].v, d = s[0].v;
+    const Math::Vec3 ao = -a;
+    const Math::Vec3 abc = (b - a).cross(c - a);
+    const Math::Vec3 acd = (c - a).cross(d - a);
+    const Math::Vec3 adb = (d - a).cross(b - a);
+    if (sameDir(abc, ao)) { s = {s[1], s[2], s[3]}; return doSimplex(s, dir); }
+    if (sameDir(acd, ao)) { s = {s[0], s[1], s[3]}; return doSimplex(s, dir); }
+    if (sameDir(adb, ao)) { s = {s[2], s[0], s[3]}; return doSimplex(s, dir); }
+    return true;
+}
+
+struct EpaFace {
+    int a, b, c;
+    Math::Vec3 normal;
+    Real distance;
+};
+
+EpaFace makeFace(const std::vector<MinkVert>& v, int a, int b, int c) {
+    EpaFace f{a, b, c, Math::Vec3{0, 0, 0}, 0.0f};
+    f.normal = (v[b].v - v[a].v).cross(v[c].v - v[a].v).safeNormalize(Math::Vec3::unitY());
+    f.distance = f.normal.dot(v[a].v);
+    if (f.distance < 0.0f) {
+        f.normal = -f.normal;
+        f.distance = -f.distance;
+        std::swap(f.b, f.c);
+    }
+    return f;
+}
+
+// Returns true on penetration, with `normal` pointing from A toward B, `depth`
+// the penetration depth and `point` a representative world contact point.
+bool gjkEpaContact(const SupportFn& a, const SupportFn& b, const Math::Vec3& cA, const Math::Vec3& cB,
+                   Math::Vec3& normal, Real& depth, Math::Vec3& point) {
+    Math::Vec3 dir = cB - cA;
+    if (dir.lengthSquared() < kGjkEps) dir = Math::Vec3{1, 0, 0};
+    std::vector<MinkVert> simplex;
+    simplex.push_back(minkSupport(a, b, dir));
+    dir = -simplex[0].v;
+    bool enclosed = false;
+    for (int it = 0; it < 64; ++it) {
+        if (dir.lengthSquared() < kGjkEps) { enclosed = true; break; }
+        MinkVert s = minkSupport(a, b, dir);
+        if (s.v.dot(dir) < 0.0f) return false;  // separated
+        simplex.push_back(s);
+        if (doSimplex(simplex, dir)) { enclosed = true; break; }
+    }
+    if (!enclosed || simplex.size() < 4) return false;
+
+    std::vector<MinkVert> verts = simplex;
+    std::vector<EpaFace> faces;
+    faces.push_back(makeFace(verts, 0, 1, 2));
+    faces.push_back(makeFace(verts, 0, 2, 3));
+    faces.push_back(makeFace(verts, 0, 3, 1));
+    faces.push_back(makeFace(verts, 1, 3, 2));
+
+    EpaFace closest = faces[0];
+    for (int it = 0; it < 64; ++it) {
+        size_t best = 0;
+        for (size_t i = 1; i < faces.size(); ++i)
+            if (faces[i].distance < faces[best].distance) best = i;
+        closest = faces[best];
+
+        MinkVert s = minkSupport(a, b, closest.normal);
+        const Real d = s.v.dot(closest.normal);
+        if (d - closest.distance < 1e-4f) break;
+
+        const int newIndex = static_cast<int>(verts.size());
+        verts.push_back(s);
+        std::vector<std::array<int, 2>> edges;
+        auto addEdge = [&](int e0, int e1) {
+            for (auto itE = edges.begin(); itE != edges.end(); ++itE) {
+                if ((*itE)[0] == e1 && (*itE)[1] == e0) { edges.erase(itE); return; }
+            }
+            edges.push_back({{e0, e1}});
+        };
+        for (auto itF = faces.begin(); itF != faces.end();) {
+            if (itF->normal.dot(s.v - verts[static_cast<size_t>(itF->a)].v) > 0.0f) {
+                addEdge(itF->a, itF->b);
+                addEdge(itF->b, itF->c);
+                addEdge(itF->c, itF->a);
+                itF = faces.erase(itF);
+            } else {
+                ++itF;
+            }
+        }
+        for (const auto& e : edges) faces.push_back(makeFace(verts, e[0], e[1], newIndex));
+        if (faces.empty()) break;
+    }
+
+    normal = closest.normal;
+    depth = closest.distance;
+
+    const Math::Vec3 pa = closest.normal * closest.distance;
+    const MinkVert& va = verts[static_cast<size_t>(closest.a)];
+    const MinkVert& vb = verts[static_cast<size_t>(closest.b)];
+    const MinkVert& vc = verts[static_cast<size_t>(closest.c)];
+    const Math::Vec3 e0 = vb.v - va.v, e1 = vc.v - va.v, e2 = pa - va.v;
+    const Real d00 = e0.dot(e0), d01 = e0.dot(e1), d11 = e1.dot(e1);
+    const Real d20 = e2.dot(e0), d21 = e2.dot(e1);
+    const Real den = d00 * d11 - d01 * d01;
+    Real bv = 0.0f, bw = 0.0f;
+    if (std::fabs(den) > kGjkEps) {
+        bv = (d11 * d20 - d01 * d21) / den;
+        bw = (d00 * d21 - d01 * d20) / den;
+    }
+    const Real bu = 1.0f - bv - bw;
+    const Math::Vec3 contactOnA = va.onA * bu + vb.onA * bv + vc.onA * bw;
+    point = contactOnA - normal * (depth * 0.5f);
+    return true;
+}
+
+template <class ShapeA, class ShapeB>
+bool testConvexPair(const ShapeA& sA, const Math::Transform& tA, const ShapeB& sB,
+                    const Math::Transform& tB, ContactManifold& out) {
+    const SupportFn supA = [&](const Math::Vec3& d) { return shapeSupportWorld(sA, tA, d); };
+    const SupportFn supB = [&](const Math::Vec3& d) { return shapeSupportWorld(sB, tB, d); };
+    Math::Vec3 n, p;
+    Real depth = 0.0f;
+    if (!gjkEpaContact(supA, supB, tA.position, tB.position, n, depth, p)) return false;
+    if (depth <= 0.0f) return false;
+    ContactPoint pt;
+    pt.normal = n;  // from A toward B
+    pt.penetrationDepth = depth;
+    pt.position = p;
+    out.addPoint(pt);
+    return true;
+}
+
+// Convex hull vs an (infinite) plane: every hull vertex below the plane is a
+// contact. `flip` negates the normal when the convex is body B.
+bool testConvexPlane(const ConvexShape& c, const Math::Transform& tC, const PlaneShape& pl,
+                     const Math::Transform& tPl, ContactManifold& out, bool flip) {
+    const Math::Vec3 wn = tPl.rotation.rotate(pl.normal).safeNormalize(Math::Vec3::unitY());
+    const Math::Vec3 origin = tPl.transformPoint(pl.normal * pl.distance);
+    std::vector<HeightfieldContact> contacts;
+    for (const Math::Vec3& lp : c.points) {
+        const Math::Vec3 w = tC.transformPoint(lp);
+        const Real dist = (w - origin).dot(wn);
+        if (dist >= 0.0f) continue;
+        contacts.push_back({w, flip ? wn : -wn, -dist});  // -wn = from convex into plane
+    }
+    return addDeepest(contacts, out);
+}
+
+// Convex hull vs terrain: hull vertices under the surface are contacts.
+bool testConvexHeightfield(const ConvexShape& c, const Math::Transform& tC, const HeightfieldShape& hB,
+                           const Math::Transform& tB, ContactManifold& out, bool flip) {
+    if (!hB.data || !hB.data->valid()) return false;
+    const HeightfieldData& d = *hB.data;
+    std::vector<HeightfieldContact> contacts;
+    for (const Math::Vec3& lp : c.points) {
+        const Math::Vec3 world = tC.transformPoint(lp);
+        const Math::Vec3 local = tB.inverseTransformPoint(world);
+        Real height = 0.0f;
+        Math::Vec3 n;
+        if (!d.sample(local.x, local.z, height, n)) continue;
+        const Real gap = height - local.y;
+        if (gap <= 0.0f) continue;
+        const Math::Vec3 nrm = -tB.transformVector(n);
+        contacts.push_back({world, flip ? -nrm : nrm, gap * n.y});
+    }
+    return addDeepest(contacts, out);
 }
 
 } // namespace
@@ -505,9 +762,21 @@ bool Narrowphase::testCollision(
                     }
                 }
                 return hit;
+            } else if constexpr (std::is_same_v<TypeA, ConvexShape> && std::is_same_v<TypeB, PlaneShape>) {
+                return testConvexPlane(shapeA, worldA, shapeB, worldB, outManifold, false);
+            } else if constexpr (std::is_same_v<TypeA, PlaneShape> && std::is_same_v<TypeB, ConvexShape>) {
+                return testConvexPlane(shapeB, worldB, shapeA, worldA, outManifold, true);
+            } else if constexpr (std::is_same_v<TypeA, ConvexShape> && std::is_same_v<TypeB, HeightfieldShape>) {
+                return testConvexHeightfield(shapeA, worldA, shapeB, worldB, outManifold, false);
+            } else if constexpr (std::is_same_v<TypeA, HeightfieldShape> && std::is_same_v<TypeB, ConvexShape>) {
+                return testConvexHeightfield(shapeB, worldB, shapeA, worldA, outManifold, true);
+            } else if constexpr ((std::is_same_v<TypeA, ConvexShape> || std::is_same_v<TypeB, ConvexShape>) &&
+                                 isBoundedConvex<TypeA>() && isBoundedConvex<TypeB>()) {
+                return testConvexPair(shapeA, worldA, shapeB, worldB, outManifold);
             } else if constexpr (std::is_same_v<TypeB, HeightfieldShape> &&
                                  !std::is_same_v<TypeA, HeightfieldShape> &&
                                  !std::is_same_v<TypeA, PlaneShape> &&
+                                 !std::is_same_v<TypeA, ConvexShape> &&
                                  !std::is_same_v<TypeA, std::shared_ptr<CompoundShape>>) {
                 if constexpr (std::is_same_v<TypeA, SphereShape>) {
                     return testSphereHeightfield(shapeA, worldA, shapeB, worldB, outManifold);
@@ -519,6 +788,7 @@ bool Narrowphase::testCollision(
             } else if constexpr (std::is_same_v<TypeA, HeightfieldShape> &&
                                  !std::is_same_v<TypeB, HeightfieldShape> &&
                                  !std::is_same_v<TypeB, PlaneShape> &&
+                                 !std::is_same_v<TypeB, ConvexShape> &&
                                  !std::is_same_v<TypeB, std::shared_ptr<CompoundShape>>) {
                 bool hit = false;
                 if constexpr (std::is_same_v<TypeB, SphereShape>) {

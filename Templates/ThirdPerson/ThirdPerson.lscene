@@ -1,0 +1,92 @@
+{
+  "version": 1,
+  "entities": [
+    {
+      "components": {
+        "Name": { "name": "Environment" },
+        "Transform": {
+          "position": [0, 0, 0],
+          "rotationEuler": [0, 0, 0],
+          "scale": [1, 1, 1]
+        },
+        "Environment": {
+          "skyEnabled": true,
+          "skyIntensity": 1,
+          "exposure": 2.4,
+          "iblIntensity": 1
+        }
+      }
+    },
+    {
+      "components": {
+        "Name": { "name": "Directional Light" },
+        "Transform": {
+          "position": [0, 8, 4],
+          "rotationEuler": [46, 35, 0],
+          "scale": [1, 1, 1]
+        },
+        "Light": {
+          "type": 0,
+          "color": [1, 0.96, 0.9],
+          "intensity": 3,
+          "castShadows": true,
+          "shadowDistance": 80,
+          "cascadeCount": 4
+        }
+      }
+    },
+    {
+      "components": {
+        "Name": { "name": "Ground" },
+        "Transform": {
+          "position": [0, 0, 0],
+          "rotationEuler": [0, 0, 0],
+          "scale": [40, 1, 40]
+        },
+        "MeshRenderer": { "primitive": 1 },
+        "BoxCollider": {}
+      }
+    },
+    {
+      "components": {
+        "Name": { "name": "PlayerCharacter" },
+        "Transform": {
+          "position": [0, 0, 0],
+          "rotationEuler": [0, 0, 0],
+          "scale": [1, 1, 1]
+        },
+        "MeshRenderer": {
+          "skeletal": true,
+          "mesh": "",
+          "materials": [],
+          "additionalSkeletalMeshes": []
+        },
+        "AnimationBlueprint": {
+          "blueprint": "",
+          "playing": true,
+          "speed": 1
+        },
+        "CharacterController": {
+          "playerControlled": true,
+          "moveSpeed": 3.5,
+          "speedParameter": "Speed",
+          "movingParameter": "IsMoving"
+        }
+      }
+    },
+    {
+      "components": {
+        "Name": { "name": "Third Person Camera" },
+        "Transform": {
+          "position": [0, 2.2, -4.5],
+          "rotationEuler": [12, 180, 0],
+          "scale": [1, 1, 1]
+        },
+        "Camera": {
+          "primary": true,
+          "fovYDegrees": 60
+        }
+      }
+    }
+  ]
+}

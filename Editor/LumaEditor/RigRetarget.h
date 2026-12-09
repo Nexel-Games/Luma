@@ -3,47 +3,31 @@
 
 #include <filesystem>
 #include <string>
-#include <utility>
 #include <vector>
 
 #include "Luma/Asset/LumaAnimation.h"
 #include "Luma/Asset/LumaSkeletalMesh.h"  // LumaSkeletonData
-#include "Luma/Rig/Migration.h"           // ReadRigDocument
-#include "Luma/Rig/Retarget.h"            // RetargetClipThroughRig, BoneMappingSlot
+#include "Luma/Rig/RigRetarget.h"         // Rig::RetargetClipThroughRigSidecars (the shared impl)
 
 namespace Luma::Editor {
 
-// Loads the Luma-rig slot mapping from the ".lrig" sidecar beside a skeleton
-// package file (written at skeletal import). Empty when there is none.
+// Thin editor-side aliases for the engine-level retarget-through-rig helpers
+// (now in Luma/Rig/RigRetarget.h). Kept so existing editor call sites compile
+// unchanged while editor and runtime share ONE retarget implementation.
+
 inline std::vector<Rig::BoneMappingSlot> LoadRigSlots(const std::filesystem::path& skeletonPackage) {
-    if (skeletonPackage.empty()) return {};
-    std::filesystem::path lrig = skeletonPackage;
-    lrig.replace_extension(".lrig");
-    if (auto migration = Rig::ReadRigDocument(lrig)) return std::move(migration->slots);
-    return {};
+    return Rig::LoadRigSlots(skeletonPackage);
 }
 
-// Retargets `clip` onto `targetSkeleton` through the shared Luma rig, using the
-// ".lrig" sidecars beside the source and target skeleton packages. This is the
-// cross-naming path: the source clip's bones map to semantic slots and those
-// slots drive the target character's own bones, so a Mixamo-named clip plays on
-// a differently-named skeleton. Returns false (with `error`) when either side
-// has no rig mapping, leaving name-based retargeting as the only option.
 inline bool RetargetClipThroughRigSidecars(const std::filesystem::path& targetSkeletonPackage,
                                            const LumaSkeletonData& targetSkeleton,
                                            const std::filesystem::path& sourceSkeletonPackage,
                                            const LumaSkeletonData& sourceSkeleton,
                                            const LumaAnimationClipData& clip,
                                            LumaAnimationClipData& out, std::string* error) {
-    const std::vector<Rig::BoneMappingSlot> targetSlots = LoadRigSlots(targetSkeletonPackage);
-    const std::vector<Rig::BoneMappingSlot> sourceSlots = LoadRigSlots(sourceSkeletonPackage);
-    if (sourceSlots.empty() || targetSlots.empty()) {
-        if (error != nullptr)
-            *error = "Rig retargeting needs a Luma rig on both the clip's skeleton and the character.";
-        return false;
-    }
-    return Rig::RetargetClipThroughRig(sourceSkeleton, targetSkeleton, sourceSlots, targetSlots, clip,
-                                       out, error);
+    return Rig::RetargetClipThroughRigSidecars(targetSkeletonPackage, targetSkeleton,
+                                               sourceSkeletonPackage, sourceSkeleton, clip, out,
+                                               error);
 }
 
 }  // namespace Luma::Editor

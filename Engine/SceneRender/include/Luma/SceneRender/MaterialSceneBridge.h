@@ -14,7 +14,7 @@
 #include "Luma/Asset/AssetRegistry.h"
 #include "Luma/Asset/LumaAnimation.h"
 #include "Luma/Asset/LumaSkeletalMesh.h"
-#include "Luma/Editor/MaterialGpuCompile.h"
+#include "Luma/SceneRender/MaterialGpuCompile.h"
 #include "Luma/Jobs/JobSystem.h"
 #include "Luma/Material/LandscapeMaterial.h"
 #include "Luma/Material/MaterialLibrary.h"
@@ -36,7 +36,7 @@ namespace Luma::ShaderCompiler {
 class Compiler;
 }
 
-namespace Luma::Editor {
+namespace Luma::SceneRender {
 
 struct MeshBounds {
     Math::Vec3 min{0.0f, 0.0f, 0.0f};
@@ -323,4 +323,4 @@ private:
     u32 m_setsCompiled = 0;
 };
 
-}  // namespace Luma::Editor
+}  // namespace Luma::SceneRender

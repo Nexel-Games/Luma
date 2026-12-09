@@ -1,0 +1,20 @@
+{
+  "FileVersion": 1,
+  "Version": 1,
+  "VersionName": "0.1.0",
+  "FriendlyName": "ProMesh",
+  "Description": "Luma's native in-editor polygon modelling tools: editable meshes, parametric primitives, selection, geometry transforms and modelling operations (extrude, inset, bevel, loop cut, bridge, mirror, array, solidify, boolean), with native rendering and static-mesh conversion. Off by default; enable it to add the ProMesh Modelling workspace to the Tools menu. While disabled, ProMesh components in a scene are kept unchanged but dormant.",
+  "Category": "Modelling",
+  "CreatedBy": "Brickstar Games",
+  "CreatedByURL": "",
+  "DocsURL": "",
+  "SupportURL": "",
+  "EngineVersion": ">=0.1.0 <1.0.0",
+  "EnabledByDefault": false,
+  "CanContainContent": false,
+  "IsBetaVersion": true,
+  "IsExperimentalVersion": false,
+  "Installed": false,
+  "SupportedTargetPlatforms": ["Windows"],
+  "Modules": []
+}

@@ -1,6 +1,7 @@
 #include "Luma/XGraph/Nodes/BuiltinNodes.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 
 #include "Luma/API/Animation.h"
@@ -10,6 +11,10 @@
 #include "Luma/CRXSH/Engine/PhysicsApi.h"
 #include "Luma/CRXSH/Engine/PhysicsComponents.h"
 #include "Luma/CRXSH/Engine/PhysicsSceneSystem.h"
+#include "Luma/Input/Engine/InputComponent.h"
+#include "Luma/Input/Runtime/CursorControl.h"
+#include "Luma/Input/Runtime/InputState.h"
+#include "Luma/Input/Runtime/RuntimeInput.h"
 #include "Luma/Math/MathUtils.h"
 #include "Luma/Math/Quat.h"
 #include "Luma/Scene/Components.h"
@@ -34,6 +39,17 @@ API::EntityHandle ResolveTarget(ExecutionContext& ctx, const Inputs& in, std::st
     auto e = GetIn(in, key).AsEntity();
     if (e.IsNull()) e = ctx.OwnerEntity();
     return e;
+}
+
+// The local player slot whose input this graph reads: the owner's InputComponent
+// playerIndex when it has one, else player 0 (the single-player default).
+i32 PlayerIndexFor(ExecutionContext& ctx) {
+    if (Scene* scene = ctx.GetScene()) {
+        const Entity e = static_cast<Entity>(ctx.OwnerEntity().entity);
+        if (scene->Registry().valid(e) && scene->Registry().all_of<Input::InputComponent>(e))
+            return scene->Registry().get<Input::InputComponent>(e).playerIndex;
+    }
+    return 0;
 }
 
 RuntimeStruct MakeHitStruct(const API::ApiContext& api, const PhysicsRayHit& hit, const Math::Vec3& fallbackPt) {
@@ -66,23 +82,32 @@ void RegisterThirdPersonBindings(NodeRegistry& reg) {
     }
 
     // --- Input Queries & Configuration ---
+    // Reads a live, asset-defined action from the play-mode input system
+    // (Input::ActiveInput(), fed by InputSceneSystem from the entity's .linput),
+    // so bindings come from the Input Action Asset, not hardcoded keys. The value
+    // shape follows the action (Vector2 for Move/Look, Bool for buttons, etc.).
     bind("xg.input_queries_and_configuration.get_action_value", [](ExecutionContext& ctx, const NodeInstance&, const Inputs& in, Outputs& out) {
-        std::string key = "__input_action_" + GetIn(in, "Action").AsString();
-        auto it = ctx.State().variables.find(key);
-        if (it != ctx.State().variables.end()) {
-            out["Value"] = it->second;
-            out["Valid"] = RuntimeValue(true);
-        } else {
+        const std::string action = GetIn(in, "Action").AsString();
+        const i32 player = PlayerIndexFor(ctx);
+        if (!Input::ActiveInput().HasPlayer(player)) {
             out["Value"] = RuntimeValue(Math::Vec2{0.0f, 0.0f});
             out["Valid"] = RuntimeValue(false);
+            return Ok("");
         }
+        const Input::InputValue value = Input::ActiveInput().ReadValue(player, action);
+        switch (value.Type()) {
+            case Input::InputValueType::Vector3: out["Value"] = RuntimeValue(value.ReadVector3()); break;
+            case Input::InputValueType::Vector2: out["Value"] = RuntimeValue(value.ReadVector2()); break;
+            case Input::InputValueType::Bool: out["Value"] = RuntimeValue(value.ReadBool()); break;
+            default: out["Value"] = RuntimeValue(static_cast<f64>(value.ReadFloat())); break;
+        }
+        out["Valid"] = RuntimeValue(true);
         return Ok("");
     });
     bind("xg.input_queries_and_configuration.is_action_down", [](ExecutionContext& ctx, const NodeInstance&, const Inputs& in, Outputs& out) {
-        std::string key = "__input_action_" + GetIn(in, "Action").AsString();
-        auto it = ctx.State().variables.find(key);
-        bool down = it != ctx.State().variables.end() && it->second.AsBool(false);
-        out["Down"] = RuntimeValue(down);
+        const std::string action = GetIn(in, "Action").AsString();
+        const i32 player = PlayerIndexFor(ctx);
+        out["Down"] = RuntimeValue(Input::ActiveInput().IsPressed(player, action));
         return Ok("");
     });
     bind("xg.input_queries_and_configuration.get_action_held_duration", [](ExecutionContext& ctx, const NodeInstance&, const Inputs& in, Outputs& out) {
@@ -113,6 +138,14 @@ void RegisterThirdPersonBindings(NodeRegistry& reg) {
     });
     bind("xg.input_queries_and_configuration.set_input_mode", [](ExecutionContext& ctx, const NodeInstance&, const Inputs& in, Outputs& out) {
         ctx.State().variables["__input_mode_" + std::to_string(GetIn(in, "Player").AsInt(0))] = GetIn(in, "Mode");
+        // Translate the focus mode into a desired cursor state the host applies to
+        // the window: "Game Only" captures the mouse (hidden + relative motion);
+        // any UI-inclusive mode frees it. Mode names vary, so match leniently.
+        std::string mode = GetIn(in, "Mode").AsString();
+        for (char& c : mode) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        const bool gameOnly = mode.find("game") != std::string::npos && mode.find("ui") == std::string::npos;
+        Input::DesiredCursor().pointerLocked = gameOnly;
+        Input::DesiredCursor().cursorVisible = !gameOnly;
         out["Applied"] = RuntimeValue(true);
         return Ok("Then");
     });
@@ -125,7 +158,11 @@ void RegisterThirdPersonBindings(NodeRegistry& reg) {
         return Ok("");
     });
     bind("xg.input_queries_and_configuration.set_cursor_visible", [](ExecutionContext& ctx, const NodeInstance&, const Inputs& in, Outputs& out) {
-        ctx.State().variables["__cursor_visible"] = RuntimeValue(GetIn(in, "Visible").AsBool(true));
+        const bool visible = GetIn(in, "Visible").AsBool(true);
+        ctx.State().variables["__cursor_visible"] = RuntimeValue(visible);
+        // Hiding the cursor captures it for mouse-look; showing it releases.
+        Input::DesiredCursor().cursorVisible = visible;
+        Input::DesiredCursor().pointerLocked = !visible;
         out["Applied"] = RuntimeValue(true);
         return Ok("Then");
     });
@@ -339,10 +376,81 @@ void RegisterThirdPersonBindings(NodeRegistry& reg) {
         out["Direction"] = RuntimeValue(dir.Ok() ? dir.Value() : Math::Vec3{0, 0, 1});
         return Ok("");
     });
-    bind("xg.camera_and_projection.set_spring_arm_length", [](ExecutionContext& ctx, const NodeInstance&, const Inputs& in, Outputs& out) {
-        auto arm = ResolveTarget(ctx, in, "Arm");
-        f64 len = std::max(0.0, GetIn(in, "Length").AsFloat(4.0));
-        ctx.State().variables["__spring_arm_len_" + std::to_string(arm.entity)] = RuntimeValue(len);
+    // Spring-arm third-person camera. Each Tick: orbit (yaw/pitch) from mouse
+    // motion, then place `Arm` (the camera entity; defaults to the graph owner)
+    // on a boom behind the follow target and look back at it. `Target` is
+    // optional — when unset it follows the first player-controlled
+    // CharacterController. Per-camera yaw/pitch persist in graph state. Reads
+    // Input::Runtime() (populated during Play in editor and standalone), so the
+    // whole third-person camera rig is authorable in XGraph yet runs packaged.
+    bind("xg.camera_and_projection.set_spring_arm_length", [](ExecutionContext& ctx, const NodeInstance& node, const Inputs& in, Outputs& out) {
+        Scene* scene = ctx.GetScene();
+        if (!scene) return ctx.Fail(node, "Set Spring Arm Length requires an active Scene.", "XG_NO_SCENE");
+        auto& registry = scene->Registry();
+
+        const API::EntityHandle armH = ResolveTarget(ctx, in, "Arm");
+        const Entity camEntity = static_cast<Entity>(armH.entity);
+        // A non-positive length is a degenerate boom (camera at the pivot); fall
+        // back to the default follow distance so an unset pin still trails.
+        f32 armLength = static_cast<f32>(GetIn(in, "Length").AsFloat(4.5));
+        if (!(armLength > 0.0f)) armLength = 4.5f;
+
+        // Resolve the follow target: explicit "Target" pin, else the first
+        // player-controlled CharacterController (else any CharacterController).
+        Entity target = entt::null;
+        if (auto t = GetIn(in, "Target").AsEntity(); !t.IsNull())
+            target = static_cast<Entity>(t.entity);
+        if (!registry.valid(target)) {
+            Entity fallback = entt::null;
+            for (Entity e : registry.view<CharacterControllerComponent, TransformComponent>()) {
+                if (e == camEntity) continue;
+                if (registry.get<CharacterControllerComponent>(e).playerControlled) { fallback = e; break; }
+                if (!registry.valid(fallback)) fallback = e;
+            }
+            target = fallback;
+        }
+        if (!registry.valid(camEntity) || !registry.valid(target) ||
+            !registry.all_of<TransformComponent>(camEntity) ||
+            !registry.all_of<TransformComponent>(target)) {
+            out["Applied"] = RuntimeValue(false);
+            return Ok("Then");
+        }
+
+        // Orbit state (degrees), persisted per camera in graph variables.
+        const std::string yawKey = "__spring_yaw_" + std::to_string(armH.entity);
+        const std::string pitchKey = "__spring_pitch_" + std::to_string(armH.entity);
+        auto& vars = ctx.State().variables;
+        f32 yaw = vars.count(yawKey) ? static_cast<f32>(vars[yawKey].AsFloat(0.0)) : 0.0f;
+        f32 pitch = vars.count(pitchKey) ? static_cast<f32>(vars[pitchKey].AsFloat(-12.0)) : -12.0f;
+
+        // Look input comes from the player's "Look" action (Input Action Asset),
+        // so the binding is rebindable (mouse delta, right stick, ...) — not a
+        // hardcoded device read. Falls back to raw mouse delta when no input asset
+        // is active (e.g. a scene with no InputComponent, or a unit test).
+        const i32 player = PlayerIndexFor(ctx);
+        const Math::Vec2 look = Input::ActiveInput().HasPlayer(player)
+                                    ? Input::ActiveInput().ReadValue(player, "Look").ReadVector2()
+                                    : Input::Runtime().MouseDelta();
+        constexpr f32 kSensitivity = 0.15f;
+        yaw -= look.x * kSensitivity;
+        pitch = std::clamp(pitch - look.y * kSensitivity, -70.0f, 70.0f);
+        vars[yawKey] = RuntimeValue(static_cast<f64>(yaw));
+        vars[pitchKey] = RuntimeValue(static_cast<f64>(pitch));
+
+        // Boom. Transform convention RotateY(yaw)*RotateX(pitch) looks down -Z, so
+        // forward = (-cos(p)sin(y), sin(p), -cos(p)cos(y)); the camera sits one arm
+        // length back along -forward, above the pivot, looking at it.
+        constexpr f32 kHeight = 1.6f;
+        const f32 yawR = Math::Radians(yaw);
+        const f32 pitchR = Math::Radians(pitch);
+        const f32 cp = std::cos(pitchR);
+        const Math::Vec3 forward{-cp * std::sin(yawR), std::sin(pitchR), -cp * std::cos(yawR)};
+        const Math::Vec3 pivot =
+            registry.get<TransformComponent>(target).position + Math::Vec3{0.0f, kHeight, 0.0f};
+        TransformComponent& camTf = registry.get<TransformComponent>(camEntity);
+        camTf.position = pivot - forward * armLength;
+        camTf.rotationEuler = Math::Vec3{pitch, yaw, 0.0f};
+
         out["Applied"] = RuntimeValue(true);
         return Ok("Then");
     });

@@ -374,6 +374,15 @@ Remaining phases (done in-engine against the vendored cores, or ported from LRB)
    workstream completes, flip the related `GOAL.md` Phase 3.6 box.
 
 ### Log
+- _2026-12-08 — **Third-person standalone proven end-to-end** (branch
+  `claude/third-person-playable-impl`). W2.3 runtime retarget now runs outside the
+  editor: a new engine `AnimationBlueprintSystem` (`ISceneSystem`) compiles the ABP,
+  retargets Mixamo Idle/Walk/Run through the `.lrig` and poses the character in the
+  **standalone** `Runtime/Sandbox` build. Added a pure-XGraph spring-arm follow camera,
+  camera-relative movement, standalone gameplay wiring (XGraph + ABP + input), and a
+  standalone **world renderer** (shared `Engine/SceneRender` module). Verified: the
+  ThirdPersonDemo project renders + animates in `LumaEngine.exe`. Full write-up:
+  `Task-Dos/THIRD_PERSON_PLAYABLE_LEVEL.md` §7._
 - _2026-11-27 — Tracker created. W1 chosen as first increment. Diagnosed:
   engine skinning correct; retarget is the deformation root cause; Inspector
   Vec2-as-color confirmed; LRB has no retarget phase yet._

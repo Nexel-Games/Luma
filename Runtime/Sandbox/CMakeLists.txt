@@ -7,7 +7,9 @@ add_executable(LumaEngine
 target_link_libraries(LumaEngine
     PRIVATE Luma::Core Luma::Platform Luma::RenderVulkan Luma::VFS Luma::GraphicsSettings Luma::Profiling
             Luma::Plugins Luma::Scene Luma::Project Luma::Packaging Luma::CRXSH
-            Luma::Asset Luma::UIRuntime Luma::UIScene)
+            Luma::Asset Luma::UIRuntime Luma::UIScene
+            Luma::XGraph Luma::Input Luma::InputEngine Luma::EngineAPI
+            Luma::SceneRender Luma::Material Luma::Renderer)
 
 set_target_properties(LumaEngine PROPERTIES
     OUTPUT_NAME "LumaEngine"

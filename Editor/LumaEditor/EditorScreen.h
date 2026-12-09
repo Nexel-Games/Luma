@@ -23,7 +23,7 @@
 #include "Luma/CanvasEditor/CanvasEditor.h"
 #include "Luma/UI/RuntimeFontProvider.h"
 #include "Luma/UI/LayoutEngine.h"
-#include "Luma/Editor/MaterialSceneBridge.h"
+#include "Luma/SceneRender/MaterialSceneBridge.h"
 #include "Luma/LumeX/System/LumeXSceneSystem.h"
 #include "Luma/Fluid/System/FluidSceneSystem.h"
 #include "Luma/LumeXEditor/LumeXEditor.h"
@@ -77,6 +77,7 @@
 #include "Luma/Renderer/DeferredSceneView.h"
 #include "Luma/Scene/Scene.h"
 #include "Luma/Scene/AnimationGraph.h"
+#include "Luma/Scene/AnimationBlueprintSystem.h"
 #include "Luma/Slate/Context.h"
 #include "Luma/Slate/DockSpace.h"
 #include "Luma/VFS/FileWatcher.h"
@@ -110,6 +111,10 @@ public:
     // running scene. A no-op while not playing.
     void TickSimulation(f64 seconds);
     bool IsPlaying() const { return m_runner.PlayScene() != nullptr; }
+    // True while the ProMesh modelling workspace is active. The viewport renders
+    // continuously in this mode so live geometry edits (extrude, subdivide, vertex
+    // drags) appear immediately instead of waiting for the next fingerprint change.
+    bool InProMeshMode() const { return m_levelMode == LevelMode::ProMesh; }
     // Starts Play in Editor (same as the toolbar Play button); used by automation.
     void StartPlay() { BeginPlay(); }
 
@@ -351,6 +356,8 @@ private:
     void ExitProMeshMode();
     // The actor currently edited by ProMesh mode (kNullEntity when none).
     Entity ProMeshTarget() const;
+    // True when the ProMesh plugin is enabled in the current project.
+    bool ProMeshEnabled() const;
     // Recomputes the panel's stats from the target mesh + selection.
     void RefreshProMeshPanel();
     void CreateProMeshPrimitive(ProMesh::PrimitiveKind kind, const ProMesh::PrimitiveParams& params);
@@ -387,6 +394,9 @@ private:
     bool ProMeshOperationPending() const;
     void ProMeshSelectAll();
     void ProMeshClearSelection();
+    void ApplyProMeshSelectOp(Editor::Panels::ProMeshSelectOp op);
+    void ProMeshBoxSelect(const Math::Mat4& viewProj, const Math::Vec2& ndcMin,
+                          const Math::Vec2& ndcMax, bool additive, bool subtract);
     // Viewport click: picks the nearest vertex / edge / face (additive = Shift).
     void ProMeshPick(const Math::Vec3& origin, const Math::Vec3& dir, bool additive);
     // Gizmo-driven geometry transform (one undo step per drag).
@@ -400,6 +410,11 @@ private:
     // live component mesh; returns false (with a message) on failure.
     bool ProMeshEdit(const std::string& label,
                      const std::function<bool(ProMesh::EditableMesh&, std::string&)>& mutate);
+    // Rebuilds a still-parametric primitive's mesh from new shape parameters,
+    // without committing it to a free-form mesh. One undo step restores both the
+    // mesh and the parameters. No-op if the target is not parametric.
+    bool RegenerateParametricProMesh(Entity target, const ProMesh::PrimitiveParams& params,
+                                     const std::string& label);
     // Assign / add / remove material slots with undo.
     void ProMeshAddMaterialSlot();
     void ProMeshRemoveMaterialSlot(int slot);
@@ -505,6 +520,9 @@ private:
     // Nearest actor hit by a world ray (bounds of its mesh / a small sphere
     // for non-mesh actors). kNullEntity when nothing is hit.
     Entity PickEntity(const Math::Vec3& origin, const Math::Vec3& dir) const;
+    // Nearest ProMesh actor hit by the ray (kNullEntity when none); used by
+    // ProMesh mode so a viewport click can choose which mesh to edit.
+    Entity PickProMeshActor(const Math::Vec3& origin, const Math::Vec3& dir) const;
     // Nearest mesh actor surface along the ray (its bounds), in world space.
     std::optional<Editor::Panels::PlacementHit> PickSurface(const Math::Vec3& origin,
                                                             const Math::Vec3& dir) const;
@@ -744,6 +762,7 @@ private:
     // Declared after m_assetPaths so it unregisters (stopping any play session)
     // while the resolver the XGraph scene system borrows is still alive.
     RegistrationSet m_xgraphRegistrations;
+    RegistrationSet m_animationBlueprintRegistrations;
     // Prefabs already reported missing (warned once until they are back).
     std::set<std::string> m_missingPrefabs;
     // "LUMA PLUGINS" branding face (Rubik Iso), loaded when the Plugins window first opens.
@@ -761,16 +780,12 @@ private:
     Tasks::TaskToken m_importTask;  // Background Tasks entry while an import runs
     u64 m_importTotal = 0;
     Audio::AudioPreview* m_audioPreview = nullptr;
-    Editor::MaterialSceneBridge m_bridge;
-    struct AnimationBlueprintPreviewRuntime {
-        Scene* scene = nullptr;
-        std::string blueprint;
-        std::string mesh;
-        LumaSkeletonData skeleton;
-        std::optional<AnimationInstance> instance;
-        std::string lastError;
-    };
-    std::unordered_map<u32, AnimationBlueprintPreviewRuntime> m_animationBlueprintPreviews;
+    SceneRender::MaterialSceneBridge m_bridge;
+    // Drives the editing-time (not-playing) ABP viewport preview on the authoring
+    // scene. During Play the identically-constructed engine system registered in
+    // SceneSystems() takes over on the play scene (see m_animationBlueprintRegistrations),
+    // so one implementation serves both the editor and a standalone build.
+    std::unique_ptr<AnimationBlueprintSystem> m_animationBlueprintPreview;
     std::vector<LineVertex> m_overlayLines;  // gizmo + DebugDraw overlay, this frame
     std::vector<LineVertex> m_debugLines;    // DebugDraw depth-tested lines, this frame
     std::vector<OverlaySurfaceVertex> m_navigationSurface;  // baked navmesh, this frame
@@ -826,6 +841,8 @@ private:
     // Asset editor windows (window row above the toolbar; Home = level editor).
     Editor::AssetWindowManager m_windows;
     RegistrationToken m_inputAssetRegistration;
+    RegistrationToken m_inputComponentRegistration;
+    RegistrationSet m_inputRegistrations;
     Slate::Rect m_windowWorkArea{0, 60, 1280, 640};  // under the row, above the status bar
     std::vector<std::string> m_editorsToDelete;  // closed tabs, freed after the dock draws
     bool m_showAnimationBlueprintDialog = false;
@@ -869,6 +886,18 @@ private:
     // Snapshot captured at the start of a geometry gizmo drag (undo restore).
     ProMesh::EditableMesh m_proMeshDragStart;
     bool m_proMeshDragging = false;
+    // Interactive extrude: when the Extrude tool's gizmo drag begins we build the
+    // extruded walls+cap once (at zero offset) and then slide the cap for the rest
+    // of the drag. m_proMeshExtrudeBefore is the pre-extrude mesh (undo "before").
+    bool m_proMeshExtruding = false;
+    bool m_proMeshExtrudeMoved = false;  // the cap actually moved during the drag
+    ProMesh::EditableMesh m_proMeshExtrudeBefore;
+    // Procedural resize: scaling a still-parametric primitive in Object mode drives
+    // its dimension parameters (regenerating the mesh, e.g. adding stair steps)
+    // instead of transforming raw vertices. m_proMeshParamBefore is the pre-drag
+    // parameter snapshot (undo "before"; also restored on cancel).
+    bool m_proMeshParamResize = false;
+    ProMesh::PrimitiveParams m_proMeshParamBefore;
     // ProMesh Create: interactive primitive placement (Unreal Modeling-Mode
     // style). A grid click arms a kind; a viewport hover shows a wireframe
     // ghost; a click drops a real actor that waits for Accept / Cancel.

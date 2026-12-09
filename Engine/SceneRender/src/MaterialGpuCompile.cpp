@@ -1,4 +1,4 @@
-#include "Luma/Editor/MaterialGpuCompile.h"
+#include "Luma/SceneRender/MaterialGpuCompile.h"
 
 #include <cstdio>
 
@@ -8,7 +8,7 @@
 #include "Luma/MaterialGraph/ExpressionRegistry.h"
 #include "Luma/ShaderCompiler/ShaderCompiler.h"
 
-namespace Luma::Editor {
+namespace Luma::SceneRender {
 namespace {
 
 namespace MC = Luma::MaterialCompiler;
@@ -176,4 +176,4 @@ GpuMaterialBuild BuildGpuMaterial(const Material::GraphMaterial& material, Mater
     return out;
 }
 
-}  // namespace Luma::Editor
+}  // namespace Luma::SceneRender

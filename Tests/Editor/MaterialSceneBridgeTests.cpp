@@ -12,7 +12,7 @@
 #include "Luma/Asset/LumaAnimation.h"
 #include "Luma/Asset/LumaMesh.h"
 #include "Luma/Asset/LumaSkeletalMesh.h"
-#include "Luma/Editor/MaterialSceneBridge.h"
+#include "Luma/SceneRender/MaterialSceneBridge.h"
 #include "Luma/MaterialEditors/InstanceParameters.h"
 #include "Luma/Material/MaterialLibrary.h"
 #include "Luma/Scene/Scene.h"
@@ -30,7 +30,7 @@
 
 namespace fs = std::filesystem;
 using namespace Luma;
-using Luma::Editor::MaterialSceneBridge;
+using Luma::SceneRender::MaterialSceneBridge;
 using Luma::Material::GraphMaterial;
 using Luma::Material::GraphMaterialInstance;
 using Luma::Material::MaterialLibrary;

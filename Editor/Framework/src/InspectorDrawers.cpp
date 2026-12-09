@@ -47,9 +47,8 @@ InspectorRows::InspectorRows(Slate::Context& ui_, Panels::PanelContext& panel_, 
 f32 InspectorRows::NameColumn() const { return std::clamp(w * 0.36f, 96.0f, 180.0f); }
 
 void InspectorRows::Grid(f32 top, f32 h, f32 divX) {
-    const Slate::Color line = ui.theme().propertyDivider;
-    ui.Panel({panelLeft, top + h - 1.0f, panelRight - panelLeft, 1.0f}, line);
-    if (divX > panelLeft) ui.Panel({divX, top, 1.0f, h - 1.0f}, line);
+    // Shared Slate primitive — identical rects to the former inline draw.
+    ui.PropertyRowGrid({panelLeft, top, panelRight - panelLeft, h}, divX);
 }
 
 u64 InspectorRows::RowId(std::string_view key, Entity entity) {

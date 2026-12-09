@@ -14,6 +14,7 @@ add_library(LumaScene ${LUMA_LIBRARY_TYPE}
     src/AnimationStateMachineNodeRegistration.cpp
     src/AnimationParameterNodeRegistration.cpp
     src/AnimationOutputNodeRegistration.cpp
+    src/AnimationBlueprintSystem.cpp
     src/Scene.cpp
     src/NavigationSceneSystem.cpp
     src/SceneSystems.cpp
@@ -37,5 +38,8 @@ target_include_directories(LumaScene SYSTEM
     PUBLIC ${PROJECT_SOURCE_DIR}/ThirdParty/entt/single_include)
 
 target_link_libraries(LumaScene PUBLIC Luma::Core Luma::Math Luma::RHI Luma::Serialization Luma::Asset Luma::Material Luma::Navigation Luma::Terrain Luma::Input Luma::ProMesh)
+# Rig is used privately by the Animation Blueprint runtime for the shared
+# retarget-through-rig path (Luma/Rig/RigRetarget.h).
+target_link_libraries(LumaScene PRIVATE Luma::Rig)
 
 set_target_properties(LumaScene PROPERTIES FOLDER "Engine")

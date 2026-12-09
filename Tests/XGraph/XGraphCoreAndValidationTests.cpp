@@ -18,6 +18,17 @@ TEST_CASE("XGraph TypeRegistry inheritance and compatibility", "[xgraph][types]"
     REQUIRE(!types.ArePinsCompatible("Float", ContainerKind::None, "ActorRef", ContainerKind::None));
     REQUIRE(!types.ArePinsCompatible("Exec", ContainerKind::None, "Bool", ContainerKind::None));
     REQUIRE(!types.ArePinsCompatible("Pose", ContainerKind::None, "Float", ContainerKind::None));
+
+    // A Get Action Value output (typed ActionValue, but carrying a concrete
+    // Bool/Float/Vector at runtime) may drive numeric, boolean and vector inputs,
+    // so a controller graph can wire "Move" straight into Add Movement Input.
+    REQUIRE(types.ArePinsCompatible("ActionValue", ContainerKind::None, "Vector3", ContainerKind::None));
+    REQUIRE(types.ArePinsCompatible("ActionValue", ContainerKind::None, "Vector2", ContainerKind::None));
+    REQUIRE(types.ArePinsCompatible("ActionValue", ContainerKind::None, "Float", ContainerKind::None));
+    REQUIRE(types.ArePinsCompatible("ActionValue", ContainerKind::None, "Bool", ContainerKind::None));
+    // It is not a free pass to unrelated reference/string pins.
+    REQUIRE(!types.ArePinsCompatible("ActionValue", ContainerKind::None, "ActorRef", ContainerKind::None));
+    REQUIRE(!types.ArePinsCompatible("ActionValue", ContainerKind::None, "String", ContainerKind::None));
 }
 
 TEST_CASE("XGraph ConnectionValidator rejects invalid links and pure cycles", "[xgraph][validation]") {

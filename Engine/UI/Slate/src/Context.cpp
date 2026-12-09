@@ -512,6 +512,17 @@ void Context::GradientRect(const Rect& rect, Color top, Color bottom) {
     m_draw.AddRectFilledGradient(rect, top, bottom);
 }
 
+void Context::PropertyRowGrid(const Rect& band, f32 dividerX) {
+    const Color line = theme().propertyDivider;
+    Panel({band.x, band.Bottom() - 1.0f, band.w, 1.0f}, line);
+    if (dividerX > band.x)
+        Panel({dividerX, band.y, 1.0f, band.h - 1.0f}, line);
+}
+
+void Context::HeaderSeparator(const Rect& header) {
+    Panel({header.x, header.Bottom() - 1.0f, header.w, 1.0f}, theme().separator);
+}
+
 void Context::Triangle(Vec2 a, Vec2 b, Vec2 c, Color color) {
     m_draw.AddTriangle(a, b, c, color);
 }

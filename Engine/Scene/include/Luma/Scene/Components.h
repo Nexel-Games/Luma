@@ -5,6 +5,7 @@
 
 #include "Luma/Math/Math.h"
 #include "Luma/ProMesh/EditableMesh.h"
+#include "Luma/ProMesh/Primitives.h"
 #include "Luma/RHI/Renderer.h"
 #include "Luma/Asset/AssetId.h"
 
@@ -125,6 +126,16 @@ struct LandscapeComponent {
 struct ProMeshComponent {
     ProMesh::EditableMesh mesh;
 
+    // Parametric primitive source. While `parametric` is true, `mesh` is a
+    // regenerated copy of BuildPrimitive(primitiveKind, primitiveParams) and the
+    // ProMesh panel shows editable shape properties (step count, radius, ...).
+    // The first destructive topology edit (extrude, inset, delete, subdivide, a
+    // geometry transform, ...) commits `mesh` to a free-form editable mesh and
+    // clears `parametric`; this is one-way, mirroring Blender/Unreal primitives.
+    bool parametric = false;
+    ProMesh::PrimitiveKind primitiveKind = ProMesh::PrimitiveKind::Empty;
+    ProMesh::PrimitiveParams primitiveParams{};
+
     // Editor display settings (persisted with the actor).
     bool showWireframe = true;
     bool showVertices = true;
@@ -174,8 +185,35 @@ struct CharacterControllerComponent {
     f32 moveSpeed = 3.5f;
     std::string speedParameter = "Speed";
     std::string movingParameter = "IsMoving";
+
+    // Capsule + physics. When usePhysics is set and a physics system is active,
+    // the character is a kinematic capsule: it collides with the world, is held
+    // up by gravity (falls when unsupported), steps over small ledges and slides
+    // along walls. With no physics system (or usePhysics off) it falls back to
+    // the simple transform mover (no collision), so existing scenes still run.
+    bool usePhysics = true;
+    f32 capsuleHeight = 1.8f;    // total capsule height (m)
+    f32 capsuleRadius = 0.35f;   // capsule radius (m)
+    // Capsule centre relative to the entity transform. Mesh origins usually sit
+    // at the feet, so the capsule is lifted by ~half its height to wrap the body
+    // instead of sinking into the floor. Adjust to line the capsule up with the
+    // character art.
+    Math::Vec3 capsuleOffset{0.0f, 0.9f, 0.0f};
+    f32 stepOffset = 0.35f;      // max step-up height (m)
+    f32 slopeLimitDeg = 45.0f;   // max walkable slope
+    f32 jumpSpeed = 5.0f;        // initial jump velocity (m/s)
+    f32 airControl = 0.35f;      // steering authority while airborne (0..1)
+
+    // --- Transient runtime state (not serialized) ---------------------------
     f32 inputForward = 0.0f;
     f32 inputRight = 0.0f;
+    // World-space horizontal move direction for this step (magnitude <= 1); the
+    // physics capsule consumes it (scaled by moveSpeed) instead of the simple
+    // mover integrating the transform directly.
+    Math::Vec3 desiredMove{0.0f, 0.0f, 0.0f};
+    bool jumpRequested = false;  // edge-triggered; consumed by the physics step
+    bool grounded = false;       // physics capsule rests on a surface this step
+    bool physicsGoverned = false;// a physics system is driving this capsule
 };
 
 // Navigation authoring and runtime components. Their reflected fields are

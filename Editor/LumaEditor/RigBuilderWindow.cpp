@@ -177,9 +177,8 @@ struct DetailsLayout {
     f32 NameColumn() const { return std::clamp(w * 0.36f, 96.0f, 180.0f); }
 
     void Grid(f32 top, f32 h, f32 divX) {
-        const Color line = ui.theme().propertyDivider;
-        ui.Panel({body.x, top + h - 1.0f, body.w, 1.0f}, line);
-        if (divX > body.x) ui.Panel({divX, top, 1.0f, h - 1.0f}, line);
+        // Shared Slate primitive — identical rects to the former inline draw.
+        ui.PropertyRowGrid({body.x, top, body.w, h}, divX);
     }
 
     void Section(std::string_view title) {

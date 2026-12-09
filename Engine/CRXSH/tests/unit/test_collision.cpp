@@ -1,4 +1,6 @@
 #include <gtest/gtest.h>
+#include <cmath>
+#include <utility>
 #include <Luma/CRXSH/Core/PhysicsWorld.hpp>
 #include <Luma/CRXSH/Collision/Shapes.hpp>
 #include <Luma/CRXSH/Collision/Narrowphase.hpp>
@@ -88,6 +90,76 @@ TEST(CollisionNarrowphaseTest, BoxBoxSAT) {
     Math::Transform tSeparated{Math::Vec3{2.5f, 0.0f, 0.0f}};
     manifold.clear();
     EXPECT_FALSE(Narrowphase::testBoxBox(bA, tA, bB, tSeparated, manifold));
+}
+
+namespace {
+// A convex hull of a box with the given half extents (8 corners, local space).
+ConvexShape makeConvexBox(float hx, float hy, float hz) {
+    ConvexShape c;
+    for (int sx = -1; sx <= 1; sx += 2)
+        for (int sy = -1; sy <= 1; sy += 2)
+            for (int sz = -1; sz <= 1; sz += 2)
+                c.points.push_back(Math::Vec3{hx * sx, hy * sy, hz * sz});
+    return c;
+}
+ColliderDesc makeDesc(ShapeData shape) {
+    ColliderDesc d;
+    d.shape = std::move(shape);
+    return d;
+}
+}  // namespace
+
+TEST(CollisionNarrowphaseTest, ConvexVsBoxPenetration) {
+    ColliderDesc a = makeDesc(makeConvexBox(0.5f, 0.5f, 0.5f));
+    ColliderDesc b = makeDesc(BoxShape{Math::Vec3{0.5f, 0.5f, 0.5f}});
+    Math::Transform tA{Math::Vec3{0.9f, 0.0f, 0.0f}};  // convex spans 0.4..1.4
+    Math::Transform tB{Math::Vec3::zero()};            // box spans -0.5..0.5 -> overlap 0.1
+
+    ContactManifold m;
+    EXPECT_TRUE(Narrowphase::testCollision(a, tA, b, tB, m));
+    ASSERT_TRUE(m.hasContact());
+    EXPECT_GT(m.points[0].penetrationDepth, 0.0f);
+    EXPECT_NEAR(m.points[0].penetrationDepth, 0.1f, 0.03f);
+    EXPECT_GT(std::fabs(m.points[0].normal.x), 0.9f);
+
+    // Clearly separated -> no contact.
+    Math::Transform tFar{Math::Vec3{3.0f, 0.0f, 0.0f}};
+    m.clear();
+    EXPECT_FALSE(Narrowphase::testCollision(a, tFar, b, tB, m));
+}
+
+TEST(CollisionNarrowphaseTest, ConvexVsPlaneRestsOnTop) {
+    ColliderDesc a = makeDesc(makeConvexBox(0.5f, 0.5f, 0.5f));
+    ColliderDesc b = makeDesc(PlaneShape{Math::Vec3::up(), 0.0f});  // y = 0
+    Math::Transform tA{Math::Vec3{0.0f, 0.3f, 0.0f}};  // bottom corners at y = -0.2
+    Math::Transform tB{Math::Vec3::zero()};
+
+    ContactManifold m;
+    EXPECT_TRUE(Narrowphase::testCollision(a, tA, b, tB, m));
+    ASSERT_TRUE(m.hasContact());
+    EXPECT_EQ(m.pointCount, 4);
+    for (uint8_t i = 0; i < m.pointCount; ++i) {
+        EXPECT_NEAR(m.points[i].penetrationDepth, 0.2f, 1e-4f);
+        // Normal points from the convex (A) down into the plane (B).
+        EXPECT_NEAR(m.points[i].normal.y, -1.0f, 1e-4f);
+    }
+}
+
+TEST(CollisionNarrowphaseTest, ConvexVsConvexOverlap) {
+    ColliderDesc a = makeDesc(makeConvexBox(1.0f, 1.0f, 1.0f));
+    ColliderDesc b = makeDesc(makeConvexBox(1.0f, 1.0f, 1.0f));
+    Math::Transform tA{Math::Vec3::zero()};
+    Math::Transform tB{Math::Vec3{1.8f, 0.0f, 0.0f}};  // overlap 0.2 along X
+
+    ContactManifold m;
+    EXPECT_TRUE(Narrowphase::testCollision(a, tA, b, tB, m));
+    ASSERT_TRUE(m.hasContact());
+    EXPECT_NEAR(m.points[0].penetrationDepth, 0.2f, 0.03f);
+    EXPECT_GT(std::fabs(m.points[0].normal.x), 0.9f);
+
+    Math::Transform tSep{Math::Vec3{2.5f, 0.0f, 0.0f}};
+    m.clear();
+    EXPECT_FALSE(Narrowphase::testCollision(a, tA, b, tSep, m));
 }
 
 TEST(CollisionBroadphaseTest, DynamicAABBTreeInsertionAndQuery) {

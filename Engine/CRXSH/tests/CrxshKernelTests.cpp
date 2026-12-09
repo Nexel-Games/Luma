@@ -122,3 +122,73 @@ TEST_CASE("CRXSH: raycast hits a sphere collider from above", "[crxsh][queries]"
     CHECK_THAT(hit.distance, WithinAbs(4.5f, 0.05f));
     CHECK_THAT(hit.position.y, WithinAbs(0.5f, 0.05f));
 }
+
+namespace {
+// A convex hull of a box (8 corners) in local space.
+Collision::ConvexShape convexBox(Real hx, Real hy, Real hz) {
+    Collision::ConvexShape c;
+    for (int sx = -1; sx <= 1; sx += 2)
+        for (int sy = -1; sy <= 1; sy += 2)
+            for (int sz = -1; sz <= 1; sz += 2)
+                c.points.push_back(Math::Vec3{hx * sx, hy * sy, hz * sz});
+    return c;
+}
+} // namespace
+
+TEST_CASE("CRXSH: a dynamic convex body rests on a static floor", "[crxsh][collision][convex]") {
+    PhysicsWorld world;
+
+    // Static box floor: top surface at y = 0.
+    RigidBodyDesc floorDesc;
+    floorDesc.motionType = MotionType::Static;
+    floorDesc.transform = Math::Transform{Math::Vec3{0.0f, -0.5f, 0.0f}, Math::Quat::identity()};
+    auto floor = world.createBody(floorDesc);
+    REQUIRE(floor.isSuccess());
+    Collision::ColliderDesc floorCol;
+    floorCol.shape = Collision::BoxShape{Math::Vec3{5.0f, 0.5f, 5.0f}};
+    REQUIRE(world.setBodyCollider(floor.value(), floorCol) == ResultStatus::Success);
+
+    // Dynamic convex cube (half 0.5) dropped from y = 3.
+    auto cube = world.createBody(makeDynamic(Math::Vec3{0.0f, 3.0f, 0.0f}));
+    REQUIRE(cube.isSuccess());
+    Collision::ColliderDesc cubeCol;
+    cubeCol.shape = convexBox(0.5f, 0.5f, 0.5f);
+    cubeCol.restitution = 0.0f;
+    REQUIRE(world.setBodyCollider(cube.value(), cubeCol) == ResultStatus::Success);
+
+    const Real fixed = world.getDesc().fixedDeltaTime;
+    const int steps = static_cast<int>(std::lround(3.0f / fixed));
+    for (int i = 0; i < steps; ++i) world.step(fixed);
+
+    const auto xf = world.getBodyTransform(cube.value());
+    REQUIRE(xf.isSuccess());
+    // It must settle on the floor (centre near y = 0.5), not sink through it.
+    CHECK(xf.value().position.y > 0.3f);
+    CHECK(xf.value().position.y < 0.8f);
+}
+
+TEST_CASE("CRXSH: raycast hits a convex collider from above", "[crxsh][queries][convex]") {
+    PhysicsWorld world;
+
+    RigidBodyDesc d;
+    d.motionType = MotionType::Static;
+    d.transform = Math::Transform{Math::Vec3::zero(), Math::Quat::identity()};
+    auto body = world.createBody(d);
+    REQUIRE(body.isSuccess());
+
+    Collision::ColliderDesc collider;
+    collider.shape = convexBox(0.5f, 0.5f, 0.5f);  // top at y = 0.5
+    REQUIRE(world.setBodyCollider(body.value(), collider) == ResultStatus::Success);
+    world.step(world.getDesc().fixedDeltaTime);
+
+    Queries::Ray ray;
+    ray.origin = Math::Vec3{0.0f, 5.0f, 0.0f};
+    ray.direction = Math::Vec3{0.0f, -1.0f, 0.0f};
+    ray.maxDistance = 100.0f;
+
+    Queries::RaycastHit hit;
+    REQUIRE(world.raycast(ray, hit));
+    CHECK(hit.hasHit);
+    CHECK(hit.bodyHandle == body.value());
+    CHECK_THAT(hit.distance, WithinAbs(4.5f, 0.1f));
+}

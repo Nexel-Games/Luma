@@ -104,6 +104,22 @@ struct TextComponent {
     HorizontalTextAlignment horizontalAlignment = HorizontalTextAlignment::Left;
     VerticalTextAlignment verticalAlignment = VerticalTextAlignment::Top;
     TextWrapMode wrap = TextWrapMode::Word;
+
+    // Outline: a colored stroke around glyphs. Width is clamped by the renderer.
+    bool outlineEnabled = false;
+    Color outlineColor{0, 0, 0, 255};
+    f32 outlineWidth = 0.0f;
+
+    // Shadow: an offset, optionally softened, drop shadow behind glyphs.
+    bool shadowEnabled = false;
+    Color shadowColor{0, 0, 0, 160};
+    Math::Vec2 shadowOffset{1.0f, 1.0f};  // pixels, +x right / +y down
+    f32 shadowSoftness = 0.0f;            // 0 = hard; >0 approximated with extra copies
+
+    // Background: a filled chip behind the measured text block.
+    bool backgroundEnabled = false;
+    Color backgroundColor{0, 0, 0, 128};
+    Insets backgroundPadding{};
 };
 
 enum class RegistryError : u8 {

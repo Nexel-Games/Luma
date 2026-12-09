@@ -119,6 +119,16 @@ struct PanelContext {
     std::function<void(bool committed)> onProMeshGizmoEnd;
     std::function<void(const Math::Vec3& origin, const Math::Vec3& direction, bool additive)>
         onProMeshPickRay;
+    // Marquee box-select: the viewport reports the combined view-projection matrix
+    // and the drag rectangle in NDC (x,y in [-1,1]); the owner selects every
+    // element whose projected point falls inside. `additive` adds to the current
+    // selection, `subtract` removes, neither replaces.
+    std::function<void(const Math::Mat4& viewProj, const Math::Vec2& ndcMin,
+                       const Math::Vec2& ndcMax, bool additive, bool subtract)>
+        onProMeshBoxSelect;
+    // A selection-set op from the viewport right-click menu. Op codes: 0 Grow,
+    // 1 Shrink, 2 Linked, 3 Inner, 4 Loop X, 5 Loop Y, 6 Loop Z.
+    std::function<void(int op)> onProMeshSelectOp;
     // ProMesh primitive placement (Create grid): while proMeshPlacing is true a
     // hover reports the pointer ray every frame (for the ghost preview) and a
     // left click (released without dragging) drops the armed primitive there,
@@ -272,6 +282,10 @@ struct PanelContext {
     std::function<std::vector<std::string>()> listAnimationBlueprints;
     // Virtual paths of every XGraph Blueprint asset.
     std::function<std::vector<std::string>()> listXGraphs;
+    // Virtual paths of every Input Action asset (.linput).
+    std::function<std::vector<std::string>()> listInputAssets;
+    // Action-map names inside an Input Action asset (empty path or unknown -> {}).
+    std::function<std::vector<std::string>(const std::string& inputAssetPath)> listActionMaps;
     // Resolves a skeleton virtual path to its associated preview skeletal mesh.
     std::function<std::string(const std::string& skeletonPath)> previewMeshForSkeleton;
     // Resolves a virtual asset path to its on-disk package file.

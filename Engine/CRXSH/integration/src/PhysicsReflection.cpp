@@ -88,6 +88,22 @@ const TypeInfo<CapsuleColliderComponent>& GetTypeInfo<CapsuleColliderComponent>(
 }
 
 template <>
+const TypeInfo<MeshColliderComponent>& GetTypeInfo<MeshColliderComponent>() {
+    static const TypeInfo<MeshColliderComponent> info = [] {
+        TypeBuilder<MeshColliderComponent> b("MeshCollider");
+        b.Property("friction", &MeshColliderComponent::friction).Category("Mesh Collider").Range(0.0, 2.0);
+        b.Property("restitution", &MeshColliderComponent::restitution)
+            .Category("Mesh Collider")
+            .Range(0.0, 1.0);
+        b.Property("isTrigger", &MeshColliderComponent::isTrigger).Category("Mesh Collider");
+        b.Property("layer", &MeshColliderComponent::layer).Category("Mesh Collider");
+        b.Property("collidesWith", &MeshColliderComponent::collidesWith).Category("Mesh Collider");
+        return b.Build();
+    }();
+    return info;
+}
+
+template <>
 const TypeInfo<TerrainColliderComponent>& GetTypeInfo<TerrainColliderComponent>() {
     static const TypeInfo<TerrainColliderComponent> info = [] {
         TypeBuilder<TerrainColliderComponent> b("TerrainCollider");

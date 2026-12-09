@@ -189,10 +189,55 @@ void CanvasRenderer::DrawElement(const Registry& registry, ElementHandle handle,
             m_metrics.glyphs += layout.glyphs.size();
             m_metrics.missingGlyphs += layout.missingGlyphs;
             m_drawList.PushClip(element->computedRect);
-            for (const PositionedGlyph& positioned : layout.glyphs) {
-                m_drawList.AddQuad(positioned.glyph.texture,
-                    {positioned.x, positioned.y, positioned.glyph.width, positioned.glyph.height},
-                    positioned.glyph.uv, element->text.color, opacity);
+            if (!layout.glyphs.empty()) {
+                const TextComponent& text = element->text;
+                // Redraw the whole glyph run offset by (dx, dy) in a single color.
+                auto drawGlyphRun = [&](f32 dx, f32 dy, Color color) {
+                    for (const PositionedGlyph& g : layout.glyphs)
+                        m_drawList.AddQuad(g.glyph.texture,
+                            {g.x + dx, g.y + dy, g.glyph.width, g.glyph.height},
+                            g.glyph.uv, color, opacity);
+                };
+                // Pass 1: background chip behind the measured glyph block.
+                if (text.backgroundEnabled) {
+                    f32 minX = layout.glyphs.front().x;
+                    f32 minY = layout.glyphs.front().y;
+                    f32 maxX = minX;
+                    f32 maxY = minY;
+                    for (const PositionedGlyph& g : layout.glyphs) {
+                        minX = std::min(minX, g.x);
+                        minY = std::min(minY, g.y);
+                        maxX = std::max(maxX, g.x + g.glyph.width);
+                        maxY = std::max(maxY, g.y + g.glyph.height);
+                    }
+                    const Insets& pad = text.backgroundPadding;
+                    m_drawList.AddQuad(0,
+                        {minX - pad.left, minY - pad.top,
+                         (maxX - minX) + pad.left + pad.right,
+                         (maxY - minY) + pad.top + pad.bottom},
+                        {0, 0, 1, 1}, text.backgroundColor, opacity);
+                }
+                // Pass 2: drop shadow, optionally softened with a small offset ring.
+                if (text.shadowEnabled) {
+                    drawGlyphRun(text.shadowOffset.x, text.shadowOffset.y, text.shadowColor);
+                    if (text.shadowSoftness > 0.0f) {
+                        const f32 s = text.shadowSoftness;
+                        const Math::Vec2 ring[4] = {{s, 0}, {-s, 0}, {0, s}, {0, -s}};
+                        for (const Math::Vec2& o : ring)
+                            drawGlyphRun(text.shadowOffset.x + o.x,
+                                         text.shadowOffset.y + o.y, text.shadowColor);
+                    }
+                }
+                // Pass 3: outline ring (8 offsets) at the clamped width.
+                if (text.outlineEnabled && text.outlineWidth > 0.0f) {
+                    const f32 w = std::clamp(text.outlineWidth, 0.0f, 4.0f);
+                    const Math::Vec2 ring[8] = {{w, 0},  {-w, 0}, {0, w},  {0, -w},
+                                                {w, w},  {w, -w}, {-w, w}, {-w, -w}};
+                    for (const Math::Vec2& o : ring)
+                        drawGlyphRun(o.x, o.y, text.outlineColor);
+                }
+                // Pass 4: fill.
+                drawGlyphRun(0.0f, 0.0f, text.color);
             }
             m_drawList.PopClip();
         }

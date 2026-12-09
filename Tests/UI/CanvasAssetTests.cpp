@@ -1,3 +1,4 @@
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
 #include <chrono>
@@ -184,4 +185,57 @@ TEST_CASE("Canvas Component scene serialization preserves authoring configuratio
     CHECK_FALSE(restored.visibleOnStart);
     CHECK(restored.updateWhilePaused);
     CHECK(restored.pixelsPerUnit == 75.0f);
+}
+
+TEST_CASE("Text effect fields round-trip through serialization", "[ui][canvas][text]") {
+    CanvasAsset source = CanvasAsset::CreateDefault("Effects");
+    CanvasElementDefinition el;
+    el.id = {source.assetId.high, 10};
+    el.parent = source.rootId;
+    el.type = "Text";
+    el.text.content = "HP";
+    el.text.outlineEnabled = true;
+    el.text.outlineColor = {10, 20, 30, 255};
+    el.text.outlineWidth = 2.0f;
+    el.text.shadowEnabled = true;
+    el.text.shadowColor = {1, 2, 3, 200};
+    el.text.shadowOffset = {2.0f, 3.0f};
+    el.text.shadowSoftness = 1.5f;
+    el.text.backgroundEnabled = true;
+    el.text.backgroundColor = {4, 5, 6, 180};
+    el.text.backgroundPadding = {1.0f, 2.0f, 3.0f, 4.0f};
+    source.elements.push_back(el);
+
+    std::string json = CanvasSerializer::SaveToString(source);
+    CanvasAsset loaded;
+    std::string error;
+    REQUIRE(CanvasSerializer::LoadFromString(loaded, json, &error));
+    const CanvasElementDefinition& got = loaded.elements.back();
+    CHECK(got.text.outlineEnabled);
+    CHECK(got.text.outlineColor == Color{10, 20, 30, 255});
+    CHECK(got.text.outlineWidth == Catch::Approx(2.0f));
+    CHECK(got.text.shadowEnabled);
+    CHECK(got.text.shadowColor == Color{1, 2, 3, 200});
+    CHECK(got.text.shadowOffset.x == Catch::Approx(2.0f));
+    CHECK(got.text.shadowOffset.y == Catch::Approx(3.0f));
+    CHECK(got.text.shadowSoftness == Catch::Approx(1.5f));
+    CHECK(got.text.backgroundEnabled);
+    CHECK(got.text.backgroundColor == Color{4, 5, 6, 180});
+    CHECK(got.text.backgroundPadding.left == Catch::Approx(1.0f));
+    CHECK(got.text.backgroundPadding.top == Catch::Approx(2.0f));
+    CHECK(got.text.backgroundPadding.right == Catch::Approx(3.0f));
+    CHECK(got.text.backgroundPadding.bottom == Catch::Approx(4.0f));
+}
+
+TEST_CASE("Text without effect keys loads with effects off", "[ui][canvas][text]") {
+    CanvasAsset source = CanvasAsset::CreateDefault("Legacy");
+    std::string json = CanvasSerializer::SaveToString(source);
+    CanvasAsset loaded;
+    std::string error;
+    REQUIRE(CanvasSerializer::LoadFromString(loaded, json, &error));
+    for (const auto& e : loaded.elements) {
+        CHECK_FALSE(e.text.outlineEnabled);
+        CHECK_FALSE(e.text.shadowEnabled);
+        CHECK_FALSE(e.text.backgroundEnabled);
+    }
 }

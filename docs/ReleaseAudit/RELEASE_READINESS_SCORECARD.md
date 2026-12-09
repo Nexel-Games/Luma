@@ -1,5 +1,7 @@
 # Luma Engine 1.0 Beta — Release Readiness Scorecard
 
+> **⚠️ SUPERSEDED / HISTORICAL — reconciled 2026-12-06.** Frozen snapshot of revision `bee080c4` (`feature/lighting-foundation`, audited 2026-11-30). It predates XGraph gameplay scripting, the standalone-runtime scene-load path, and the `Engine/Packaging` cook/stage pipeline; claims such as "XGraph absent", "no gameplay scripting", and packaging "deferred/blocked" are no longer true on `main`. **Current source of truth:** [`PUBLIC_BETA_ROADMAP.md`](PUBLIC_BETA_ROADMAP.md) for beta status and [`Task-Dos/GOAL.md`](../../Task-Dos/GOAL.md) for per-subsystem progress. Kept for historical reference only — do not plan against it.
+
 Revision `bee080c4` · 2026-11-30 · based on the 69 features in `FEATURE_VERIFICATION_MATRIX.md` and the unit-test run (1031 cases, 1026 pass).
 
 ## Feature counts (all discovered features)

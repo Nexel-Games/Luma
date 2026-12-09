@@ -1,0 +1,6 @@
+{
+  "templateVersion": 1,
+  "displayName": "Empty",
+  "description": "A minimal lit scene: sky, a directional light, a ground plane and a camera.",
+  "startupScene": "Assets/Scenes/Main.lscene"
+}

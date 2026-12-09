@@ -214,6 +214,66 @@ ComponentVariant LightVariant(std::string name, LightType type, std::string tool
 
 }  // namespace
 
+RegistrationSet RegisterProMeshComponents(ComponentRegistry& registry) {
+    RegistrationSet set;
+    ComponentDesc proMesh = EngineComponent(
+        "ProMesh", "ProMesh", "Rendering", "ActorMesh",
+        "A native editable polygon mesh authored with the ProMesh modelling tools.");
+    proMesh.owner = "ProMesh";
+    proMesh.outlinerPriority = 36;
+    proMesh.outlinerIcon = [](const Scene&, Entity) { return "ActorMesh"; };
+    proMesh.write = [](const Scene& scene, Entity e, SerialValue& out) {
+        const auto& c = scene.Registry().get<ProMeshComponent>(e);
+        out = SerialValue::MakeObject();
+        out["mesh"] = ProMesh::SerializeEditableMesh(c.mesh);
+        if (c.parametric) {
+            out["parametric"] = true;
+            out["primitiveKind"] = static_cast<i64>(c.primitiveKind);
+            out["primitiveParams"] = ProMesh::SerializePrimitiveParams(c.primitiveParams);
+        }
+        out["showWireframe"] = c.showWireframe;
+        out["showVertices"] = c.showVertices;
+        out["showFaces"] = c.showFaces;
+        out["castShadow"] = c.castShadow;
+        out["affectGI"] = c.affectGI;
+        out["emissiveGIBoost"] = static_cast<f64>(c.emissiveGIBoost);
+        out["sourceAsset"] = c.sourceAsset;
+    };
+    proMesh.read = [](Scene& scene, Entity e, const SerialValue& in) {
+        ProMeshComponent c;
+        if (const SerialValue* mesh = in.Find("mesh")) {
+            std::string error;
+            if (!ProMesh::DeserializeEditableMesh(*mesh, c.mesh, &error)) {
+                LUMA_LOG_ERROR("Components", "ProMesh on entity {} could not be read: {}",
+                               static_cast<u32>(e), error);
+            }
+        }
+        if (const SerialValue* v = in.Find("parametric")) c.parametric = v->AsBool(false);
+        if (const SerialValue* v = in.Find("primitiveKind")) {
+            const i64 k = v->AsInt(static_cast<i64>(ProMesh::PrimitiveKind::Empty));
+            if (k >= 0 && k < static_cast<i64>(ProMesh::PrimitiveKind::Count))
+                c.primitiveKind = static_cast<ProMesh::PrimitiveKind>(k);
+        }
+        if (const SerialValue* v = in.Find("primitiveParams"))
+            ProMesh::DeserializePrimitiveParams(*v, c.primitiveParams);
+        if (const SerialValue* v = in.Find("showWireframe")) c.showWireframe = v->AsBool(true);
+        if (const SerialValue* v = in.Find("showVertices")) c.showVertices = v->AsBool(true);
+        if (const SerialValue* v = in.Find("showFaces")) c.showFaces = v->AsBool(false);
+        if (const SerialValue* v = in.Find("castShadow")) c.castShadow = v->AsBool(true);
+        if (const SerialValue* v = in.Find("affectGI")) c.affectGI = v->AsBool(true);
+        if (const SerialValue* v = in.Find("emissiveGIBoost")) c.emissiveGIBoost = static_cast<f32>(v->AsFloat(1.0));
+        if (const SerialValue* v = in.Find("sourceAsset")) c.sourceAsset = v->AsString();
+        scene.Registry().emplace_or_replace<ProMeshComponent>(e, std::move(c));
+    };
+    proMesh.reset = [](Scene& scene, Entity e) {
+        if (scene.Registry().all_of<ProMeshComponent>(e)) {
+            scene.Registry().replace<ProMeshComponent>(e, ProMeshComponent{});
+        }
+    };
+    set.Add(registry.Register<ProMeshComponent>(std::move(proMesh)));
+    return set;
+}
+
 RegistrationSet RegisterBuiltinComponents(ComponentRegistry& registry) {
     RegistrationSet set;
 
@@ -255,47 +315,8 @@ RegistrationSet RegisterBuiltinComponents(ComponentRegistry& registry) {
     landscape.onePerScene = true;
     set.Add(registry.Register<LandscapeComponent>(std::move(landscape)));
 
-    ComponentDesc proMesh = EngineComponent(
-        "ProMesh", "ProMesh", "Rendering", "ActorMesh",
-        "A native editable polygon mesh authored with the ProMesh modelling tools.");
-    proMesh.outlinerPriority = 36;
-    proMesh.outlinerIcon = [](const Scene&, Entity) { return "ActorMesh"; };
-    proMesh.write = [](const Scene& scene, Entity e, SerialValue& out) {
-        const auto& c = scene.Registry().get<ProMeshComponent>(e);
-        out = SerialValue::MakeObject();
-        out["mesh"] = ProMesh::SerializeEditableMesh(c.mesh);
-        out["showWireframe"] = c.showWireframe;
-        out["showVertices"] = c.showVertices;
-        out["showFaces"] = c.showFaces;
-        out["castShadow"] = c.castShadow;
-        out["affectGI"] = c.affectGI;
-        out["emissiveGIBoost"] = static_cast<f64>(c.emissiveGIBoost);
-        out["sourceAsset"] = c.sourceAsset;
-    };
-    proMesh.read = [](Scene& scene, Entity e, const SerialValue& in) {
-        ProMeshComponent c;
-        if (const SerialValue* mesh = in.Find("mesh")) {
-            std::string error;
-            if (!ProMesh::DeserializeEditableMesh(*mesh, c.mesh, &error)) {
-                LUMA_LOG_ERROR("Components", "ProMesh on entity {} could not be read: {}",
-                               static_cast<u32>(e), error);
-            }
-        }
-        if (const SerialValue* v = in.Find("showWireframe")) c.showWireframe = v->AsBool(true);
-        if (const SerialValue* v = in.Find("showVertices")) c.showVertices = v->AsBool(true);
-        if (const SerialValue* v = in.Find("showFaces")) c.showFaces = v->AsBool(false);
-        if (const SerialValue* v = in.Find("castShadow")) c.castShadow = v->AsBool(true);
-        if (const SerialValue* v = in.Find("affectGI")) c.affectGI = v->AsBool(true);
-        if (const SerialValue* v = in.Find("emissiveGIBoost")) c.emissiveGIBoost = static_cast<f32>(v->AsFloat(1.0));
-        if (const SerialValue* v = in.Find("sourceAsset")) c.sourceAsset = v->AsString();
-        scene.Registry().emplace_or_replace<ProMeshComponent>(e, std::move(c));
-    };
-    proMesh.reset = [](Scene& scene, Entity e) {
-        if (scene.Registry().all_of<ProMeshComponent>(e)) {
-            scene.Registry().replace<ProMeshComponent>(e, ProMeshComponent{});
-        }
-    };
-    set.Add(registry.Register<ProMeshComponent>(std::move(proMesh)));
+    // ProMesh is registered by the ProMesh plugin (off by default), not here.
+    // See RegisterProMeshComponents.
 
     ComponentDesc animation;
     animation.id = "AnimationPlayer";

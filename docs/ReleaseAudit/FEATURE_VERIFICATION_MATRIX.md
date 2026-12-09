@@ -1,5 +1,7 @@
 # Luma Engine — Feature Verification Matrix
 
+> **⚠️ SUPERSEDED / HISTORICAL — reconciled 2026-12-06.** Frozen snapshot of revision `bee080c4` (`feature/lighting-foundation`, audited 2026-11-30). It predates XGraph gameplay scripting, the standalone-runtime scene-load path, and the `Engine/Packaging` cook/stage pipeline; claims such as "XGraph absent", "no gameplay scripting", and packaging "deferred/blocked" are no longer true on `main`. **Current source of truth:** [`PUBLIC_BETA_ROADMAP.md`](PUBLIC_BETA_ROADMAP.md) for beta status and [`Task-Dos/GOAL.md`](../../Task-Dos/GOAL.md) for per-subsystem progress. Kept for historical reference only — do not plan against it.
+
 Revision `bee080c4`. Statuses per the audit rubric. **Evidence** = source/tests found. **Verification Result** = what was actually executed this session. Unit tests were run (`LumaTests.exe`, 1031 cases / 1026 pass); interactive editor runtime was **not** driven, so many user-facing items are UNVERIFIED for live behavior even where source + tests are strong.
 
 Status key: COMPLETE · PARTIAL · BROKEN · MISSING · UNVERIFIED · OUT-OF-SCOPE.

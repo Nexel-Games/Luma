@@ -2,6 +2,9 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <functional>
+#include <limits>
+#include <memory>
 #include <unordered_map>
 
 #include "Luma/CRXSH/Engine/PhysicsComponents.h"
@@ -55,6 +58,7 @@ void ApplyFilter(const entt::registry& reg, entt::entity e, CRXSH::Collision::Co
     if (const auto* c = reg.try_get<BoxColliderComponent>(e))      set(c->isTrigger, c->layer, c->collidesWith);
     else if (const auto* s = reg.try_get<SphereColliderComponent>(e))  set(s->isTrigger, s->layer, s->collidesWith);
     else if (const auto* p = reg.try_get<CapsuleColliderComponent>(e)) set(p->isTrigger, p->layer, p->collidesWith);
+    else if (const auto* m = reg.try_get<MeshColliderComponent>(e))    set(m->isTrigger, m->layer, m->collidesWith);
     else if (const auto* t = reg.try_get<TerrainColliderComponent>(e)) set(false, t->layer, t->collidesWith);
 }
 
@@ -88,6 +92,100 @@ std::shared_ptr<const CRXSH::Collision::HeightfieldData> BuildTerrainHeightfield
     return data;
 }
 
+// Convex-hull points (local space, entity scale baked in) for a mesh collider.
+// Small meshes keep all vertices; large meshes are reduced to their extreme
+// points along 26 directions (a bounded k-DOP convex approximation) so the
+// support function stays cheap.
+void BuildMeshHullPoints(const std::vector<Math::Vec3>& src, const Math::Vec3& scale,
+                         std::vector<CRXSH::Math::Vec3>& out) {
+    auto scaled = [&](const Math::Vec3& p) {
+        return CRXSH::Math::Vec3{p.x * scale.x, p.y * scale.y, p.z * scale.z};
+    };
+    if (src.empty()) return;
+    if (src.size() <= 256) {
+        out.reserve(src.size());
+        for (const Math::Vec3& p : src) out.push_back(scaled(p));
+        return;
+    }
+    for (int dx = -1; dx <= 1; ++dx)
+        for (int dy = -1; dy <= 1; ++dy)
+            for (int dz = -1; dz <= 1; ++dz) {
+                if (dx == 0 && dy == 0 && dz == 0) continue;
+                usize best = 0;
+                f32 bestDot = -std::numeric_limits<f32>::max();
+                for (usize i = 0; i < src.size(); ++i) {
+                    const f32 d = src[i].x * static_cast<f32>(dx) + src[i].y * static_cast<f32>(dy) +
+                                  src[i].z * static_cast<f32>(dz);
+                    if (d > bestDot) { bestDot = d; best = i; }
+                }
+                out.push_back(scaled(src[best]));
+            }
+}
+
+// Builds a mesh collider from a ProMesh: the geometry is split into connected
+// components (vertices joined through shared faces), and each component becomes
+// its own convex hull. Disjoint pieces (open stair treads, window bars, door
+// jambs) therefore collide as separate solids rather than one merged hull; a
+// single connected piece yields one hull. Returns false if nothing usable.
+bool BuildMeshColliderShape(const ProMeshComponent& pm, const Math::Vec3& scale,
+                            CRXSH::Collision::ColliderDesc& out) {
+    const std::vector<Math::Vec3>& pos = pm.mesh.positions;
+    const usize vn = pos.size();
+    if (vn < 4) return false;
+
+    // Fall back to a single hull over all vertices when there is no face
+    // connectivity to decompose by.
+    auto singleHull = [&]() -> bool {
+        CRXSH::Collision::ConvexShape hull;
+        BuildMeshHullPoints(pos, scale, hull.points);
+        if (hull.points.size() < 4) return false;
+        out.shape = std::move(hull);
+        return true;
+    };
+    if (pm.mesh.faces.empty()) return singleHull();
+
+    // Union-find over vertices connected through shared faces.
+    std::vector<u32> parent(vn);
+    for (u32 i = 0; i < vn; ++i) parent[i] = i;
+    std::function<u32(u32)> find = [&](u32 x) {
+        while (parent[x] != x) { parent[x] = parent[parent[x]]; x = parent[x]; }
+        return x;
+    };
+    auto unite = [&](u32 a, u32 b) { parent[find(a)] = find(b); };
+    for (const auto& f : pm.mesh.faces)
+        for (usize k = 1; k < f.vertices.size(); ++k)
+            if (f.vertices[0] < vn && f.vertices[k] < vn) unite(f.vertices[0], f.vertices[k]);
+
+    std::unordered_map<u32, std::vector<Math::Vec3>> groups;
+    for (u32 i = 0; i < vn; ++i) groups[find(i)].push_back(pos[i]);
+
+    std::vector<CRXSH::Collision::ConvexShape> hulls;
+    for (auto& [root, pts] : groups) {
+        if (pts.size() < 4) continue;
+        CRXSH::Collision::ConvexShape hull;
+        BuildMeshHullPoints(pts, scale, hull.points);
+        if (hull.points.size() >= 4) hulls.push_back(std::move(hull));
+    }
+    if (hulls.empty()) return singleHull();
+
+    if (hulls.size() == 1) {
+        out.shape = std::move(hulls.front());
+        return true;
+    }
+    auto compound = std::make_shared<CRXSH::Collision::CompoundShape>();
+    compound->children.reserve(hulls.size());
+    const f32 frac = 1.0f / static_cast<f32>(hulls.size());
+    for (auto& h : hulls) {
+        CRXSH::Collision::CompoundChild child;
+        child.shape = std::move(h);
+        child.localTransform = CRXSH::Math::Transform::identity();
+        child.massFraction = frac;
+        compound->children.push_back(std::move(child));
+    }
+    out.shape = std::move(compound);
+    return true;
+}
+
 // Builds the collider for an entity, baking entity scale into the shape. Returns
 // false if the entity carries no (supported) collider component.
 bool BuildCollider(const entt::registry& reg, entt::entity e, const Math::Vec3& scale,
@@ -116,6 +214,13 @@ bool BuildCollider(const entt::registry& reg, entt::entity e, const Math::Vec3& 
         out.friction = cap->friction;
         out.restitution = cap->restitution;
         built = true;
+    } else if (const auto* mesh = reg.try_get<MeshColliderComponent>(e)) {
+        const auto* pm = reg.try_get<ProMeshComponent>(e);
+        if (pm && BuildMeshColliderShape(*pm, scale, out)) {
+            out.friction = mesh->friction;
+            out.restitution = mesh->restitution;
+            built = true;
+        }
     } else if (const auto* terrain = reg.try_get<TerrainColliderComponent>(e)) {
         const auto* land = reg.try_get<LandscapeComponent>(e);
         if (terrain->enabled && land) {
@@ -135,7 +240,7 @@ bool HasAnyCollider(const entt::registry& reg, entt::entity e) {
     if (const auto* terrain = reg.try_get<TerrainColliderComponent>(e))
         if (terrain->enabled && reg.all_of<LandscapeComponent>(e)) return true;
     return reg.all_of<BoxColliderComponent>(e) || reg.all_of<SphereColliderComponent>(e) ||
-           reg.all_of<CapsuleColliderComponent>(e);
+           reg.all_of<CapsuleColliderComponent>(e) || reg.all_of<MeshColliderComponent>(e);
 }
 
 }  // namespace
@@ -364,6 +469,27 @@ void PhysicsSceneSystem::OnPlayBegin(Scene& scene) {
             std::make_unique<CRXSH::Gameplay::KinematicCharacterController>(d));
     }
 
+    // The engine CharacterController also runs as a kinematic capsule when it opts
+    // into physics (so it gains collision + gravity). The dedicated physics
+    // controller takes precedence if both are present.
+    for (auto [e, cc, tc] : reg.view<CharacterControllerComponent, TransformComponent>().each()) {
+        if (!cc.usePhysics) continue;
+        if (reg.all_of<PhysicsCharacterControllerComponent>(e)) continue;
+        CRXSH::Gameplay::CharacterControllerDesc d;
+        d.position = CRXSH::EngineBridge::ToKernel(tc.position + cc.capsuleOffset);
+        d.height = cc.capsuleHeight;
+        d.radius = cc.capsuleRadius;
+        d.stepOffset = cc.stepOffset;
+        d.slopeLimitDegrees = cc.slopeLimitDeg;
+        d.walkSpeed = cc.moveSpeed;
+        d.jumpSpeed = cc.jumpSpeed;
+        d.airControl = cc.airControl;
+        session->characters.emplace(
+            static_cast<std::uint32_t>(e),
+            std::make_unique<CRXSH::Gameplay::KinematicCharacterController>(d));
+        cc.physicsGoverned = true;  // the simple mover now defers position to us
+    }
+
     // Vehicles (chassis = the entity's own dynamic rigid body; built last so the
     // chassis body already exists).
     for (auto [e, vc] : reg.view<VehicleComponent>().each()) {
@@ -504,12 +630,26 @@ void PhysicsSceneSystem::FixedUpdate(Scene& scene, f64 dt) {
     for (auto& [raw, controller] : session->characters) {
         const entt::entity e{raw};
         if (!reg.valid(e)) continue;
-        auto* cc = reg.try_get<PhysicsCharacterControllerComponent>(e);
         auto* tc = reg.try_get<TransformComponent>(e);
-        if (!cc || !tc) continue;
-        controller->update(static_cast<CRXSH::Real>(dt), CRXSH::EngineBridge::ToKernel(cc->moveInput),
-                           cc->jumpRequested, *session->world);
-        cc->jumpRequested = false;  // edge-triggered
+        if (!tc) continue;
+        if (auto* pc = reg.try_get<PhysicsCharacterControllerComponent>(e)) {
+            controller->update(static_cast<CRXSH::Real>(dt),
+                               CRXSH::EngineBridge::ToKernel(pc->moveInput), pc->jumpRequested,
+                               *session->world);
+            pc->jumpRequested = false;  // edge-triggered
+        } else if (auto* cc = reg.try_get<CharacterControllerComponent>(e)) {
+            controller->update(static_cast<CRXSH::Real>(dt),
+                               CRXSH::EngineBridge::ToKernel(cc->desiredMove), cc->jumpRequested,
+                               *session->world);
+            cc->jumpRequested = false;  // edge-triggered
+            cc->grounded = controller->isGrounded();
+            // The capsule tracks the body centre; the transform (feet/art origin)
+            // is that minus the authored offset.
+            tc->position = CRXSH::EngineBridge::ToEngine(controller->getPosition()) - cc->capsuleOffset;
+            continue;
+        } else {
+            continue;
+        }
         tc->position = CRXSH::EngineBridge::ToEngine(controller->getPosition());
     }
 }

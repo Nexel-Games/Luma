@@ -223,6 +223,35 @@ std::vector<Slate::MenuEntry> ViewportPanel::BuildCameraSpeedMenu() {
     return b.Build();
 }
 
+std::vector<Slate::MenuEntry> ViewportPanel::BuildProMeshSelectMenu(PanelContext& ctx) {
+    Slate::MenuBuilder b;
+    auto op = ctx.onProMeshSelectOp;
+    const bool hasSel = ctx.proMeshHasSelection;
+    auto entry = [&](const char* label, Icon icon, int code, const char* tip, bool enabled) {
+        Slate::MenuEntryOptions o;
+        o.tooltip = tip;
+        o.enabled = enabled && static_cast<bool>(op);
+        b.AddEntry(label, icon, [op, code] {
+            if (op) op(code);
+        }, o);
+    };
+    b.BeginSection("Grow / Shrink");
+    entry("Grow Selection", Icon::None, 0, "Add one ring of neighbouring elements.", hasSel);
+    entry("Shrink Selection", Icon::None, 1, "Remove the selection's outer ring.", hasSel);
+    b.BeginSection("Region");
+    entry("Select Linked", Icon::None, 2, "Select the whole connected island.", hasSel);
+    entry("Select Inner Faces", Icon::None, 3, "Fill the region enclosed by the selection.",
+          hasSel);
+    b.BeginSection("Face Loop");
+    entry("Select Loop along X", Icon::None, 4, "Extend the selected faces into a strip along X.",
+          hasSel);
+    entry("Select Loop along Y", Icon::None, 5, "Extend the selected faces into a strip along Y.",
+          hasSel);
+    entry("Select Loop along Z", Icon::None, 6, "Extend the selected faces into a strip along Z.",
+          hasSel);
+    return b.Build();
+}
+
 // --- Toolbars ----------------------------------------------------------------------
 
 Slate::Rect ViewportPanel::DrawToolbar(Slate::Context& ui, const Slate::Rect& body,
@@ -1074,39 +1103,79 @@ void ViewportPanel::Draw(Slate::Context& ui, const Slate::Rect& body, PanelConte
         if (!ui.isMouseDown(0) && !ui.mouseReleased(0)) m_placeArmed = false;
     }
 
-    // Click-select: a left press that is released without dragging picks the
-    // actor under the cursor (empty space clears the selection).
+    // Click-select: a left press released without dragging picks the element
+    // under the cursor (empty space clears). In ProMesh mode a drag past the
+    // click threshold becomes a marquee box-select instead.
     if (!ctx.playing && !ctx.landscapeMode && !pmPlacing && ui.mousePressed(0) && inView && !navigating && !gizmoBusy) {
         m_pickArmed = true;
         m_pressPos = ui.mouse();
     }
     if (m_pickArmed && gizmo.Dragging()) m_pickArmed = false;
+
+    // Marquee: while held and dragged (ProMesh mode, not Alt-orbit), draw the
+    // selection rectangle; it is applied on release below.
+    const bool pmBox = ctx.proMeshMode && static_cast<bool>(ctx.onProMeshBoxSelect) && m_pickArmed &&
+                       !ui.altDown() && body.w > 0.0f && body.h > 0.0f;
+    if (pmBox && ui.isMouseDown(0)) {
+        const f32 dx = ui.mouse().x - m_pressPos.x, dy = ui.mouse().y - m_pressPos.y;
+        if (dx * dx + dy * dy >= 16.0f) {
+            const Slate::Rect r{std::min(m_pressPos.x, ui.mouse().x),
+                                std::min(m_pressPos.y, ui.mouse().y), std::fabs(dx), std::fabs(dy)};
+            ui.PanelRoundedBordered(r, Color::RGBA(90, 150, 230, 60), Color::RGB(120, 180, 255),
+                                    0.0f, 1.0f);
+        }
+    }
+
     if (m_pickArmed && ui.mouseReleased(0)) {
         m_pickArmed = false;
         const f32 dx = ui.mouse().x - m_pressPos.x, dy = ui.mouse().y - m_pressPos.y;
-        const bool canPick = ctx.proMeshMode ? static_cast<bool>(ctx.onProMeshPickRay)
-                                             : static_cast<bool>(ctx.onPickRay);
-        if (dx * dx + dy * dy < 16.0f && canPick && body.w > 0.0f && body.h > 0.0f) {
-            const Math::Mat4 inv = Math::Inverse(proj * *ctx.view);
-            const f32 nx = (ui.mouse().x - body.x) / body.w * 2.0f - 1.0f;
-            const f32 ny = (ui.mouse().y - body.y) / body.h * 2.0f - 1.0f;
-            auto unproject = [&](f32 z) {
-                const f32 x = inv.m[0] * nx + inv.m[4] * ny + inv.m[8] * z + inv.m[12];
-                const f32 y = inv.m[1] * nx + inv.m[5] * ny + inv.m[9] * z + inv.m[13];
-                const f32 zz = inv.m[2] * nx + inv.m[6] * ny + inv.m[10] * z + inv.m[14];
-                const f32 w = inv.m[3] * nx + inv.m[7] * ny + inv.m[11] * z + inv.m[15];
-                return Math::Vec3(x / w, y / w, zz / w);
+        const bool dragged = dx * dx + dy * dy >= 16.0f;
+        if (dragged && pmBox) {
+            auto toNdc = [&](const Slate::Vec2& p) {
+                return Math::Vec2((p.x - body.x) / body.w * 2.0f - 1.0f,
+                                  (p.y - body.y) / body.h * 2.0f - 1.0f);
             };
-            const Math::Vec3 o = unproject(0.0f);
-            const Math::Vec3 dir = Math::Normalize(unproject(1.0f) - o);
-            if (ctx.proMeshMode && ctx.onProMeshPickRay) {
-                ctx.onProMeshPickRay(o, dir, ui.shiftDown());
-            } else if (ctx.onPickRay) {
-                ctx.onPickRay(o, dir);
+            const Math::Vec2 a = toNdc(m_pressPos), c = toNdc(ui.mouse());
+            const Math::Vec2 lo{std::min(a.x, c.x), std::min(a.y, c.y)};
+            const Math::Vec2 hi{std::max(a.x, c.x), std::max(a.y, c.y)};
+            ctx.onProMeshBoxSelect(proj * *ctx.view, lo, hi, ui.shiftDown(), ui.ctrlDown());
+        } else if (!dragged) {
+            const bool canPick = ctx.proMeshMode ? static_cast<bool>(ctx.onProMeshPickRay)
+                                                 : static_cast<bool>(ctx.onPickRay);
+            if (canPick && body.w > 0.0f && body.h > 0.0f) {
+                const Math::Mat4 inv = Math::Inverse(proj * *ctx.view);
+                const f32 nx = (ui.mouse().x - body.x) / body.w * 2.0f - 1.0f;
+                const f32 ny = (ui.mouse().y - body.y) / body.h * 2.0f - 1.0f;
+                auto unproject = [&](f32 z) {
+                    const f32 x = inv.m[0] * nx + inv.m[4] * ny + inv.m[8] * z + inv.m[12];
+                    const f32 y = inv.m[1] * nx + inv.m[5] * ny + inv.m[9] * z + inv.m[13];
+                    const f32 zz = inv.m[2] * nx + inv.m[6] * ny + inv.m[10] * z + inv.m[14];
+                    const f32 w = inv.m[3] * nx + inv.m[7] * ny + inv.m[11] * z + inv.m[15];
+                    return Math::Vec3(x / w, y / w, zz / w);
+                };
+                const Math::Vec3 o = unproject(0.0f);
+                const Math::Vec3 dir = Math::Normalize(unproject(1.0f) - o);
+                if (ctx.proMeshMode && ctx.onProMeshPickRay) {
+                    ctx.onProMeshPickRay(o, dir, ui.shiftDown());
+                } else if (ctx.onPickRay) {
+                    ctx.onPickRay(o, dir);
+                }
             }
         }
     }
     if (!ui.isMouseDown(0) && !ui.mouseReleased(0)) m_pickArmed = false;
+
+    // Right-click in ProMesh mode (a click, not a fly-drag) opens the selection
+    // context menu at the cursor.
+    if (ctx.proMeshMode && static_cast<bool>(ctx.onProMeshSelectOp)) {
+        if (ui.mousePressed(1) && inView) m_rmbPressPos = ui.mouse();
+        if (ui.mouseReleased(1) && inView) {
+            const f32 dx = ui.mouse().x - m_rmbPressPos.x, dy = ui.mouse().y - m_rmbPressPos.y;
+            if (dx * dx + dy * dy < 16.0f)
+                ui.OpenMenu(Slate::Context::ID("vp.promesh.selectmenu"), ui.mouse(),
+                            BuildProMeshSelectMenu(ctx));
+        }
+    }
 
     if (gizmo.Dragging() || m_handleDrag >= 0 || (overToolbar && !ui.isMouseDown(1))) return;
     Navigate(ui, body, ctx);

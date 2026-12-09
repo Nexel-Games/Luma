@@ -61,6 +61,32 @@ struct PrimitiveParams {
     bool caps = true;
     bool solid = true;
 
+    // Stairs: when true, `steps` is derived from `depth` (run) and `tread`
+    // (target step depth) so stretching the staircase adds/removes steps while
+    // keeping treads roughly uniform. When false, `steps` is used verbatim.
+    bool autoStepCount = true;
+
+    // Stairs: construction style. 0 = Closed (each step filled solid down to
+    // the ground, giving a solid stepped base) — the default. 1 = Open
+    // (floating tread slabs with open risers); for Open, `thickness` is the
+    // tread slab thickness.
+    u32 stairStyle = 0;
+
+    // Window: interior glazing bars (mullions) that divide the opening into
+    // panes, and the outward projection of the sill ledge beyond the wall face
+    // (0 = flush).
+    u32 mullionsX = 1;    // vertical bars
+    u32 mullionsY = 1;    // horizontal bars
+    f32 sillDepth = 0.04f;
+
+    // Doorway: height of the header (lintel) beam above the opening. 0 = auto
+    // (derive from the opening height, the legacy behaviour).
+    f32 headerHeight = 0.0f;
+
+    // Arch: length of the straight vertical legs (posts) under each end of the
+    // curved band, so the arch stands on supports. 0 = no legs (bare band).
+    f32 legHeight = 0.0f;
+
     // Custom polygon footprint on XZ (metres, centred by the generator).
     std::vector<Math::Vec2> points;
 
@@ -72,6 +98,24 @@ struct PrimitiveParams {
 const char* PrimitiveName(PrimitiveKind kind);
 const char* PrimitiveDescription(PrimitiveKind kind);
 PrimitiveParams DefaultPrimitiveParams(PrimitiveKind kind);
+
+// Applies procedural derivations that depend on other parameters, writing the
+// results back into `params` so the UI reflects them (e.g. Stairs auto step
+// count derived from depth / tread). Safe to call for any kind.
+void ApplyPrimitiveDerivations(PrimitiveKind kind, PrimitiveParams& params);
+
+// Scales a primitive's dimension parameters by a per-axis factor (relative to
+// `base`), mapping viewport X/Y/Z onto the kind's natural width/height/depth or
+// radius so a viewport scale drag resizes the shape procedurally. Tessellation
+// counts and non-dimensional fields are preserved; call ApplyPrimitiveDerivations
+// afterwards to refresh derived values (e.g. Stairs step count).
+PrimitiveParams ScalePrimitiveParams(PrimitiveKind kind, const PrimitiveParams& base,
+                                     Math::Vec3 scale);
+
+// Round-trips the parametric parameters so a placed primitive stays editable
+// across save / load. Only the fields a generator consumes are stored.
+SerialValue SerializePrimitiveParams(const PrimitiveParams& params);
+bool DeserializePrimitiveParams(const SerialValue& value, PrimitiveParams& params);
 // Vertical offset that puts the generated primitive's base on the placement
 // surface (Y = 0).
 f32 PrimitiveGroundOffset(PrimitiveKind kind, const PrimitiveParams& params);

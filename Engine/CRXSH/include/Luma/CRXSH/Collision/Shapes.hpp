@@ -19,7 +19,8 @@ enum class ShapeType : uint8_t {
     Plane,
     Capsule,
     Compound,
-    Heightfield
+    Heightfield,
+    Convex
 };
 
 struct SphereShape {
@@ -119,10 +120,39 @@ struct HeightfieldShape {
     }
 };
 
+// A convex hull given by its vertices in local space. Collision goes through the
+// GJK/EPA path (support = the farthest vertex along a direction). A non-convex
+// point set collides as its convex hull. Built from a mesh's vertices, so it
+// tracks geometry edits (extrusions, etc.) with no extra sync.
+struct ConvexShape {
+    std::vector<Math::Vec3> points;
+
+    [[nodiscard]] Math::Vec3 support(const Math::Vec3& dir) const noexcept {
+        if (points.empty()) return Math::Vec3{0.0f};
+        size_t best = 0;
+        Real bestDot = points[0].dot(dir);
+        for (size_t i = 1; i < points.size(); ++i) {
+            const Real d = points[i].dot(dir);
+            if (d > bestDot) { bestDot = d; best = i; }
+        }
+        return points[best];
+    }
+
+    [[nodiscard]] Math::AABB computeLocalAABB() const noexcept {
+        if (points.empty()) return Math::AABB{Math::Vec3{0.0f}, Math::Vec3{0.0f}};
+        Math::Vec3 lo = points[0], hi = points[0];
+        for (const auto& p : points) {
+            lo = Math::Vec3{std::min(lo.x, p.x), std::min(lo.y, p.y), std::min(lo.z, p.z)};
+            hi = Math::Vec3{std::max(hi.x, p.x), std::max(hi.y, p.y), std::max(hi.z, p.z)};
+        }
+        return Math::AABB{lo, hi};
+    }
+};
+
 struct CompoundShape;
 
 using ShapeData = std::variant<SphereShape, BoxShape, PlaneShape, CapsuleShape, std::shared_ptr<CompoundShape>,
-                               HeightfieldShape>;
+                               HeightfieldShape, ConvexShape>;
 
 struct CompoundChild {
     ShapeData shape{SphereShape{0.5f}};
@@ -147,6 +177,8 @@ struct CompoundShape {
                 childAABB = std::get<CapsuleShape>(child.shape).computeLocalAABB();
             } else if (std::holds_alternative<HeightfieldShape>(child.shape)) {
                 childAABB = std::get<HeightfieldShape>(child.shape).computeLocalAABB();
+            } else if (std::holds_alternative<ConvexShape>(child.shape)) {
+                childAABB = std::get<ConvexShape>(child.shape).computeLocalAABB();
             }
             combined.encapsulate(childAABB.transformed(child.localTransform));
         }
@@ -183,6 +215,8 @@ struct ColliderDesc {
             }
         } else if (std::holds_alternative<HeightfieldShape>(shape)) {
             localAABB = std::get<HeightfieldShape>(shape).computeLocalAABB();
+        } else if (std::holds_alternative<ConvexShape>(shape)) {
+            localAABB = std::get<ConvexShape>(shape).computeLocalAABB();
         }
         return localAABB.transformed(combined);
     }

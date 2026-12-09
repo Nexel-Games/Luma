@@ -91,6 +91,18 @@ bool TypeRegistry::ArePinsCompatible(std::string_view outTypeId, ContainerKind o
         return true;
     }
 
+    // A Get Action Value output is typed "ActionValue" but carries a concrete
+    // Bool / Float / Vector2 / Vector3 at runtime (the input-query nodes emit the
+    // value's natural shape), so let it drive any numeric, boolean or vector
+    // input. The consuming node interprets the value — e.g. a Move Vector2 feeds
+    // Add Movement Input's Direction — with no conversion needed.
+    if (outTypeId == "ActionValue" && outContainer == ContainerKind::None &&
+        inContainer == ContainerKind::None &&
+        (inTypeId == "Bool" || IsNumericType(inTypeId) || inTypeId == "Vector2" ||
+         inTypeId == "Vector3" || inTypeId == "Vector4")) {
+        return true;
+    }
+
     if (outContainer != inContainer) return false;
     if (outTypeId == inTypeId) return true;
     if (IsSubtypeOf(outTypeId, inTypeId)) return true;

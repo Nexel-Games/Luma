@@ -15,6 +15,8 @@
 
 namespace Luma {
 
+namespace Renderer2 { struct DeferredSceneView; }
+
 struct ClearColor {
     f32 r = 0.0f;
     f32 g = 0.0f;
@@ -692,6 +694,19 @@ public:
     
     // Get the Vulkan deferred renderer (opaque pointer to keep Vulkan types confined)
     virtual void* GetVulkanDeferredRenderer() const { return nullptr; }
+
+    // Renders `view` through the deferred scene renderer into an offscreen
+    // snapshot identified by `key`, and returns a UI-samplable TextureHandle for
+    // compositing it (e.g. a fullscreen quad via DrawUI). Returns 0 when the
+    // backend has no scene renderer. Lets a runtime host drive world rendering
+    // without depending on the concrete Vulkan renderer. view.width/height set
+    // the render resolution.
+    virtual TextureHandle RenderSceneSnapshot(const Renderer2::DeferredSceneView& view,
+                                              u64 key) {
+        (void)view;
+        (void)key;
+        return 0;
+    }
 
     // Mesh/texture/material residency for the main scene viewport (null when
     // the backend has no scene renderer).

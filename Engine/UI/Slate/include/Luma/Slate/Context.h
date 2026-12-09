@@ -151,6 +151,14 @@ public:
     void PanelRoundedBordered(const Rect& rect, Color fill, Color border,
                               f32 radius, f32 thickness = 1.0f);
     void GradientRect(const Rect& rect, Color top, Color bottom);
+    // Details/inspector row grid: a near-black hairline (theme().propertyDivider)
+    // along the bottom of a row band, plus a vertical hairline at dividerX when
+    // it lies inside the band (the name/value column split). The default row
+    // look for any details/inspector-style panel, first-party or plugin.
+    void PropertyRowGrid(const Rect& band, f32 dividerX = 0.0f);
+    // A 1px theme().separator hairline along the bottom edge of a panel header
+    // (the strip under an outliner/list or details header).
+    void HeaderSeparator(const Rect& header);
     void Triangle(Vec2 a, Vec2 b, Vec2 c, Color color);
     void Image(TextureHandle texture, const Rect& rect,
                Color tint = Color::RGB(255, 255, 255));

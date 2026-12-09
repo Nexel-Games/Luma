@@ -69,7 +69,7 @@ private:
     void FinishTextEdit(bool apply);
     void ResourceSlot(Slate::Context& ui, u64 id, Slate::Rect rect, bool font,
                       UI::ElementId element, const std::string& value);
-    enum class ColorTarget { Tint, Track, Text, Canvas, Preview };
+    enum class ColorTarget { Tint, Track, Text, Outline, Shadow, Background, Canvas, Preview };
     void ColorSwatch(Slate::Context& ui, u64 id, Slate::Rect rect, ColorTarget target,
                      UI::ElementId element, UI::Color current);
 

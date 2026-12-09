@@ -30,6 +30,7 @@ add_library(LumaRenderVulkan ${LUMA_LIBRARY_TYPE}
     src/Vulkan/SkyLight/VulkanSkyLight.cpp
     src/Vulkan/EyeAdaptation/VulkanEyeAdaptation.cpp
     src/Vulkan/VulkanRenderer.cpp
+    src/Vulkan/RuntimePaths.cpp
     src/Vulkan/Profiling/VulkanGpuTimer.cpp
     src/Vulkan/Clustered/ClusterGrid.cpp
     src/Vulkan/Clustered/QualityNegotiation.cpp

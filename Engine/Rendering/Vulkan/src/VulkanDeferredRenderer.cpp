@@ -51,6 +51,7 @@
 #include "Vulkan/UI/VulkanUIPass.h"
 #include "Vulkan/VulkanShader.h"
 #include "Vulkan/VulkanMemory.h"
+#include "Vulkan/RuntimePaths.h"
 
 namespace Luma {
 namespace Rendering {
@@ -750,7 +751,7 @@ bool VulkanDeferredRenderer::Initialize(int32_t width, int32_t height) {
         return false;
     }
     if (m_useEnvironment && m_environmentPath.empty()) {
-        m_environmentPath = std::string(LUMA_CONTENT_DIR) + "/skybox/braustuble_alley_2k.hdr";
+        m_environmentPath = RenderPaths::ContentRoot() + "/skybox/braustuble_alley_2k.hdr";
     }
     if (!CreateEnvironmentTexture(m_useEnvironment ? m_environmentPath : std::string{})) {
         LUMA_LOG_WARN("VulkanDeferredRenderer",

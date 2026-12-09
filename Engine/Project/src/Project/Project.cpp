@@ -141,6 +141,55 @@ bool ReadString(const SerialValue& doc, std::string_view key, std::string& out,
     return true;
 }
 
+// Applies a shipped template content folder to a freshly created project:
+// copies its Assets/ (and Config/, if present) into `projectRoot` and reads the
+// startup scene (project-relative) from template.json. Returns false with
+// *error on a copy failure; a missing template.json or missing startupScene is
+// not an error (the caller keeps the default startup scene). `outStartupScene`
+// is set only when the manifest names one.
+bool MaterializeTemplate(const fs::path& templateDir, const fs::path& projectRoot,
+                         std::string& outStartupScene, std::string* error) {
+    std::error_code ec;
+    if (!fs::is_directory(templateDir, ec)) {
+        SetError(error, "template content folder not found: " + templateDir.string());
+        return false;
+    }
+
+    // Copy Assets/ and Config/ (both optional) into the project, merging with the
+    // directories Create already made and overwriting any name clash.
+    const auto copyOpts = fs::copy_options::recursive | fs::copy_options::overwrite_existing;
+    for (const char* sub : {"Assets", "Config"}) {
+        const fs::path src = templateDir / sub;
+        if (!fs::is_directory(src, ec)) continue;
+        fs::copy(src, projectRoot / sub, copyOpts, ec);
+        if (ec) {
+            SetError(error, "failed to copy template " + std::string(sub) + " from " +
+                                src.string() + ": " + ec.message());
+            return false;
+        }
+    }
+
+    // Read the startup scene from template.json (best effort; absence is fine).
+    const fs::path manifest = templateDir / "template.json";
+    std::ifstream in(manifest, std::ios::binary);
+    if (in) {
+        std::string contents((std::istreambuf_iterator<char>(in)),
+                             std::istreambuf_iterator<char>());
+        std::string parseError;
+        auto doc = ParseJson(contents, &parseError);
+        if (doc && doc->IsObject()) {
+            if (const SerialValue* s = doc->Find("startupScene");
+                s && s->IsString() && !s->AsString().empty()) {
+                outStartupScene = s->AsString();
+            }
+        } else {
+            LUMA_LOG_WARN("Project", "{}: ignoring invalid template manifest: {}",
+                          manifest.string(), parseError);
+        }
+    }
+    return true;
+}
+
 // Moves a version-1 JSON key to its version-2 name (keeping its position).
 void RenameKey(SerialValue& doc, std::string_view from, std::string_view to) {
     const SerialValue* old = doc.Find(from);
@@ -199,8 +248,21 @@ std::optional<Project> Project::Create(const ProjectDesc& desc,
     }
 
     // Default startup scene path, stored project-relative with forward slashes.
-    const std::string startupScene =
-        std::string("Assets/Scenes/Main") + kSceneExtension;
+    std::string startupScene = std::string("Assets/Scenes/Main") + kSceneExtension;
+
+    // Apply the selected template's shipped content (scene + gameplay assets),
+    // when the caller resolved one and the user asked for starter content.
+    if (desc.generateContent && !desc.templateContentDir.empty()) {
+        std::string manifestScene;
+        std::string templateError;
+        if (!MaterializeTemplate(desc.templateContentDir, root, manifestScene,
+                                 &templateError)) {
+            SetError(outError, "failed to apply template content: " + templateError);
+            cleanup();
+            return std::nullopt;
+        }
+        if (!manifestScene.empty()) startupScene = manifestScene;
+    }
 
     Project created;
     created.m_projectFile = fs::absolute(lumaFile, ec);
