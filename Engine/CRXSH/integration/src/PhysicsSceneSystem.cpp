@@ -476,7 +476,7 @@ void PhysicsSceneSystem::OnPlayBegin(Scene& scene) {
         if (!cc.usePhysics) continue;
         if (reg.all_of<PhysicsCharacterControllerComponent>(e)) continue;
         CRXSH::Gameplay::CharacterControllerDesc d;
-        d.position = CRXSH::EngineBridge::ToKernel(tc.position);
+        d.position = CRXSH::EngineBridge::ToKernel(tc.position + cc.capsuleOffset);
         d.height = cc.capsuleHeight;
         d.radius = cc.capsuleRadius;
         d.stepOffset = cc.stepOffset;
@@ -643,6 +643,10 @@ void PhysicsSceneSystem::FixedUpdate(Scene& scene, f64 dt) {
                                *session->world);
             cc->jumpRequested = false;  // edge-triggered
             cc->grounded = controller->isGrounded();
+            // The capsule tracks the body centre; the transform (feet/art origin)
+            // is that minus the authored offset.
+            tc->position = CRXSH::EngineBridge::ToEngine(controller->getPosition()) - cc->capsuleOffset;
+            continue;
         } else {
             continue;
         }

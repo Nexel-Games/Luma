@@ -194,6 +194,11 @@ struct CharacterControllerComponent {
     bool usePhysics = true;
     f32 capsuleHeight = 1.8f;    // total capsule height (m)
     f32 capsuleRadius = 0.35f;   // capsule radius (m)
+    // Capsule centre relative to the entity transform. Mesh origins usually sit
+    // at the feet, so the capsule is lifted by ~half its height to wrap the body
+    // instead of sinking into the floor. Adjust to line the capsule up with the
+    // character art.
+    Math::Vec3 capsuleOffset{0.0f, 0.9f, 0.0f};
     f32 stepOffset = 0.35f;      // max step-up height (m)
     f32 slopeLimitDeg = 45.0f;   // max walkable slope
     f32 jumpSpeed = 5.0f;        // initial jump velocity (m/s)

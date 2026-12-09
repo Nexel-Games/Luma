@@ -211,6 +211,8 @@ const TypeInfo<CharacterControllerComponent>& GetTypeInfo<CharacterControllerCom
             .Category("Physics").DisplayName("Capsule Height").Range(0.1, 5.0);
         b.Property("capsuleRadius", &CharacterControllerComponent::capsuleRadius)
             .Category("Physics").DisplayName("Capsule Radius").Range(0.05, 2.0);
+        b.Property("capsuleOffset", &CharacterControllerComponent::capsuleOffset)
+            .Category("Physics").DisplayName("Capsule Offset");
         b.Property("stepOffset", &CharacterControllerComponent::stepOffset)
             .Category("Physics").DisplayName("Step Offset").Range(0.0, 2.0);
         b.Property("slopeLimitDeg", &CharacterControllerComponent::slopeLimitDeg)
