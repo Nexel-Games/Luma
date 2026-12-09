@@ -236,7 +236,15 @@ void RegisterGameplayBindings(NodeRegistry& reg) {
         if (!ctx.Api()) return ctx.Fail(node, "Add Movement Input requires an ApiContext.", "XG_NO_SCENE");
         auto target = GetIn(in, "Pawn").AsEntity();
         if (target.IsNull()) target = ctx.OwnerEntity();
-        Math::Vec3 dir = GetIn(in, "Direction").AsVec3();
+        // A 2D Direction (e.g. a "Move" action value) is a ground-plane vector
+        // (x = right, y = forward), so map it to (x, 0, y). A 3D Direction is used
+        // as-is. This lets a controller graph feed a Move Vector2 straight in.
+        const RuntimeValue dirValue = GetIn(in, "Direction");
+        Math::Vec3 dir;
+        if (const auto* v2 = std::get_if<Math::Vec2>(&dirValue.data))
+            dir = Math::Vec3{v2->x, 0.0f, v2->y};
+        else
+            dir = dirValue.AsVec3();
         f32 scale = static_cast<f32>(GetIn(in, "Scale").AsFloat(1.0));
         bool accepted = false;
         if (auto* scene = ctx.GetScene()) {

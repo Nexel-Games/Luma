@@ -11,7 +11,7 @@
 #include <vector>
 
 #include "VulkanTestFixture.h"
-#include "Luma/Editor/MaterialGpuCompile.h"
+#include "Luma/SceneRender/MaterialGpuCompile.h"
 #include "Luma/Material/GraphAssets.h"
 #include "Luma/Rendering/Vulkan/VulkanDeferredRenderer.h"
 #include "Luma/Renderer/DeferredSceneView.h"
@@ -79,8 +79,8 @@ struct RenderRig {
         if (pool) vkDestroyCommandPool(f.Logical(), pool, nullptr);
     }
 
-    Editor::GpuMaterialBuild Build(const GraphMaterial& m, std::vector<Material::ParameterOverride> overrides = {}) {
-        Editor::GpuMaterialBuild b = Editor::BuildGpuMaterial(m, nullptr, overrides, {}, {}, shaders, "Test");
+    SceneRender::GpuMaterialBuild Build(const GraphMaterial& m, std::vector<Material::ParameterOverride> overrides = {}) {
+        SceneRender::GpuMaterialBuild b = SceneRender::BuildGpuMaterial(m, nullptr, overrides, {}, {}, shaders, "Test");
         INFO(b.errors);
         REQUIRE(b.ok);
         return b;
@@ -170,7 +170,7 @@ TEST_CASE("LumeX volumetric particle rendering accumulates density, lights, and 
 
 TEST_CASE("A compiled material's base colour reaches the G-buffer", "[vulkan][render]") {
     RenderRig r;
-    const Editor::GpuMaterialBuild b = r.Build(TintMaterial({0.25f, 0.5f, 0.75f, 1.0f}));
+    const SceneRender::GpuMaterialBuild b = r.Build(TintMaterial({0.25f, 0.5f, 0.75f, 1.0f}));
     const MaterialHandle h = r.renderer->UpdateMaterial(42, b.gpu, b.block);
     const auto px = r.RenderCentre(h);
     CHECK(Near(px[0], ToSrgb(0.25f) * 255.0f));
@@ -182,7 +182,7 @@ TEST_CASE("A compiled material's base colour reaches the G-buffer", "[vulkan][re
 TEST_CASE("Changing only parameters re-colours without new pipelines", "[vulkan][render]") {
     RenderRig r;
     const GraphMaterial m = TintMaterial({0.25f, 0.5f, 0.75f, 1.0f});
-    const Editor::GpuMaterialBuild b = r.Build(m);
+    const SceneRender::GpuMaterialBuild b = r.Build(m);
     const MaterialHandle h = r.renderer->UpdateMaterial(42, b.gpu, b.block);
     r.RenderCentre(h);
     const usize pipelines = r.renderer->MaterialPipelineCount();
@@ -191,7 +191,7 @@ TEST_CASE("Changing only parameters re-colours without new pipelines", "[vulkan]
     o.name = "Tint";
     o.kind = Material::ParameterOverride::Kind::Vector;
     o.vector = {1.0f, 0.0f, 0.0f, 1.0f};
-    const Editor::GpuMaterialBuild red = r.Build(m, {o});
+    const SceneRender::GpuMaterialBuild red = r.Build(m, {o});
     CHECK(red.gpu.shaderKey == b.gpu.shaderKey);  // same shaders: an instance edit
     r.renderer->UpdateMaterialParameters(h, red.block);
     const auto px = r.RenderCentre(h);
@@ -207,7 +207,7 @@ TEST_CASE("World Position Offset moves the surface", "[vulkan][render]") {
     const NodeId offset = Node(m, "Constant3Vector");
     m.graph.Find(offset)->properties["value"] = PropertyValue(Math::Vec4{0.0f, 50.0f, 0.0f, 0.0f});
     Link(m, offset, kWorldPositionOffset);
-    const Editor::GpuMaterialBuild b = r.Build(m);
+    const SceneRender::GpuMaterialBuild b = r.Build(m);
     CHECK(b.gpu.usesWPO);
     const auto px = r.RenderCentre(r.renderer->UpdateMaterial(43, b.gpu, b.block));
     CHECK(px[0] < 5);  // the cube moved out of the centre: background
@@ -221,7 +221,7 @@ TEST_CASE("A masked material with Opacity Mask 0 writes nothing", "[vulkan][rend
     const NodeId zero = Node(m, "Constant");
     m.graph.Find(zero)->properties["value"] = PropertyValue(0.0);
     Link(m, zero, kOpacityMask);
-    const Editor::GpuMaterialBuild b = r.Build(m);
+    const SceneRender::GpuMaterialBuild b = r.Build(m);
     CHECK(b.gpu.HasPass(GpuPass::DepthOnly));
     const auto px = r.RenderCentre(r.renderer->UpdateMaterial(44, b.gpu, b.block));
     CHECK(px[0] < 5);

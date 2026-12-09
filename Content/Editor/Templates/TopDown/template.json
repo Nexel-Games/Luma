@@ -1,0 +1,6 @@
+{
+  "templateVersion": 1,
+  "displayName": "Top Down",
+  "description": "A top-down starting scene: ground, a player cube and an overhead camera.",
+  "startupScene": "Assets/Scenes/Main.lscene"
+}

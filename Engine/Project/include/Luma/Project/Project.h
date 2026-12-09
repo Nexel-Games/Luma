@@ -47,6 +47,17 @@ struct ProjectDesc {
     std::string name;
     std::filesystem::path parentDirectory;  // project folder is created here
     GameTemplate gameTemplate = GameTemplate::ThirdPerson;
+
+    // Optional shipped template content folder, e.g.
+    // <editorContent>/Editor/Templates/ThirdPerson/. When set and
+    // generateContent is true, Create copies the folder's Assets/ (and Config/)
+    // into the new project and reads the startup scene from its template.json.
+    // Empty means a bare project (directories + descriptor only), the old
+    // behavior. The caller (e.g. the project browser) resolves this path
+    // engine-relative so it works from a packaged install, not just the build
+    // tree.
+    std::filesystem::path templateContentDir;
+    bool generateContent = true;  // honors the browser's "Generate starter content"
 };
 
 // A loaded project descriptor and its on-disk layout.

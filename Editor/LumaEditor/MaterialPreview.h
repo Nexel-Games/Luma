@@ -9,7 +9,7 @@
 
 #include "Luma/Asset/AssetId.h"
 #include "Luma/Asset/AssetRegistry.h"
-#include "Luma/Editor/MaterialSceneBridge.h"
+#include "Luma/SceneRender/MaterialSceneBridge.h"
 #include "LumeXSpriteMaterials.h"
 #include "Luma/LumeX/Runtime/LumeXService.h"
 #include "Luma/Material/MaterialLibrary.h"
@@ -153,7 +153,7 @@ private:
     Rendering::VulkanDeferredRenderer& m_renderer;
     Material::MaterialLibrary& m_library;
     const AssetRegistry* m_assetRegistry = nullptr;
-    Editor::MaterialSceneBridge m_bridge;
+    SceneRender::MaterialSceneBridge m_bridge;
     Scene m_scene;
     Entity m_actor = kNullEntity;
     Entity m_floor = kNullEntity;  // M_GridBox cube under the actor (interactive previews only)

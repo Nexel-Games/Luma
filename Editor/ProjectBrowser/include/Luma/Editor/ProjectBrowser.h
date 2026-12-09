@@ -40,6 +40,15 @@ public:
         m_thumbnails[static_cast<usize>(tmpl)] = image;
     }
 
+    // Root of the shipped template content folders (e.g.
+    // <editorContent>/Editor/Templates). Resolved engine-relative by the app so
+    // it works from a packaged install. Each template's content is at
+    // <root>/<TemplateName>/ (TemplateName == ToString(GameTemplate)). When set,
+    // a new project is seeded from the selected template's content.
+    void SetTemplateContentRoot(std::filesystem::path root) {
+        m_templateContentRoot = std::move(root);
+    }
+
     BrowserResult Draw(Slate::Context& ui, f32 width, f32 height);
 
 private:
@@ -73,6 +82,7 @@ private:
     std::string m_directory;
     GameTemplate m_template = GameTemplate::ThirdPerson;
     std::string m_status;
+    std::filesystem::path m_templateContentRoot;  // <editorContent>/Editor/Templates
 
     // Setup Options (collapsible footer section).
     bool m_setupOpen = false;

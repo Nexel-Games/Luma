@@ -39,7 +39,15 @@ satisfies "a playable level with an animated character" *in-editor*.
 
 ## 2. Real gaps (the only things standing between here and "fully playable")
 
-### Gap 1 — No **engine-side** Animation Blueprint runtime system (standalone parity) · 🔲
+### Gap 1 — No **engine-side** Animation Blueprint runtime system (standalone parity) · ✅ DONE
+> **Resolved** (commit `a3fbab6c`): `AnimationBlueprintSystem : ISceneSystem` in
+> `Engine/Scene` compiles/initializes an `AnimationInstance` per entity, feeds
+> `Speed`/`IsMoving` from the sibling `CharacterController`, evaluates and writes
+> `AnimationPoseOverrideComponent`. Retarget-through-rig lifted to
+> `Engine/Rig/include/Luma/Rig/RigRetarget.h` (`Luma::Rig::RetargetClipThroughRigSidecars`),
+> shared by the editor preview and the engine system. Verified animating in the
+> **standalone** `Runtime/Sandbox` build (see §7).
+
 The ABP is instantiated / retargeted / parameter-driven / pose-applied **only in
 the editor** (`EditorScreen.cpp:3516`). There is **no `ISceneSystem`** in
 `Engine/Scene` that does this during Play, so a **packaged / standalone** build
@@ -59,7 +67,17 @@ at line ~175) that, per entity with `AnimationBlueprintComponent` + skeletal
    `Engine/Rig`** so both editor and engine share one retarget entry point. The
    editor preview can then delegate to the engine system instead of duplicating it.
 
-### Gap 2 — Third-person **follow camera** is a stub · 🔲
+### Gap 2 — Third-person **follow camera** is a stub · ✅ DONE (pure XGraph)
+> **Resolved** (commit `21629d76`): `xg.camera_and_projection.set_spring_arm_length`
+> has a real spring-arm body — each Tick it orbits yaw/pitch from mouse motion
+> (`Input::Runtime()`, persisted per-camera in graph state), places the camera on a
+> boom behind+above the follow target (first player-controlled CharacterController,
+> or the explicit `Target` pin) and looks back at it; a non-positive `Length`
+> defaults to 4.5. The whole follow-camera rig is thus authorable in XGraph and runs
+> identically standalone. Per the user's decision this is a **pure-XGraph** rig on a
+> separate camera actor — no `ThirdPersonCameraComponent`. Test:
+> `Tests/XGraph/ThirdPersonCameraNodeTests.cpp`.
+
 `xg.camera_and_projection.set_spring_arm_length` only stores a variable
 (`Engine/XGraph/src/Nodes/ThirdPersonNodes.cpp:342`); nothing positions a camera.
 `set_view_target` only sets the primary camera. So there is **no spring-arm /
@@ -77,7 +95,12 @@ follow camera** — the scaffold uses a *static* behind-the-character camera.
   authorable in an XGraph blueprint (the user's stated "XGraph creates the
   third-person controller" path). The nodes already exist; give them real bodies.
 
-### Gap 3 — Movement is world-space, not camera-relative · 🟡 (small)
+### Gap 3 — Movement is world-space, not camera-relative · ✅ DONE
+> **Resolved** (commit `a3fbab6c`): `CharacterControllerSystem::FixedUpdate` now
+> moves relative to the active camera's ground-plane basis and faces the movement
+> direction (`ActiveCameraGroundBasis` in `SceneSystems.cpp`); reduces exactly to the
+> legacy world-space behaviour when there is no camera.
+
 `CharacterControllerSystem` (`SceneSystems.cpp:67-70`) adds input directly to
 world X/Z. For true third-person, WASD should be **relative to camera yaw**, and
 the character should face its *movement* direction. Rotate `(right, forward)` by
@@ -174,3 +197,60 @@ Content Browser / Import dialog on the machine:
   a production third-person controller.
 
 _Authored 2026-12-08 from a cloud session (no build). Scaffold + plan only._
+
+---
+
+## 7. Completion — standalone third-person proven (2026-12-08, machine session)
+
+All three gaps closed and the whole pipeline now runs in the **standalone**
+`Runtime/Sandbox` build (`LumaEngine.exe`), not just the editor.
+
+**Engine work (branch `claude/third-person-playable-impl`):**
+- `a3fbab6c` — engine Animation Blueprint system + camera-relative movement (Gaps 1, 3).
+- `21629d76` — pure-XGraph spring-arm follow camera node + test (Gap 2).
+- `332b79c6` — standalone Sandbox gameplay: registers XGraph + the ABP system,
+  feeds window input → `Input::Runtime()`, drives WASD → player CharacterControllers,
+  loads the project on the packaged boot path.
+- `a842e099` — lifted the ECS→SceneInstance bridge from the editor into a shared
+  engine module `Engine/SceneRender` (`Luma::SceneRender`), no editor-UI deps.
+- `12be1751` — standalone **world renderer**: `BuildRuntimeSceneView` + an additive
+  RHI `Renderer::RenderSceneSnapshot`; the Sandbox renders the scene through its
+  primary camera and composites it to the swapchain (fullscreen quad) with the HUD
+  on top. Headless capture via `LUMA_SANDBOX_CAPTURE[/_FRAME]`.
+- `c3d5a8f9` / `ec1d5f59` — **asset-driven input, no hardcoded bindings**: new
+  `InputSceneSystem` (Luma::InputEngine) loads each `InputComponent`'s `.linput`,
+  evaluates it from a keyboard+mouse `DeviceManager` fed from `Input::Runtime()`, and
+  publishes actions to process-wide `Input::ActiveInput()`. The XGraph input nodes
+  (`get_action_value`/`is_action_down`) read real, rebindable actions (they were
+  inert before); `add_movement_input` accepts a 2D Move value. Registered in both the
+  Sandbox and the editor; the default-WASD feed is gated off for any character with an
+  InputComponent. (The Enhanced-Input framework existed but was never wired to Play —
+  this is the "Milestone F" bridge.)
+
+**Demo project** (`C:\Users\sdami\LumaProjects\ThirdPersonDemo`, not under git):
+- `Assets/Scenes/Main.lscene` — character switched to `AnimationBlueprint`
+  (`/Game/Animations/ABP_ThirdPersonCharacter`) + `CharacterController`; added a
+  `ThirdPersonCamera` actor (primary `Camera` + `XGraph` → `XG_ThirdPersonCamera`).
+- `Assets/XGraphs/XG_ThirdPersonCamera.lxgraph` — Tick → Set Spring Arm Length.
+- `Assets/Animations/ABP_ThirdPersonCharacter.labg` — Idle/Walk/Run state machine
+  driven by `Speed` (Idle↔Walk at 0.1, Walk↔Run at 2.5), generated by
+  `Assets/Scripts/Python/gen_locomotion_abp.py`.
+- `Assets/Input/IA_PlayerControls.linput` — the Input Action Asset (Player map:
+  Move/Look/Jump/Sprint) and `Assets/XGraphs/XG_PlayerController.lxgraph` — the
+  controller graph (Tick → Get Action Value "Move" → Add Movement Input; Is Action
+  Down "Jump" → Branch → Jump). The character carries an `Input` component (→ the
+  `.linput`) + an `XGraph` component (→ the controller). Both generated by
+  `Assets/Scripts/Python/gen_player_input.py`. This is the "which nodes build a
+  third-person controller" demo — nothing hardcoded.
+
+**Verified:** `LumaEngine.exe --project ThirdPersonDemo` renders the world (character
+skeletal mesh + materials, ground, sky, lighting, shadows), the pure-XGraph camera
+trails behind/above, and the ABP compiles and drives the retargeted Idle pose
+(character no longer in T-pose). Editor + `LumaTests` build clean;
+`[xgraph]/[scene]/[animation]/[material]/[render]/[rig]/[import]/[controller]` pass.
+
+**Remaining polish (not blockers):** Walk/Run only reachable with analog or higher
+input speed (keyboard WASD is digital → `Speed` is 0 or `moveSpeed`); a dedicated
+run/walk key or a BlendSpace1D on `Speed` would smooth it. Packaged (cooked)
+distribution still needs shaders staged next to the exe (the live shader compiler
+in `Luma::SceneRender` currently resolves engine shaders by source path).

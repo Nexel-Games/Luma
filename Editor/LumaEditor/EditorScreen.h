@@ -23,7 +23,7 @@
 #include "Luma/CanvasEditor/CanvasEditor.h"
 #include "Luma/UI/RuntimeFontProvider.h"
 #include "Luma/UI/LayoutEngine.h"
-#include "Luma/Editor/MaterialSceneBridge.h"
+#include "Luma/SceneRender/MaterialSceneBridge.h"
 #include "Luma/LumeX/System/LumeXSceneSystem.h"
 #include "Luma/Fluid/System/FluidSceneSystem.h"
 #include "Luma/LumeXEditor/LumeXEditor.h"
@@ -77,6 +77,7 @@
 #include "Luma/Renderer/DeferredSceneView.h"
 #include "Luma/Scene/Scene.h"
 #include "Luma/Scene/AnimationGraph.h"
+#include "Luma/Scene/AnimationBlueprintSystem.h"
 #include "Luma/Slate/Context.h"
 #include "Luma/Slate/DockSpace.h"
 #include "Luma/VFS/FileWatcher.h"
@@ -761,6 +762,7 @@ private:
     // Declared after m_assetPaths so it unregisters (stopping any play session)
     // while the resolver the XGraph scene system borrows is still alive.
     RegistrationSet m_xgraphRegistrations;
+    RegistrationSet m_animationBlueprintRegistrations;
     // Prefabs already reported missing (warned once until they are back).
     std::set<std::string> m_missingPrefabs;
     // "LUMA PLUGINS" branding face (Rubik Iso), loaded when the Plugins window first opens.
@@ -778,16 +780,12 @@ private:
     Tasks::TaskToken m_importTask;  // Background Tasks entry while an import runs
     u64 m_importTotal = 0;
     Audio::AudioPreview* m_audioPreview = nullptr;
-    Editor::MaterialSceneBridge m_bridge;
-    struct AnimationBlueprintPreviewRuntime {
-        Scene* scene = nullptr;
-        std::string blueprint;
-        std::string mesh;
-        LumaSkeletonData skeleton;
-        std::optional<AnimationInstance> instance;
-        std::string lastError;
-    };
-    std::unordered_map<u32, AnimationBlueprintPreviewRuntime> m_animationBlueprintPreviews;
+    SceneRender::MaterialSceneBridge m_bridge;
+    // Drives the editing-time (not-playing) ABP viewport preview on the authoring
+    // scene. During Play the identically-constructed engine system registered in
+    // SceneSystems() takes over on the play scene (see m_animationBlueprintRegistrations),
+    // so one implementation serves both the editor and a standalone build.
+    std::unique_ptr<AnimationBlueprintSystem> m_animationBlueprintPreview;
     std::vector<LineVertex> m_overlayLines;  // gizmo + DebugDraw overlay, this frame
     std::vector<LineVertex> m_debugLines;    // DebugDraw depth-tested lines, this frame
     std::vector<OverlaySurfaceVertex> m_navigationSurface;  // baked navmesh, this frame
@@ -843,6 +841,8 @@ private:
     // Asset editor windows (window row above the toolbar; Home = level editor).
     Editor::AssetWindowManager m_windows;
     RegistrationToken m_inputAssetRegistration;
+    RegistrationToken m_inputComponentRegistration;
+    RegistrationSet m_inputRegistrations;
     Slate::Rect m_windowWorkArea{0, 60, 1280, 640};  // under the row, above the status bar
     std::vector<std::string> m_editorsToDelete;  // closed tabs, freed after the dock draws
     bool m_showAnimationBlueprintDialog = false;

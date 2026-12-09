@@ -37,7 +37,10 @@ std::string ReadText(const fs::path& file, bool& ok) {
 
 // `#include "name"` targets in a source, in order.
 std::vector<std::string> IncludesOf(const std::string& source) {
-    static const std::regex kInclude(R"re(^[ \t]*#[ \t]*include[ \t]*"([^"]+)")re", std::regex::multiline);
+    // Anchor each match to the start of the source or a line (via (?:^|\n))
+    // instead of std::regex_constants::multiline, which not every MSVC <regex>
+    // toolset exposes.
+    static const std::regex kInclude(R"re((?:^|\n)[ \t]*#[ \t]*include[ \t]*"([^"]+)")re");
     std::vector<std::string> out;
     for (auto it = std::sregex_iterator(source.begin(), source.end(), kInclude); it != std::sregex_iterator(); ++it) {
         out.push_back((*it)[1].str());

@@ -46,12 +46,40 @@ public:
     }
 };
 
+// The active camera's horizontal forward/right basis, for camera-relative
+// character movement. Returns false when there is no usable camera (the caller
+// then keeps legacy world-space input). The primary camera wins; otherwise the
+// last camera seen. Mirrors the renderer's convention: forward = -Z column,
+// right = +X column of the camera's world transform, flattened to the ground.
+bool ActiveCameraGroundBasis(Scene& scene, Math::Vec3& forward, Math::Vec3& right) {
+    auto& reg = scene.Registry();
+    const TransformComponent* camTf = nullptr;
+    for (Entity e : reg.view<CameraComponent, TransformComponent>()) {
+        camTf = &reg.get<TransformComponent>(e);
+        if (reg.get<CameraComponent>(e).primary) break;  // prefer primary; else last seen
+    }
+    if (!camTf) return false;
+    const Math::Mat4 w = camTf->Matrix();
+    Math::Vec3 f{-w.m[8], 0.0f, -w.m[10]};
+    Math::Vec3 r{w.m[0], 0.0f, w.m[2]};
+    const f32 fl = std::sqrt(f.x * f.x + f.z * f.z);
+    const f32 rl = std::sqrt(r.x * r.x + r.z * r.z);
+    if (fl < 1e-4f || rl < 1e-4f) return false;  // camera looking straight up/down
+    forward = Math::Vec3{f.x / fl, 0.0f, f.z / fl};
+    right = Math::Vec3{r.x / rl, 0.0f, r.z / rl};
+    return true;
+}
+
 class CharacterControllerSystem final : public ISceneSystem {
 public:
     std::string_view Id() const override { return "Engine.CharacterController"; }
 
     void FixedUpdate(Scene& scene, f64 seconds) override {
         if (!std::isfinite(seconds) || seconds < 0.0) return;
+        // Resolve the camera basis once per step; WASD becomes camera-relative so
+        // "forward" is "away from the camera" for a real third-person feel.
+        Math::Vec3 camForward{}, camRight{};
+        const bool haveCamera = ActiveCameraGroundBasis(scene, camForward, camRight);
         for (Entity entity : scene.Registry().view<CharacterControllerComponent, TransformComponent>()) {
             auto& controller = scene.Registry().get<CharacterControllerComponent>(entity);
             auto& transform = scene.Registry().get<TransformComponent>(entity);
@@ -64,10 +92,25 @@ public:
                 forward /= magnitude;
                 right /= magnitude;
             }
-            transform.position.x += right * controller.moveSpeed * static_cast<f32>(seconds);
-            transform.position.z += forward * controller.moveSpeed * static_cast<f32>(seconds);
+            // Legacy world axes (forward=+Z, right=+X) when there is no camera, so
+            // existing scenes are unchanged; otherwise rotate into camera space.
+            const Math::Vec3 wf = haveCamera ? camForward : Math::Vec3{0.0f, 0.0f, 1.0f};
+            const Math::Vec3 wr = haveCamera ? camRight : Math::Vec3{1.0f, 0.0f, 0.0f};
+            const Math::Vec3 move{wr.x * right + wf.x * forward, 0.0f,
+                                  wr.z * right + wf.z * forward};
+            // Publish the world-space move direction for this step. When a physics
+            // system governs this capsule it consumes desiredMove (applying gravity
+            // and collision) and owns the position; otherwise the simple mover
+            // integrates the transform directly, as before (no collision).
+            controller.desiredMove = move;
+            if (!controller.physicsGoverned) {
+                transform.position.x += move.x * controller.moveSpeed * static_cast<f32>(seconds);
+                transform.position.z += move.z * controller.moveSpeed * static_cast<f32>(seconds);
+            }
+            // Face the movement direction (same convention as before, applied to
+            // the resolved world-space move vector).
             if (magnitude > 0.0001f)
-                transform.rotationEuler.y = std::atan2(right, forward) * (180.0f / Math::kPi);
+                transform.rotationEuler.y = std::atan2(move.x, move.z) * (180.0f / Math::kPi);
         }
     }
 };
@@ -118,6 +161,87 @@ public:
                 agent.moveRequested = false; agent.hasValidPath = false;
             }
         }
+    }
+};
+
+// Spawns the player character for each Start Position actor at play start, so the
+// authored scene never holds a placed character. Runs first (very low order) so
+// the input / animation / physics systems' OnPlayBegin pick up the fresh actor.
+// The character is built as serialized component data and instantiated through
+// the component registry, keeping this decoupled from the Input / XGraph modules
+// that own some of those components.
+class StartPositionSpawnSystem final : public ISceneSystem {
+public:
+    std::string_view Id() const override { return "Engine.StartPositionSpawn"; }
+
+    void OnPlayBegin(Scene& scene) override {
+        auto& reg = scene.Registry();
+        struct Spawn { StartPositionComponent sp; Math::Vec3 pos; Math::Vec3 rot; };
+        std::vector<Spawn> spawns;
+        for (auto [e, sp, tc] : reg.view<StartPositionComponent, TransformComponent>().each()) {
+            if (sp.spawnOnPlay && !sp.characterMesh.empty())
+                spawns.push_back({sp, tc.position, tc.rotationEuler});
+        }
+        for (const Spawn& s : spawns) {
+            const Entity ch = scene.CreateEntity("PlayerCharacter");
+            SerialValue comps = SerialValue::MakeObject();
+            comps["Transform"] = MakeTransform(s.pos, s.rot);
+
+            SerialValue mesh = SerialValue::MakeObject();
+            mesh["skeletal"] = true;
+            mesh["mesh"] = s.sp.characterMesh;
+            comps["MeshRenderer"] = std::move(mesh);
+
+            if (!s.sp.animationBlueprint.empty()) {
+                SerialValue abp = SerialValue::MakeObject();
+                abp["blueprint"] = s.sp.animationBlueprint;
+                abp["playing"] = true;
+                abp["speed"] = 1.0;
+                comps["AnimationBlueprint"] = std::move(abp);
+            }
+
+            SerialValue cc = SerialValue::MakeObject();
+            cc["playerControlled"] = true;
+            cc["moveSpeed"] = static_cast<f64>(s.sp.moveSpeed);
+            cc["usePhysics"] = true;
+            comps["CharacterController"] = std::move(cc);
+
+            if (!s.sp.inputAsset.empty()) {
+                SerialValue in = SerialValue::MakeObject();
+                in["inputAsset"] = s.sp.inputAsset;
+                in["defaultActionMap"] = s.sp.defaultActionMap;
+                in["autoEnableInput"] = true;
+                in["inputEnabled"] = true;
+                comps["Input"] = std::move(in);
+            }
+
+            if (!s.sp.controllerGraph.empty()) {
+                SerialValue xg = SerialValue::MakeObject();
+                xg["graph"] = s.sp.controllerGraph;
+                xg["enabled"] = true;
+                xg["runOnBeginPlay"] = true;
+                xg["runOnTick"] = true;
+                comps["XGraph"] = std::move(xg);
+            }
+
+            SceneSerializer::ReadComponents(scene, ch, comps, nullptr);
+        }
+    }
+
+private:
+    static SerialValue MakeVec3(const Math::Vec3& v) {
+        SerialValue a = SerialValue::MakeArray();
+        a.PushBack(static_cast<f64>(v.x));
+        a.PushBack(static_cast<f64>(v.y));
+        a.PushBack(static_cast<f64>(v.z));
+        return a;
+    }
+    static SerialValue MakeTransform(const Math::Vec3& pos, const Math::Vec3& rot) {
+        SerialValue t = SerialValue::MakeObject();
+        t["position"] = MakeVec3(pos);
+        t["rotationEuler"] = MakeVec3(rot);
+        t["scale"] = MakeVec3(Math::Vec3{1.0f, 1.0f, 1.0f});
+        return t;
     }
 };
 
@@ -177,6 +301,9 @@ SceneSystemRegistry& SceneSystems() {
         registry.Register(std::make_unique<NavigationSceneSystem>(), -10);
     static RegistrationToken pathFollowing =
         registry.Register(std::make_unique<PathFollowingSystem>(), 5);
+    // Runs first so the input / animation / physics systems see the spawned actor.
+    static RegistrationToken startPositionSpawn =
+        registry.Register(std::make_unique<StartPositionSpawnSystem>(), -100);
     // Built-in systems register on first access, like any other client, so both
     // Play-in-Editor and the standalone runtime run them.
     static RegistrationSet builtins = RegisterBuiltinSceneSystems(registry);

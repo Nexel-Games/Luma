@@ -12,6 +12,8 @@
 #include "Luma/Serialization/Json.h"
 #include "Luma/Material/GraphAssets.h"
 #include "Luma/Input/Engine/InputAssetType.h"
+#include "Luma/Input/Engine/InputComponent.h"
+#include "Luma/Input/Engine/InputSceneSystem.h"
 #include "Luma/Input/Asset/InputAssetTemplates.h"
 
 #include <atomic>
@@ -279,6 +281,8 @@ EditorScreen::EditorScreen(const std::filesystem::path& projectFile)
         AssetTypes(), [this](const std::filesystem::path& file) {
             OpenInputMappingEditor(file);
         });
+    // Register the Input component so scenes that author it deserialize it.
+    m_inputComponentRegistration = Input::RegisterInputComponent(Components());
     std::string err;
     m_project = Project::Load(projectFile, &err);
     if (m_project) {
@@ -572,6 +576,43 @@ EditorScreen::EditorScreen(const std::filesystem::path& projectFile)
             };
             m_xgraphRegistrations.Add(
                 XGraph::RegisterXGraphSystem(SceneSystems(), std::move(xgraphServices)));
+        }
+
+        // Animation Blueprint: the engine-side ISceneSystem that compiles each
+        // actor's ABP, feeds Speed/IsMoving from its CharacterController, and
+        // writes the pose override — the same code a standalone build runs. The
+        // editor registers it for Play and keeps an identically-wired instance
+        // for the editing-time viewport preview (UpdateAnimationBlueprintPreviews).
+        {
+            auto makeServices = [this] {
+                AnimationBlueprintSystemServices s;
+                s.resolveSkeletalMesh = [this](std::string_view p) { return m_assetPaths.ToFile(p, {"lskmesh"}); };
+                s.resolveBlueprint = [this](std::string_view p) { return m_assetPaths.ToFile(p, {"labg"}); };
+                s.resolveAnimation = [this](std::string_view p) { return m_assetPaths.ToFile(p, {"lanim"}); };
+                s.resolveSkeletonAsset =
+                    [this](const AssetId& id) -> std::optional<std::filesystem::path> {
+                    const AssetData* asset = m_assetRegistry.LookupByMetadataGuid(id);
+                    if (asset == nullptr) asset = m_assetRegistry.Lookup(id);
+                    if (asset == nullptr) return std::nullopt;
+                    return asset->packagePath;
+                };
+                return s;
+            };
+            m_animationBlueprintRegistrations.Add(
+                RegisterAnimationBlueprintSystem(SceneSystems(), makeServices()));
+            m_animationBlueprintPreview = std::make_unique<AnimationBlueprintSystem>(makeServices());
+        }
+
+        // Native Input play-mode system: loads each entity's .linput, evaluates it
+        // from the real devices during Play, and publishes actions for the XGraph
+        // input nodes — the same engine code the standalone runtime uses.
+        {
+            Input::InputSceneSystemServices inputServices;
+            inputServices.resolveInputAsset = [this](std::string_view p) {
+                return m_assetPaths.ToFile(p, {"linput"});
+            };
+            m_inputRegistrations.Add(
+                Input::RegisterInputSceneSystem(SceneSystems(), std::move(inputServices)));
         }
 
         Plugins::PluginHostServices host;
@@ -2217,7 +2258,7 @@ std::optional<Editor::Panels::PlacementHit> EditorScreen::PickSurface(const Math
         const auto& mr = view.get<const MeshRendererComponent>(e);
         Vec3 lo{-0.5f, -0.5f, -0.5f}, hi{0.5f, 0.5f, 0.5f};
         if (mr.UsesMeshAsset()) {
-            const Editor::MeshBounds* bounds = m_bridge.Bounds(mr.mesh);
+            const SceneRender::MeshBounds* bounds = m_bridge.Bounds(mr.mesh);
             if (!bounds) continue;
             lo = bounds->min;
             hi = bounds->max;
@@ -2253,7 +2294,7 @@ std::optional<Math::Vec3> EditorScreen::MeshDropPosition(const Math::Vec3& origi
     if (SceneRenderer* sceneRenderer = m_renderer ? m_renderer->GetSceneRenderer() : nullptr) {
         m_bridge.EnsureMesh(mesh, *sceneRenderer, m_assetPaths, &m_assetRegistry);
     }
-    const Editor::MeshBounds* bounds = m_bridge.Bounds(mesh);
+    const SceneRender::MeshBounds* bounds = m_bridge.Bounds(mesh);
     Editor::Panels::MeshPlacementInput in;
     in.rayOrigin = origin;
     in.rayDir = dir;
@@ -3456,117 +3497,13 @@ void EditorScreen::PollAssetChanges(f32 deltaSeconds) {
 }
 
 void EditorScreen::UpdateAnimationBlueprintPreviews(f64 deltaSeconds) {
-    Scene& scene = ActiveScene();
-    auto& registry = scene.Registry();
-    std::unordered_set<u32> active;
-    for (Entity entity : registry.view<AnimationBlueprintComponent, MeshRendererComponent>()) {
-        const u32 key = static_cast<u32>(entt::to_integral(entity));
-        active.insert(key);
-        auto& component = registry.get<AnimationBlueprintComponent>(entity);
-        const auto& mesh = registry.get<MeshRendererComponent>(entity);
-        if (!component.playing || component.blueprint.empty() || !mesh.skeletal || mesh.mesh.empty()) {
-            registry.remove<AnimationPoseOverrideComponent>(entity);
-            continue;
-        }
-        auto& runtime = m_animationBlueprintPreviews[key];
-        if (runtime.scene != &scene || runtime.blueprint != component.blueprint || runtime.mesh != mesh.mesh ||
-            !runtime.instance) {
-            runtime = {};
-            runtime.scene = &scene;
-            runtime.blueprint = component.blueprint;
-            runtime.mesh = mesh.mesh;
-            auto fail = [&](std::string message) {
-                if (runtime.lastError != message) {
-                    runtime.lastError = message;
-                    LUMA_USER_WARN("Animation Blueprint", "{}", message);
-                }
-                registry.remove<AnimationPoseOverrideComponent>(entity);
-            };
-            const auto meshFile = m_assetPaths.ToFile(mesh.mesh, {"lskmesh"});
-            const auto blueprintFile = m_assetPaths.ToFile(component.blueprint, {"labg"});
-            if (!meshFile || !blueprintFile) { fail("Animation Blueprint preview asset is missing."); continue; }
-            std::string error;
-            const auto skinned = LumaSkinnedMeshIO::ReadSkinnedMesh(*meshFile, &error);
-            if (!skinned) { fail("Could not load skeletal mesh for Animation Blueprint preview: " + error); continue; }
-            const AssetData* skeletonAsset = m_assetRegistry.LookupByMetadataGuid(skinned->skin.skeletonAsset);
-            if (!skeletonAsset) skeletonAsset = m_assetRegistry.Lookup(skinned->skin.skeletonAsset);
-            if (!skeletonAsset) { fail("Skeletal mesh has no resolvable skeleton asset."); continue; }
-            const auto skeleton = LumaSkeletonIO::ReadSkeleton(skeletonAsset->packagePath);
-            if (!skeleton) { fail("Could not load Animation Blueprint skeleton."); continue; }
-            std::ifstream input(*blueprintFile, std::ios::binary);
-            const std::string text{std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
-            AnimationBlueprintDocument document;
-            if (!input || !AnimationBlueprintDocument::FromJsonText(text, document, &error)) {
-                fail("Could not load Animation Blueprint: " + error); continue;
-            }
-            AnimationGraphCompileContext context;
-            context.targetSkeleton = &*skeleton;
-            context.loadAnimation = [this](std::string_view path, AnimationClipSourceData& result,
-                                           std::string* loadError) {
-                const auto file = m_assetPaths.ToFile(path, {"lanim"});
-                if (!file) { if (loadError) *loadError = "Animation clip asset is missing: " + std::string(path); return false; }
-                auto clip = LumaAnimationIO::ReadAnimation(*file, loadError);
-                if (!clip) return false;
-                result.clip = std::move(*clip);
-                const AssetData* source = m_assetRegistry.LookupByMetadataGuid(result.clip.skeletonAsset);
-                if (!source) source = m_assetRegistry.Lookup(result.clip.skeletonAsset);
-                if (!source) {
-                    if (loadError) *loadError = "Animation source skeleton is missing.";
-                    return false;
-                }
-                const auto sourceSkeleton = LumaSkeletonIO::ReadSkeleton(source->packagePath);
-                if (!sourceSkeleton) {
-                    if (loadError) *loadError = "Could not read animation source skeleton.";
-                    return false;
-                }
-                result.sourceSkeleton = *sourceSkeleton;
-                result.sourceSkeletonPath = source->packagePath.string();
-                return true;
-            };
-            // Cross-character playback: when name-based retargeting fails (a
-            // differently-named source skeleton), route the clip through the
-            // Luma rig via each skeleton's ".lrig" sidecar.
-            context.retargetThroughRig =
-                [targetPkg = skeletonAsset->packagePath, targetSkel = &*skeleton](
-                    const AnimationClipSourceData& src, LumaAnimationClipData& out,
-                    std::string* error) {
-                    return Editor::RetargetClipThroughRigSidecars(
-                        targetPkg, *targetSkel, src.sourceSkeletonPath, src.sourceSkeleton, src.clip,
-                        out, error);
-                };
-            CompiledAnimationGraph compiled;
-            AnimationGraphDiagnostic diagnostic;
-            if (!CompileAnimationBlueprintDocument(document, context, compiled, &diagnostic)) {
-                fail("Animation Blueprint compile failed: " + diagnostic.message); continue;
-            }
-            AnimationInstance instance;
-            if (!instance.Initialize(std::move(compiled), &error)) {
-                fail("Animation Blueprint runtime initialization failed: " + error); continue;
-            }
-            runtime.skeleton = *skeleton;
-            runtime.instance = std::move(instance);
-            runtime.lastError.clear();
-        }
-        if (const auto* controller = registry.try_get<CharacterControllerComponent>(entity)) {
-            const f32 speed = std::min(1.0f, std::sqrt(controller->inputForward * controller->inputForward +
-                                                        controller->inputRight * controller->inputRight)) *
-                              controller->moveSpeed;
-            if (!controller->speedParameter.empty())
-                runtime.instance->SetFloatParameter(controller->speedParameter, speed);
-            if (!controller->movingParameter.empty())
-                runtime.instance->SetBooleanParameter(controller->movingParameter, speed > 0.001f);
-        }
-        std::vector<Math::Mat4> pose;
-        std::string error;
-        if (!runtime.instance->Evaluate(runtime.skeleton, deltaSeconds * component.speed, pose, &error)) {
-            if (runtime.lastError != error) LUMA_USER_WARN("Animation Blueprint", "Preview evaluation failed: {}", error);
-            runtime.lastError = error;
-            registry.remove<AnimationPoseOverrideComponent>(entity);
-            continue;
-        }
-        registry.emplace_or_replace<AnimationPoseOverrideComponent>(entity).localTransforms = std::move(pose);
-    }
-    std::erase_if(m_animationBlueprintPreviews, [&active](const auto& entry) { return !active.contains(entry.first); });
+    // During Play the engine-side AnimationBlueprintSystem (registered in
+    // SceneSystems) drives every actor's ABP on the play scene — the same code a
+    // standalone build runs. This editor path only animates the editing-time
+    // viewport preview on the authoring scene; while playing it does nothing and
+    // the registered system owns the pose.
+    if (m_runner.PlayScene() || !m_animationBlueprintPreview) return;
+    m_animationBlueprintPreview->Update(m_authoringScene, deltaSeconds);
 }
 
 void EditorScreen::OnAssetFileChanged(const std::filesystem::path& file) {
@@ -3607,10 +3544,10 @@ void EditorScreen::OnAssetFileChanged(const std::filesystem::path& file) {
         }
     } else if (ext == ".lanim") {
         m_bridge.OnAnimationFileChanged(*virtualPath);
-        m_animationBlueprintPreviews.clear();
+        if (m_animationBlueprintPreview) m_animationBlueprintPreview->Reset();
     } else if (ext == ".labg") {
         // The next frame recompiles any actor using this graph.
-        m_animationBlueprintPreviews.clear();
+        if (m_animationBlueprintPreview) m_animationBlueprintPreview->Reset();
     } else {
         // Changed or removed texture: re-validate (missing -> constant, warned
         // once) and re-upload it in the viewport and the preview.
@@ -4354,7 +4291,7 @@ Editor::Panels::PanelContext EditorScreen::BuildPanelContext() {
         const auto* mesh = ActiveScene().Registry().try_get<MeshRendererComponent>(e);
         if (!mesh || !mesh->UsesMeshAsset()) return out;
         if (const auto* sections = m_bridge.Sections(mesh->mesh)) {
-            for (const Editor::MeshSectionInfo& s : *sections) out.push_back({s.slotName, s.defaultMaterial});
+            for (const SceneRender::MeshSectionInfo& s : *sections) out.push_back({s.slotName, s.defaultMaterial});
         }
         return out;
     };
@@ -7601,6 +7538,10 @@ void EditorScreen::SetPlayMovementInput(f32 forward, f32 right) {
     for (Entity entity : playScene->Registry().view<CharacterControllerComponent>()) {
         auto& controller = playScene->Registry().get<CharacterControllerComponent>(entity);
         if (!controller.playerControlled) continue;
+        // A character driven by an Input asset + controller graph (Add Movement
+        // Input) is not fed the default WASD bindings; this stays a fallback for
+        // player characters with no input asset authored.
+        if (playScene->Registry().all_of<Input::InputComponent>(entity)) continue;
         controller.inputForward = std::clamp(forward, -1.0f, 1.0f);
         controller.inputRight = std::clamp(right, -1.0f, 1.0f);
     }
@@ -9155,7 +9096,7 @@ Entity EditorScreen::PickEntity(const Math::Vec3& origin, const Math::Vec3& dir)
             if (mr->UsesMeshAsset()) {
                 bool foundBounds = false;
                 auto includeBounds = [&](std::string_view path) {
-                    if (const Editor::MeshBounds* bounds = m_bridge.Bounds(path)) {
+                    if (const SceneRender::MeshBounds* bounds = m_bridge.Bounds(path)) {
                         if (!foundBounds) {
                             lo = bounds->min;
                             hi = bounds->max;

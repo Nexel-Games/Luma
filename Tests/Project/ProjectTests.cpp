@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <filesystem>
+#include <fstream>
 #include <string>
 
 #include "Luma/Project/Project.h"
@@ -127,6 +128,86 @@ TEST_CASE("Project::Load reads back the startup scene", "[project]") {
     REQUIRE(loaded.has_value());
     REQUIRE(loaded->StartupScene() == created->StartupScene());
     REQUIRE_FALSE(loaded->StartupScene().empty());
+}
+
+namespace {
+// Writes a minimal shipped-template folder under `dir`: template.json naming a
+// startup scene, that scene, and one extra gameplay asset.
+void WriteFakeTemplate(const fs::path& dir) {
+    fs::create_directories(dir / "Assets" / "Scenes");
+    fs::create_directories(dir / "Assets" / "Input");
+    {
+        std::ofstream(dir / "template.json")
+            << "{ \"templateVersion\": 1, \"displayName\": \"Demo\", "
+               "\"startupScene\": \"Assets/Scenes/Level.lscene\" }";
+    }
+    { std::ofstream(dir / "Assets" / "Scenes" / "Level.lscene") << "{ \"version\": 1, \"entities\": [] }"; }
+    { std::ofstream(dir / "Assets" / "Input" / "Controls.linput") << "{}"; }
+}
+}  // namespace
+
+TEST_CASE("Project::Create seeds content from a template folder", "[project]") {
+    TempDir tmp;
+    const fs::path templateDir = tmp.path / "Template";
+    WriteFakeTemplate(templateDir);
+
+    Luma::ProjectDesc desc;
+    desc.name = "Seeded";
+    desc.parentDirectory = tmp.path;
+    desc.gameTemplate = Luma::GameTemplate::ThirdPerson;
+    desc.templateContentDir = templateDir;
+
+    std::string err;
+    auto project = Luma::Project::Create(desc, &err);
+    REQUIRE(project.has_value());
+    REQUIRE(err.empty());
+
+    // The template's assets were copied into the new project.
+    REQUIRE(fs::is_regular_file(project->ScenesDir() / "Level.lscene"));
+    REQUIRE(fs::is_regular_file(project->AssetsDir() / "Input" / "Controls.linput"));
+    // The manifest's startup scene overrode the default (Main.lscene).
+    REQUIRE(project->StartupScene() == "Assets/Scenes/Level.lscene");
+    REQUIRE(project->StartupScenePath() == project->ScenesDir() / "Level.lscene");
+    // The manifest itself is not copied into the project.
+    REQUIRE_FALSE(fs::exists(project->RootDir() / "template.json"));
+
+    // The choice round-trips on reload.
+    auto loaded = Luma::Project::Load(project->ProjectFile());
+    REQUIRE(loaded.has_value());
+    REQUIRE(loaded->StartupScene() == "Assets/Scenes/Level.lscene");
+}
+
+TEST_CASE("Project::Create skips template content when disabled", "[project]") {
+    TempDir tmp;
+    const fs::path templateDir = tmp.path / "Template";
+    WriteFakeTemplate(templateDir);
+
+    Luma::ProjectDesc desc;
+    desc.name = "Bare";
+    desc.parentDirectory = tmp.path;
+    desc.templateContentDir = templateDir;
+    desc.generateContent = false;  // user unchecked "Generate starter content"
+
+    auto project = Luma::Project::Create(desc);
+    REQUIRE(project.has_value());
+    REQUIRE_FALSE(fs::exists(project->ScenesDir() / "Level.lscene"));
+    // Falls back to the default startup scene.
+    REQUIRE(project->StartupScene() == "Assets/Scenes/Main.lscene");
+}
+
+TEST_CASE("Project::Create fails cleanly on a missing template folder", "[project]") {
+    TempDir tmp;
+    Luma::ProjectDesc desc;
+    desc.name = "NoTemplate";
+    desc.parentDirectory = tmp.path;
+    desc.templateContentDir = tmp.path / "does_not_exist";
+
+    std::string err;
+    auto project = Luma::Project::Create(desc, &err);
+    REQUIRE_FALSE(project.has_value());
+    REQUIRE_FALSE(err.empty());
+    // The half-created project directory was cleaned up.
+    REQUIRE_FALSE(fs::exists(tmp.path / "NoTemplate"));
 }
 
 TEST_CASE("Project name validation", "[project]") {

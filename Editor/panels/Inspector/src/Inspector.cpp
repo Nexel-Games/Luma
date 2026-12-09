@@ -23,6 +23,8 @@
 #include "Luma/Editor/Panels/StaticMeshSlot.h"
 #include "Luma/Material/MaterialLibrary.h"
 #include "Luma/Serialization/Json.h"
+#include "Luma/Input/Engine/InputComponent.h"
+#include "Luma/Slate/AssetPicker.h"
 #include "Luma/Slate/Icons.h"
 #include "Luma/Scene/Components.h"
 #include "Luma/LumeX/Assets/LumeXAssets.h"
@@ -979,31 +981,60 @@ void DrawAnimationPlayer(InspectorRows& rows) {
     }
 }
 
+// Reusable asset-reference row for a component field: the engine AssetPicker
+// (thumbnail + searchable name dropdown + Browse/Clear + drag-drop), wired to the
+// panel's asset services. `candidates` returns virtual paths; `assign` writes the
+// field ("" clears). Use this for every asset slot so they look identical.
+void DrawAssetField(InspectorRows& rows, std::string_view label, std::string_view key,
+                    const std::string& current, Slate::Icon typeIcon, std::string dropType,
+                    std::function<std::vector<std::string>()> candidates,
+                    std::function<void(const std::string&)> assign,
+                    std::function<void(const std::string&)> open = {}) {
+    Slate::AssetPickerDesc d;
+    d.label = std::string(label);
+    d.key = std::string(key) + "." + std::to_string(entt::to_integral(rows.entity));
+    d.current = current;
+    d.typeIcon = typeIcon;
+    d.searchHint = "Search";
+    d.acceptDropType = std::move(dropType);
+    auto thumb = rows.panel.assetThumbnail;
+    if (thumb) d.thumbnail = thumb;
+    d.items = [candidates, thumb, typeIcon]() {
+        std::vector<Slate::AssetPickerItem> out;
+        if (candidates) {
+            for (const std::string& p : candidates()) {
+                Slate::AssetPickerItem it;
+                it.path = p;
+                const usize s = p.find_last_of('/');
+                it.name = s == std::string::npos ? p : p.substr(s + 1);
+                it.icon = typeIcon;
+                if (thumb) {
+                    std::string pp = p;
+                    it.thumbnail = [thumb, pp] { return thumb(pp); };
+                }
+                out.push_back(std::move(it));
+            }
+        }
+        return out;
+    };
+    d.onAssign = std::move(assign);
+    if (rows.panel.onBrowseToAsset) d.onBrowse = rows.panel.onBrowseToAsset;
+    if (rows.panel.selectedAsset) d.selectedAsset = rows.panel.selectedAsset;
+    if (open) d.onOpen = std::move(open);
+    rows.y += Slate::AssetPicker(rows.ui, rows.x, rows.y, rows.w, rows.NameColumn(), d);
+}
+
 void DrawAnimationBlueprint(InspectorRows& rows) {
     auto& blueprint = rows.scene.Registry().get<AnimationBlueprintComponent>(rows.entity);
-    std::vector<std::string> assets = rows.panel.listAnimationBlueprints
-                                          ? rows.panel.listAnimationBlueprints()
-                                          : std::vector<std::string>{};
-    assets.insert(assets.begin(), "None");
-    auto selected = std::find(assets.begin() + 1, assets.end(), blueprint.blueprint);
-    if (!blueprint.blueprint.empty() && selected == assets.end()) {
-        assets.push_back(blueprint.blueprint);
-        selected = assets.end() - 1;
-    }
-    int current = blueprint.blueprint.empty() ? 0 : static_cast<int>(selected - assets.begin());
-    if (rows.Combo("Animation Blueprint", "insp.anim_bp.asset", assets, current))
-        blueprint.blueprint = current == 0 ? std::string{} : assets[static_cast<usize>(current)];
-
-    // A dedicated drop target keeps drag-and-drop discoverable without
-    // requiring a modal picker.
-    const Rect dropTarget{rows.x + rows.NameColumn(), rows.y, rows.w - rows.NameColumn(), 24.0f};
-    rows.ui.PanelRoundedBordered(dropTarget, rows.ui.theme().surface3, rows.ui.theme().outline,
-                                 rows.ui.theme().radius.sm, rows.ui.theme().border.hairline);
-    rows.ui.LabelIn(dropTarget, "Drag Animation Blueprint Here", rows.ui.theme().textDim,
-                    Slate::Align::Center);
-    if (const Slate::DragPayload* drop = rows.ui.AcceptDrop(dropTarget, "asset/animation-blueprint"))
-        blueprint.blueprint = drop->data;
-    rows.y += 28.0f;
+    Scene* scene = &rows.scene;
+    const Entity e = rows.entity;
+    DrawAssetField(
+        rows, "Animation Blueprint", "insp.anim_bp.asset", blueprint.blueprint,
+        Slate::Icon::AnimationClip, "asset/animation-blueprint", rows.panel.listAnimationBlueprints,
+        [scene, e](const std::string& p) {
+            if (scene->Registry().valid(e))
+                scene->Registry().get<AnimationBlueprintComponent>(e).blueprint = p;
+        });
 
     const bool skeletal = rows.scene.Registry().all_of<MeshRendererComponent>(rows.entity) &&
                           rows.scene.Registry().get<MeshRendererComponent>(rows.entity).skeletal;
@@ -1014,28 +1045,14 @@ void DrawAnimationBlueprint(InspectorRows& rows) {
 
 void DrawXGraph(InspectorRows& rows) {
     auto& xgraph = rows.scene.Registry().get<XGraphComponent>(rows.entity);
-    std::vector<std::string> assets = rows.panel.listXGraphs ? rows.panel.listXGraphs()
-                                                             : std::vector<std::string>{};
-    assets.insert(assets.begin(), "None");
-    auto selected = std::find(assets.begin() + 1, assets.end(), xgraph.graph);
-    if (!xgraph.graph.empty() && selected == assets.end()) {
-        assets.push_back(xgraph.graph);
-        selected = assets.end() - 1;
-    }
-    int current = xgraph.graph.empty() ? 0 : static_cast<int>(selected - assets.begin());
-    if (rows.Combo("XGraph Blueprint", "insp.xgraph.asset", assets, current))
-        xgraph.graph = current == 0 ? std::string{} : assets[static_cast<usize>(current)];
-
-    // A dedicated drop target keeps drag-and-drop discoverable without
-    // requiring a modal picker.
-    const Rect dropTarget{rows.x + rows.NameColumn(), rows.y, rows.w - rows.NameColumn(), 24.0f};
-    rows.ui.PanelRoundedBordered(dropTarget, rows.ui.theme().surface3, rows.ui.theme().outline,
-                                 rows.ui.theme().radius.sm, rows.ui.theme().border.hairline);
-    rows.ui.LabelIn(dropTarget, "Drag XGraph Blueprint Here", rows.ui.theme().textDim,
-                    Slate::Align::Center);
-    if (const Slate::DragPayload* drop = rows.ui.AcceptDrop(dropTarget, "asset/xgraph"))
-        xgraph.graph = drop->data;
-    rows.y += 28.0f;
+    Scene* scene = &rows.scene;
+    const Entity e = rows.entity;
+    DrawAssetField(
+        rows, "XGraph Blueprint", "insp.xgraph.asset", xgraph.graph, Slate::Icon::Script,
+        "asset/xgraph", rows.panel.listXGraphs,
+        [scene, e](const std::string& p) {
+            if (scene->Registry().valid(e)) scene->Registry().get<XGraphComponent>(e).graph = p;
+        });
 
     if (rows.panel.onOpenXGraph && rows.panel.resolveAssetFile && !xgraph.graph.empty()) {
         if (rows.ui.Button(rows.Id("insp.xgraph.open"),
@@ -1051,6 +1068,51 @@ void DrawXGraph(InspectorRows& rows) {
     rows.Check("Run On Tick", "insp.xgraph.tick", xgraph.runOnTick);
 }
 
+// Combo bound to a string field, populated from `options`. Keeps the current
+// value selectable even when it is not (or no longer) in the list.
+void StringCombo(InspectorRows& rows, std::string_view label, std::string_view key,
+                 std::vector<std::string> options, std::string& value, bool allowNone) {
+    if (allowNone) options.insert(options.begin(), "None");
+    auto it = std::find(options.begin() + (allowNone ? 1 : 0), options.end(), value);
+    if (!value.empty() && it == options.end()) {
+        options.push_back(value);
+        it = options.end() - 1;
+    }
+    int current = value.empty() && allowNone ? 0 : static_cast<int>(it - options.begin());
+    if (current < 0 || current >= static_cast<int>(options.size())) current = 0;
+    if (rows.Combo(label, key, options, current)) {
+        value = (allowNone && current == 0) ? std::string{} : options[static_cast<usize>(current)];
+    }
+}
+
+void DrawInput(InspectorRows& rows) {
+    auto& input = rows.scene.Registry().get<Input::InputComponent>(rows.entity);
+    Scene* scene = &rows.scene;
+    const Entity e = rows.entity;
+
+    // Input Actions asset: the engine asset picker (thumbnail + dropdown).
+    DrawAssetField(
+        rows, "Input Actions", "insp.input.asset", input.inputAsset, Slate::Icon::Script,
+        "asset/linput", rows.panel.listInputAssets,
+        [scene, e](const std::string& p) {
+            if (scene->Registry().valid(e)) scene->Registry().get<Input::InputComponent>(e).inputAsset = p;
+        });
+
+    // Default Action Map: a dropdown of the maps inside the selected asset.
+    std::vector<std::string> maps =
+        rows.panel.listActionMaps ? rows.panel.listActionMaps(input.inputAsset) : std::vector<std::string>{};
+    StringCombo(rows, "Default Action Map", "insp.input.map", std::move(maps), input.defaultActionMap, true);
+
+    rows.Text("Default Control Scheme", "insp.input.scheme", input.defaultControlScheme);
+    rows.Check("Auto Enable Input", "insp.input.auto", input.autoEnableInput);
+    rows.Check("Input Enabled", "insp.input.enabled", input.inputEnabled);
+    rows.Int("Player Index", "insp.input.player", input.playerIndex, Opts(1.0, 0.0, 7.0, "", 0));
+
+    // Device Assignment: a fixed-choice dropdown instead of free text.
+    StringCombo(rows, "Device Assignment", "insp.input.device", {"Auto", "Manual"},
+                input.deviceAssignmentMode, false);
+}
+
 void DrawCharacterController(InspectorRows& rows) {
     auto& controller = rows.scene.Registry().get<CharacterControllerComponent>(rows.entity);
     rows.Check("Player Controlled", "insp.character.player", controller.playerControlled);
@@ -1059,6 +1121,57 @@ void DrawCharacterController(InspectorRows& rows) {
     rows.Text("Speed Parameter", "insp.character.speed_param", controller.speedParameter);
     rows.Text("Moving Parameter", "insp.character.moving_param", controller.movingParameter);
     rows.ReadOnly("Controls", "WASD / Arrow Keys while playing");
+
+    rows.SubHeading("Physics");
+    rows.Check("Use Physics", "insp.character.usephys", controller.usePhysics);
+    if (controller.usePhysics) {
+        rows.Float("Capsule Height", "insp.character.capsule_h", controller.capsuleHeight,
+                   Opts(0.05, 0.1, 5.0, " m", 2));
+        rows.Float("Capsule Radius", "insp.character.capsule_r", controller.capsuleRadius,
+                   Opts(0.01, 0.05, 2.0, " m", 2));
+        rows.Vec3("Capsule Offset", "insp.character.capsule_off", controller.capsuleOffset);
+        rows.Float("Step Offset", "insp.character.step", controller.stepOffset,
+                   Opts(0.01, 0.0, 2.0, " m", 2));
+        rows.Float("Slope Limit", "insp.character.slope", controller.slopeLimitDeg,
+                   Opts(1.0, 0.0, 89.0, " deg", 0));
+        rows.Float("Jump Speed", "insp.character.jump", controller.jumpSpeed,
+                   Opts(0.1, 0.0, 20.0, " m/s", 1));
+        rows.Float("Air Control", "insp.character.air", controller.airControl,
+                   Opts(0.01, 0.0, 1.0, "", 2));
+        rows.Note("Capsule collider + gravity. Needs a collider on the ground to stand on.",
+                  Slate::Color{170, 196, 222, 255});
+    }
+}
+
+void DrawStartPosition(InspectorRows& rows) {
+    auto& sp = rows.scene.Registry().get<StartPositionComponent>(rows.entity);
+    Scene* scene = &rows.scene;
+    const Entity e = rows.entity;
+    auto assign = [scene, e](std::string StartPositionComponent::*field) {
+        return [scene, e, field](const std::string& p) {
+            if (scene->Registry().valid(e)) scene->Registry().get<StartPositionComponent>(e).*field = p;
+        };
+    };
+    DrawAssetField(rows, "Character Mesh", "insp.start.mesh", sp.characterMesh,
+                   Slate::Icon::Skeleton, "asset/mesh", rows.panel.listMeshes,
+                   assign(&StartPositionComponent::characterMesh));
+    DrawAssetField(rows, "Animation Blueprint", "insp.start.abp", sp.animationBlueprint,
+                   Slate::Icon::AnimationClip, "asset/animation-blueprint",
+                   rows.panel.listAnimationBlueprints,
+                   assign(&StartPositionComponent::animationBlueprint));
+    DrawAssetField(rows, "Controller Graph", "insp.start.graph", sp.controllerGraph,
+                   Slate::Icon::Script, "asset/xgraph", rows.panel.listXGraphs,
+                   assign(&StartPositionComponent::controllerGraph));
+    DrawAssetField(rows, "Input Actions", "insp.start.input", sp.inputAsset, Slate::Icon::Script,
+                   "asset/linput", rows.panel.listInputAssets,
+                   assign(&StartPositionComponent::inputAsset));
+    std::vector<std::string> maps =
+        rows.panel.listActionMaps ? rows.panel.listActionMaps(sp.inputAsset) : std::vector<std::string>{};
+    StringCombo(rows, "Default Action Map", "insp.start.map", std::move(maps), sp.defaultActionMap, true);
+    rows.Float("Move Speed", "insp.start.speed", sp.moveSpeed, Opts(0.1, 0.0, 30.0, " m/s", 1));
+    rows.Check("Spawn On Play", "insp.start.spawn", sp.spawnOnPlay);
+    rows.Note("Spawns the character here on Play; the authored scene stays empty of a placed actor.",
+              Slate::Color{170, 196, 222, 255});
 }
 
 void DrawCamera(InspectorRows& rows) {
@@ -1390,7 +1503,9 @@ RegistrationSet RegisterBuiltinInspectorDrawers(InspectorDrawerRegistry& registr
     set.Add(registry.Register(EngineDrawer("AnimationPlayer", DrawAnimationPlayer)));
     set.Add(registry.Register(EngineDrawer("AnimationBlueprint", DrawAnimationBlueprint)));
     set.Add(registry.Register(EngineDrawer("XGraph", DrawXGraph)));
+    set.Add(registry.Register(EngineDrawer("Input", DrawInput)));
     set.Add(registry.Register(EngineDrawer("CharacterController", DrawCharacterController)));
+    set.Add(registry.Register(EngineDrawer("StartPosition", DrawStartPosition)));
     set.Add(registry.Register(EngineDrawer("Camera", DrawCamera)));
     set.Add(registry.Register(EngineDrawer("Canvas", DrawCanvas)));
     set.Add(registry.Register(EngineDrawer("LumeX", DrawLumeX)));

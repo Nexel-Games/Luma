@@ -1,0 +1,6 @@
+{
+  "templateVersion": 1,
+  "displayName": "First Person",
+  "description": "A first-person starting scene: ground, obstacles and an eye-level camera.",
+  "startupScene": "Assets/Scenes/Main.lscene"
+}
