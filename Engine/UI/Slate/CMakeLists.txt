@@ -15,7 +15,8 @@ add_library(LumaSlate ${LUMA_LIBRARY_TYPE}
     src/TextEditState.cpp
     src/NumericText.cpp
     src/ColorPicker.cpp
-    src/ColorPickerPopup.cpp)
+    src/ColorPickerPopup.cpp
+    src/AssetPicker.cpp)
 
 add_library(Luma::Slate ALIAS LumaSlate)
 
