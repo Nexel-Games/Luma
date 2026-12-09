@@ -671,8 +671,8 @@ void CanvasEditor::DrawDesignSurface(Slate::Context& ui, const Slate::Rect& area
         ui.PopClip();
     }
     if (m_guides && !previewing) {
-        ui.drawList().AddRectOutline(canvas.Inset(canvas.w * .05f, canvas.h * .05f),
-                                     theme.textDim.WithAlpha(100));
+        // Ruler ticks only. The canvas outline (PanelBordered above) is the real
+        // bound; a 5%-inset box here just read as a false, misleading boundary.
         const f32 tick = 100 * scale;
         if (tick >= 8) {
             for (f32 x = canvas.x; x <= canvas.Right(); x += tick)
@@ -1075,19 +1075,25 @@ void CanvasEditor::DrawInspector(Slate::Context& ui, const Slate::Rect& area) {
     ui.PushClip({area.x, body.y, area.w, body.h});
     f32 y = body.y - m_detailsScroll;
     auto heading = [&](std::string_view label) {
-        y += 5;
-        ui.PanelRounded({body.x, y, body.w - 9, 26}, theme.surface2, theme.radius.sm);
-        ui.Heading({body.x + 8, y, body.w - 23, 26}, label, theme.text);
-        y += 33;
+        y += 7;
+        // Inspector-style section header: accent label over a near-black divider
+        // line, instead of a flat grey strip (which read as dead / washed out).
+        ui.Heading({body.x + 4, y, body.w - 13, 22}, label, theme.accent);
+        ui.Panel({body.x, y + 24, body.w - 9, 1.0f}, theme.propertyDivider);
+        y += 32;
     };
     auto row = [&](std::string_view label) {
         const f32 rowTop = y;
         const f32 labelW = std::min(102.0f, body.w * .46f);
-        ui.LabelIn({body.x + 4, y, labelW - 5, 24}, label, theme.textDim);
+        // Keep the label clear of the column divider, which sits 6 px left of the
+        // field in the label/value gap. The field has an opaque background, so the
+        // divider must stay out from under it to remain visible.
+        ui.LabelIn({body.x + 4, y, labelW - 12, 24}, label, theme.textDim);
         const Slate::Rect field{body.x + labelW, y, body.w - labelW - 10, 24};
         // Band spans the whole panel (area), so the hairline reaches both edges
-        // exactly as the Inspector's PropertyRowGrid does; divider at the column split.
-        ui.PropertyRowGrid({area.x, rowTop, area.w, 31.0f}, body.x + labelW);
+        // exactly as the Inspector's PropertyRowGrid does; the column divider sits
+        // in the gap just left of the field, not beneath it.
+        ui.PropertyRowGrid({area.x, rowTop, area.w, 31.0f}, body.x + labelW - 6.0f);
         y += 31;
         return field;
     };
