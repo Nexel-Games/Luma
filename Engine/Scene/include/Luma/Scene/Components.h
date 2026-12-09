@@ -340,6 +340,22 @@ struct XGraphComponent {
     bool runOnTick = true;         // fire Tick entries every frame
 };
 
+// A spawn point that stands in for the player in the authored scene (our take on
+// Unreal's PlayerStart). Instead of placing a character actor in the scene, you
+// drop a Start Position and fill its slots — skeletal mesh, Animation Blueprint,
+// controller graph and (optional) input asset. When Play begins the spawn system
+// instantiates the character at this actor's transform with a physics
+// CharacterController, so the authored scene stays free of a placed character.
+struct StartPositionComponent {
+    std::string characterMesh;        // skeletal mesh virtual path
+    std::string animationBlueprint;   // Animation Blueprint virtual path
+    std::string controllerGraph;      // XGraph controller virtual path
+    std::string inputAsset;           // Input Action asset (.linput) virtual path
+    std::string defaultActionMap = "Player";
+    f32 moveSpeed = 3.5f;             // move speed given to the spawned controller
+    bool spawnOnPlay = true;
+};
+
 // Drives an entity from player input during Play (the built-in ControllerSystem
 // reads it). Position/rotation live on the Transform; this component only tunes
 // how input moves them. Attach it to a Camera for a first-person/fly game view,

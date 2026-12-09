@@ -227,6 +227,29 @@ const TypeInfo<CharacterControllerComponent>& GetTypeInfo<CharacterControllerCom
 }
 
 template <>
+const TypeInfo<StartPositionComponent>& GetTypeInfo<StartPositionComponent>() {
+    static const TypeInfo<StartPositionComponent> info = [] {
+        TypeBuilder<StartPositionComponent> b("StartPosition");
+        b.Property("characterMesh", &StartPositionComponent::characterMesh)
+            .Category("Character").DisplayName("Character Mesh");
+        b.Property("animationBlueprint", &StartPositionComponent::animationBlueprint)
+            .Category("Character").DisplayName("Animation Blueprint");
+        b.Property("controllerGraph", &StartPositionComponent::controllerGraph)
+            .Category("Character").DisplayName("Controller Graph");
+        b.Property("inputAsset", &StartPositionComponent::inputAsset)
+            .Category("Character").DisplayName("Input Actions");
+        b.Property("defaultActionMap", &StartPositionComponent::defaultActionMap)
+            .Category("Character").DisplayName("Default Action Map");
+        b.Property("moveSpeed", &StartPositionComponent::moveSpeed)
+            .Category("Character").DisplayName("Move Speed").Range(0.0, 30.0);
+        b.Property("spawnOnPlay", &StartPositionComponent::spawnOnPlay)
+            .Category("Character").DisplayName("Spawn On Play");
+        return b.Build();
+    }();
+    return info;
+}
+
+template <>
 const TypeInfo<NavMeshBoundsVolumeComponent>& GetTypeInfo<NavMeshBoundsVolumeComponent>() {
     static const TypeInfo<NavMeshBoundsVolumeComponent> info = [] {
         TypeBuilder<NavMeshBoundsVolumeComponent> b("NavMeshBoundsVolume");

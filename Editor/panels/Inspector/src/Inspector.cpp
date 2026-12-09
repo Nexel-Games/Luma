@@ -1019,6 +1019,7 @@ void DrawAssetField(InspectorRows& rows, std::string_view label, std::string_vie
     };
     d.onAssign = std::move(assign);
     if (rows.panel.onBrowseToAsset) d.onBrowse = rows.panel.onBrowseToAsset;
+    if (rows.panel.selectedAsset) d.selectedAsset = rows.panel.selectedAsset;
     if (open) d.onOpen = std::move(open);
     rows.y += Slate::AssetPicker(rows.ui, rows.x, rows.y, rows.w, rows.NameColumn(), d);
 }
@@ -1140,6 +1141,37 @@ void DrawCharacterController(InspectorRows& rows) {
         rows.Note("Capsule collider + gravity. Needs a collider on the ground to stand on.",
                   Slate::Color{170, 196, 222, 255});
     }
+}
+
+void DrawStartPosition(InspectorRows& rows) {
+    auto& sp = rows.scene.Registry().get<StartPositionComponent>(rows.entity);
+    Scene* scene = &rows.scene;
+    const Entity e = rows.entity;
+    auto assign = [scene, e](std::string StartPositionComponent::*field) {
+        return [scene, e, field](const std::string& p) {
+            if (scene->Registry().valid(e)) scene->Registry().get<StartPositionComponent>(e).*field = p;
+        };
+    };
+    DrawAssetField(rows, "Character Mesh", "insp.start.mesh", sp.characterMesh,
+                   Slate::Icon::Skeleton, "asset/mesh", rows.panel.listMeshes,
+                   assign(&StartPositionComponent::characterMesh));
+    DrawAssetField(rows, "Animation Blueprint", "insp.start.abp", sp.animationBlueprint,
+                   Slate::Icon::AnimationClip, "asset/animation-blueprint",
+                   rows.panel.listAnimationBlueprints,
+                   assign(&StartPositionComponent::animationBlueprint));
+    DrawAssetField(rows, "Controller Graph", "insp.start.graph", sp.controllerGraph,
+                   Slate::Icon::Script, "asset/xgraph", rows.panel.listXGraphs,
+                   assign(&StartPositionComponent::controllerGraph));
+    DrawAssetField(rows, "Input Actions", "insp.start.input", sp.inputAsset, Slate::Icon::Script,
+                   "asset/linput", rows.panel.listInputAssets,
+                   assign(&StartPositionComponent::inputAsset));
+    std::vector<std::string> maps =
+        rows.panel.listActionMaps ? rows.panel.listActionMaps(sp.inputAsset) : std::vector<std::string>{};
+    StringCombo(rows, "Default Action Map", "insp.start.map", std::move(maps), sp.defaultActionMap, true);
+    rows.Float("Move Speed", "insp.start.speed", sp.moveSpeed, Opts(0.1, 0.0, 30.0, " m/s", 1));
+    rows.Check("Spawn On Play", "insp.start.spawn", sp.spawnOnPlay);
+    rows.Note("Spawns the character here on Play; the authored scene stays empty of a placed actor.",
+              Slate::Color{170, 196, 222, 255});
 }
 
 void DrawCamera(InspectorRows& rows) {
@@ -1473,6 +1505,7 @@ RegistrationSet RegisterBuiltinInspectorDrawers(InspectorDrawerRegistry& registr
     set.Add(registry.Register(EngineDrawer("XGraph", DrawXGraph)));
     set.Add(registry.Register(EngineDrawer("Input", DrawInput)));
     set.Add(registry.Register(EngineDrawer("CharacterController", DrawCharacterController)));
+    set.Add(registry.Register(EngineDrawer("StartPosition", DrawStartPosition)));
     set.Add(registry.Register(EngineDrawer("Camera", DrawCamera)));
     set.Add(registry.Register(EngineDrawer("Canvas", DrawCanvas)));
     set.Add(registry.Register(EngineDrawer("LumeX", DrawLumeX)));

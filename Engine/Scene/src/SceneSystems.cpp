@@ -164,6 +164,87 @@ public:
     }
 };
 
+// Spawns the player character for each Start Position actor at play start, so the
+// authored scene never holds a placed character. Runs first (very low order) so
+// the input / animation / physics systems' OnPlayBegin pick up the fresh actor.
+// The character is built as serialized component data and instantiated through
+// the component registry, keeping this decoupled from the Input / XGraph modules
+// that own some of those components.
+class StartPositionSpawnSystem final : public ISceneSystem {
+public:
+    std::string_view Id() const override { return "Engine.StartPositionSpawn"; }
+
+    void OnPlayBegin(Scene& scene) override {
+        auto& reg = scene.Registry();
+        struct Spawn { StartPositionComponent sp; Math::Vec3 pos; Math::Vec3 rot; };
+        std::vector<Spawn> spawns;
+        for (auto [e, sp, tc] : reg.view<StartPositionComponent, TransformComponent>().each()) {
+            if (sp.spawnOnPlay && !sp.characterMesh.empty())
+                spawns.push_back({sp, tc.position, tc.rotationEuler});
+        }
+        for (const Spawn& s : spawns) {
+            const Entity ch = scene.CreateEntity("PlayerCharacter");
+            SerialValue comps = SerialValue::MakeObject();
+            comps["Transform"] = MakeTransform(s.pos, s.rot);
+
+            SerialValue mesh = SerialValue::MakeObject();
+            mesh["skeletal"] = true;
+            mesh["mesh"] = s.sp.characterMesh;
+            comps["MeshRenderer"] = std::move(mesh);
+
+            if (!s.sp.animationBlueprint.empty()) {
+                SerialValue abp = SerialValue::MakeObject();
+                abp["blueprint"] = s.sp.animationBlueprint;
+                abp["playing"] = true;
+                abp["speed"] = 1.0;
+                comps["AnimationBlueprint"] = std::move(abp);
+            }
+
+            SerialValue cc = SerialValue::MakeObject();
+            cc["playerControlled"] = true;
+            cc["moveSpeed"] = static_cast<f64>(s.sp.moveSpeed);
+            cc["usePhysics"] = true;
+            comps["CharacterController"] = std::move(cc);
+
+            if (!s.sp.inputAsset.empty()) {
+                SerialValue in = SerialValue::MakeObject();
+                in["inputAsset"] = s.sp.inputAsset;
+                in["defaultActionMap"] = s.sp.defaultActionMap;
+                in["autoEnableInput"] = true;
+                in["inputEnabled"] = true;
+                comps["Input"] = std::move(in);
+            }
+
+            if (!s.sp.controllerGraph.empty()) {
+                SerialValue xg = SerialValue::MakeObject();
+                xg["graph"] = s.sp.controllerGraph;
+                xg["enabled"] = true;
+                xg["runOnBeginPlay"] = true;
+                xg["runOnTick"] = true;
+                comps["XGraph"] = std::move(xg);
+            }
+
+            SceneSerializer::ReadComponents(scene, ch, comps, nullptr);
+        }
+    }
+
+private:
+    static SerialValue MakeVec3(const Math::Vec3& v) {
+        SerialValue a = SerialValue::MakeArray();
+        a.PushBack(static_cast<f64>(v.x));
+        a.PushBack(static_cast<f64>(v.y));
+        a.PushBack(static_cast<f64>(v.z));
+        return a;
+    }
+    static SerialValue MakeTransform(const Math::Vec3& pos, const Math::Vec3& rot) {
+        SerialValue t = SerialValue::MakeObject();
+        t["position"] = MakeVec3(pos);
+        t["rotationEuler"] = MakeVec3(rot);
+        t["scale"] = MakeVec3(Math::Vec3{1.0f, 1.0f, 1.0f});
+        return t;
+    }
+};
+
 }  // namespace
 
 void SceneSystemRegistry::Entry::End(Scene& scene) {
@@ -220,6 +301,9 @@ SceneSystemRegistry& SceneSystems() {
         registry.Register(std::make_unique<NavigationSceneSystem>(), -10);
     static RegistrationToken pathFollowing =
         registry.Register(std::make_unique<PathFollowingSystem>(), 5);
+    // Runs first so the input / animation / physics systems see the spawned actor.
+    static RegistrationToken startPositionSpawn =
+        registry.Register(std::make_unique<StartPositionSpawnSystem>(), -100);
     // Built-in systems register on first access, like any other client, so both
     // Play-in-Editor and the standalone runtime run them.
     static RegistrationSet builtins = RegisterBuiltinSceneSystems(registry);

@@ -190,6 +190,17 @@ RegistrationSet RegisterBuiltinEntityTemplates(EntityTemplateRegistry& registry)
     set.Add(registry.Register(LightTemplate("TubeLight", "Tube Light", LightType::Tube,
                                             "ActorPointLight", "A linear light emitter.")));
 
+    EntityTemplate startPos = EngineTemplate(
+        "StartPosition", "Start Position", "Gameplay", "Skeleton", "Skeleton",
+        "A player spawn point. Fill its Character Mesh / Animation Blueprint / Controller Graph "
+        "slots and the character spawns here when Play begins.");
+    startPos.create = [](Scene& scene, const EntityTemplateContext&) {
+        Entity e = scene.CreateEntity(UniqueEntityName(scene, "Start Position"));
+        scene.Registry().emplace<StartPositionComponent>(e);
+        return e;
+    };
+    set.Add(registry.Register(std::move(startPos)));
+
     EntityTemplate fog = EngineTemplate("VolumetricFog", "Volumetric Fog", "Environment",
         "CategoryEnvironment", "CategoryEnvironment", "Sunlit fog with density anchored at the actor height.");
     fog.singletonComponent = "VolumetricFog";

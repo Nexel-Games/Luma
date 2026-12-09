@@ -172,6 +172,8 @@ const TypeInfo<AnimationBlueprintComponent>& GetTypeInfo<AnimationBlueprintCompo
 template <>
 const TypeInfo<CharacterControllerComponent>& GetTypeInfo<CharacterControllerComponent>();
 template <>
+const TypeInfo<StartPositionComponent>& GetTypeInfo<StartPositionComponent>();
+template <>
 const TypeInfo<NavMeshBoundsVolumeComponent>& GetTypeInfo<NavMeshBoundsVolumeComponent>();
 template <>
 const TypeInfo<NavigationModifierComponent>& GetTypeInfo<NavigationModifierComponent>();

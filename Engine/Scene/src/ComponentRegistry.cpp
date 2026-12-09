@@ -341,6 +341,12 @@ RegistrationSet RegisterBuiltinComponents(ComponentRegistry& registry) {
         "Moves a player-controlled actor and supplies Speed / IsMoving values to its Animation Blueprint.");
     set.Add(registry.Register<CharacterControllerComponent>(std::move(characterController)));
 
+    ComponentDesc startPosition = EngineComponent(
+        "StartPosition", "Start Position", "Gameplay", "Skeleton",
+        "Spawns the player character (mesh + Animation Blueprint + controller graph + input) "
+        "at this actor's transform when Play begins.");
+    set.Add(registry.Register<StartPositionComponent>(std::move(startPosition)));
+
     ComponentDesc navBounds = EngineComponent(
         "NavMeshBoundsVolume", "Nav Mesh Bounds Volume", "Navigation", "Navigation",
         "Defines the world region used to generate navigation data.");
