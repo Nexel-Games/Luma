@@ -20,6 +20,11 @@ endif()
 if(MSVC)
     target_compile_options(luma_flags INTERFACE
         /W4 /permissive- /EHsc /utf-8 /Zc:preprocessor
+        # C4127 ("conditional expression is constant") fires on deliberate
+        # `if (kConstExpr)` guards throughout the engine; newer MSVC toolsets
+        # flag it more aggressively. It carries no signal for us, so silence it
+        # rather than let /WX reject every such guard.
+        /wd4127
         # Silence warnings from third-party (SYSTEM) headers so /WX only polices
         # our own code.
         /external:W0
