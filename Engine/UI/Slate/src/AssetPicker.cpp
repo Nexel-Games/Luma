@@ -86,8 +86,19 @@ f32 AssetPicker(Context& ui, f32 x, f32 y, f32 w, f32 labelWidth, const AssetPic
     }
     ui.Tooltip(pickId ^ 0x7177ull, pick, isNone ? d.noneLabel : d.current);
 
-    // Action buttons: Browse to Asset | Clear.
+    // Action buttons: Use Selected | Browse to Asset | Clear.
     Rect btn{cx, pick.Bottom() + 4.0f, kButton, kButton};
+    if (d.selectedAsset) {
+        if (ui.IconTextButton(Context::ID(key + ".use"), btn, Icon::UseSelected, {},
+                              Color::RGB(255, 255, 255)) &&
+            d.onAssign) {
+            const std::string sel = d.selectedAsset();
+            if (!sel.empty()) d.onAssign(sel);
+        }
+        ui.Tooltip(Context::ID(key + ".use.tip"), btn,
+                   "Use Selected Asset\nAssign the asset selected in the Content Browser.");
+        btn.x += kButton + kGap;
+    }
     if (d.onBrowse) {
         if (ui.IconTextButton(Context::ID(key + ".browse"), btn, Icon::Browse, {},
                               Color::RGB(255, 255, 255)) &&
@@ -106,7 +117,10 @@ f32 AssetPicker(Context& ui, f32 x, f32 y, f32 w, f32 labelWidth, const AssetPic
         ui.Tooltip(Context::ID(key + ".clear.tip"), btn, "Clear\nReset this reference to None.");
     }
 
-    return kThumb + 6.0f + kButton + 8.0f;
+    const f32 consumed = kThumb + 6.0f + kButton + 8.0f;
+    // Hairline divider under the row, matching the Details-panel property grid.
+    if (d.divider) ui.PropertyRowGrid({x, y, w, consumed});
+    return consumed;
 }
 
 }  // namespace Luma::Slate

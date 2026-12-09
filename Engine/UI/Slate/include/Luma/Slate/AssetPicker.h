@@ -46,6 +46,8 @@ struct AssetPickerDesc {
     std::function<void(const std::string&)> onAssign;           // assign ("" clears)
     std::function<void(const std::string&)> onBrowse;           // reveal in browser
     std::function<void(const std::string&)> onOpen;             // open (double-click)
+    std::function<std::string()> selectedAsset;                 // current Content Browser pick
+    bool divider = true;                                        // hairline under the row
 };
 
 // Draws the picker across [x, x+w] starting at y; label occupies labelWidth on the
