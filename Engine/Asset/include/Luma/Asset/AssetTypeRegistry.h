@@ -14,6 +14,7 @@ struct AssetOpenContext {
     std::function<void(const std::filesystem::path&)> openCanvas;
     std::function<void(const std::filesystem::path&)> openLumeX;
     std::function<void(const std::filesystem::path&)> openXGraph;
+    std::function<void(const std::filesystem::path&)> openAudioMixer;
 };
 
 struct AssetTypeDesc {

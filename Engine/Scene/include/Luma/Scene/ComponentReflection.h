@@ -190,6 +190,10 @@ const TypeInfo<SkeletonJointComponent>& GetTypeInfo<SkeletonJointComponent>();
 template <>
 const TypeInfo<CanvasComponent>& GetTypeInfo<CanvasComponent>();
 template <>
+const TypeInfo<AudioSourceComponent>& GetTypeInfo<AudioSourceComponent>();
+template <>
+const TypeInfo<AudioListenerComponent>& GetTypeInfo<AudioListenerComponent>();
+template <>
 const TypeInfo<CameraComponent>& GetTypeInfo<CameraComponent>();
 template <>
 const TypeInfo<ControllerComponent>& GetTypeInfo<ControllerComponent>();

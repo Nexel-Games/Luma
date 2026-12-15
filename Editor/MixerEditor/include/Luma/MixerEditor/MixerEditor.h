@@ -1,0 +1,89 @@
+#pragma once
+
+#include <filesystem>
+#include <functional>
+#include <optional>
+#include <string>
+#include <unordered_map>
+
+#include "Luma/Audio/AudioMixer.h"
+#include "Luma/Core/Types.h"
+#include "Luma/Slate/Context.h"
+#include "Luma/Slate/Font.h"
+
+// Luma::MixerEditor — the native Audio Mixer editor (our take on Unreal's
+// Submix/Sound-class console). One instance edits one `.lmix` asset: a tree of
+// named mixer buses (submixes) with dB faders, pan, mute/solo, routing, and live
+// VU meters fed from the running audio engine.
+//
+// The editor never mutates the mixer document directly: every change goes
+// through Luma::Audio::Api (AddBus/RemoveBus/RenameBus/RouteBus/SetBusGainDb…),
+// the exact same command surface the scene system and the future Python/MCP
+// agent binding call. The host (EditorScreen) wraps it in an AssetWindowManager
+// tab so save/dock/close behave like every other asset editor.
+
+namespace Luma {
+
+struct MixerEditorServices {
+    // Route messages to the editor Output Log.
+    std::function<void(std::string_view level, std::string_view message)> log;
+    // Live meter peak (linear 0..1) for a bus by name ("Master" for the master
+    // bus). Null, or returning <0, means no live engine — the meter reads silent.
+    std::function<f32(const std::string& busName)> meter;
+    // Applies the current (possibly unsaved) mixer document to the running audio
+    // engine so edits are heard immediately while play-in-editor runs. Optional.
+    std::function<void(const Audio::AudioMixerAsset&)> applyLive;
+    // The shared "LUMA ___" brand face drawn faint in the console background;
+    // null = none.
+    const Slate::Font* watermarkFont = nullptr;
+};
+
+class MixerEditor {
+public:
+    explicit MixerEditor(MixerEditorServices services = {});
+
+    // Loads the `.lmix` asset at `file`. Returns false (and logs) on failure.
+    bool OpenFile(const std::filesystem::path& file);
+    bool SaveFile(std::string* error = nullptr);
+
+    const std::filesystem::path& AssetPath() const { return m_path; }
+    bool IsDirty() const { return m_dirty; }
+    std::string Title() const;
+
+    const Audio::AudioMixerAsset& Mixer() const { return m_mixer; }
+
+    void Draw(Slate::Context& ui, const Slate::Rect& area);
+    void DrawFloating(Slate::Context&) {}
+
+private:
+    // One vertical channel strip (Master or a bus). `busName` is "Master" for the
+    // master strip; otherwise the stored bus name.
+    void DrawStrip(Slate::Context& ui, const Slate::Rect& rect, const std::string& busName,
+                   bool isMaster);
+    // The vertical fader control. Maps gainDb in [kMinFaderDb..kMaxFaderDb]; drag
+    // to set, right-click to reset to 0 dB. Returns true if the value changed.
+    bool Fader(Slate::Context& ui, u64 id, const Slate::Rect& track, f32& gainDb);
+    // The VU meter column (peak linear 0..1), with a decaying peak-hold tick.
+    void Meter(Slate::Context& ui, const Slate::Rect& column, const std::string& busName);
+    void DrawToolbar(Slate::Context& ui, const Slate::Rect& bar);
+    void MarkDirty();
+
+    MixerEditorServices m_services;
+    Audio::AudioMixerAsset m_mixer;
+    std::filesystem::path m_path;
+    bool m_dirty = false;
+    std::string m_status;
+
+    f32 m_scrollX = 0.0f;  // horizontal scroll of the strip rack
+    u64 m_activeFader = 0;  // the fader currently being dragged (0 = none)
+
+    // Inline rename of a bus header: the bus being renamed and its edit buffer.
+    std::string m_renaming;        // bus name being renamed ("" = none)
+    std::string m_renameBuffer;
+
+    // Decaying peak-hold per bus (name -> held linear peak), for the meter tick.
+    std::unordered_map<std::string, f32> m_peakHold;
+    f64 m_lastTime = 0.0;
+};
+
+}  // namespace Luma

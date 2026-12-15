@@ -62,6 +62,7 @@
 #include "Luma/RHI/MaterialGpuDesc.h"
 #include "Luma/RHI/SceneRenderer.h"
 #include "Luma/Audio/AudioPreview.h"
+#include "Luma/Audio/AudioApi.h"
 #include "Luma/Core/Log.h"
 #include "Luma/Input/Runtime/InputState.h"
 #include "Luma/Input/Runtime/KeyActionMap.h"
@@ -614,6 +615,25 @@ EditorScreen::EditorScreen(const std::filesystem::path& projectFile)
             };
             m_inputRegistrations.Add(
                 Input::RegisterInputSceneSystem(SceneSystems(), std::move(inputServices)));
+        }
+
+        // Native Audio play-mode system: starts Play-On-Wake AudioSources, follows
+        // source/listener transforms for 3D spatialization + doppler, applies the
+        // project mixer, and stops every voice on Stop — the same engine code the
+        // standalone runtime uses. The engine degrades gracefully with no device.
+        {
+            Audio::AudioSceneSystemServices audioServices;
+            audioServices.engine = EnsureAudioEngine();
+            audioServices.resolveSound = [this](std::string_view p)
+                -> std::optional<std::filesystem::path> {
+                return m_assetPaths.ToFile(p, {"wav", "ogg", "mp3", "flac", "laudio"});
+            };
+            audioServices.resolveMixer = [this](std::string_view p)
+                -> std::optional<std::filesystem::path> {
+                return m_assetPaths.ToFile(p, {"lmix"});
+            };
+            m_audioRegistrations.Add(
+                Audio::RegisterAudioSceneSystem(SceneSystems(), std::move(audioServices)));
         }
 
         Plugins::PluginHostServices host;
@@ -1622,6 +1642,117 @@ LumeXEditor* EditorScreen::ActiveLumeXEditor() {
     return nullptr;
 }
 
+Audio::AudioEngine* EditorScreen::EnsureAudioEngine() {
+    if (!m_audioEngineTried) {
+        m_audioEngineTried = true;
+        m_audioEngine = std::make_unique<Audio::AudioEngine>();
+        std::string err;
+        if (!m_audioEngine->Init(Audio::AudioEngineConfig{}, &err)) {
+            // No device (headless CI, no audio hardware): keep the engine object so
+            // the scene system has a stable, inert target (every op no-ops).
+            LUMA_USER_WARN("Audio", "Runtime audio engine unavailable: {}", err);
+        }
+    }
+    return m_audioEngine.get();
+}
+
+bool EditorScreen::CreateAudioMixerAsset(const std::filesystem::path& requestedFolder,
+                                         std::string name) {
+    std::filesystem::path folder = requestedFolder;
+    if (folder.empty() && m_project) folder = m_project->AssetsDir();
+    if (folder.empty()) {
+        LUMA_USER_ERROR("Audio", "Open a project before creating an Audio Mixer");
+        return false;
+    }
+    std::error_code ec;
+    std::filesystem::create_directories(folder, ec);
+    if (ec) {
+        LUMA_USER_ERROR("Audio", "Could not create folder '{}': {}", folder.string(), ec.message());
+        return false;
+    }
+    if (name.empty()) name = "MIX_NewMixer";
+    std::filesystem::path file = folder / (name + ".lmix");
+    for (int n = 1; std::filesystem::exists(file, ec); ++n) {
+        file = folder / (name + std::to_string(n) + ".lmix");
+    }
+    // The default submix console (Master + Music/SFX/Voice/Ambience/UI).
+    if (!Audio::SaveMixerToFile(Audio::AudioMixerAsset::Default(), file)) {
+        LUMA_USER_ERROR("Audio", "Could not write '{}'", file.string());
+        return false;
+    }
+    m_assetRegistry.RefreshPath(file);
+    LUMA_USER_INFO("Audio", "Created Audio Mixer '{}'", ProjectRelative(file));
+    return OpenMixerEditor(file);
+}
+
+bool EditorScreen::OpenMixerEditor(const std::filesystem::path& fileIn) {
+    std::error_code canonicalError;
+    const auto canonical = std::filesystem::weakly_canonical(fileIn, canonicalError);
+    const std::filesystem::path file = canonicalError ? fileIn : canonical;
+    const std::string path = file.generic_string();
+    const std::string id = "mixer:" + path;
+    if (m_windows.Has(id)) {
+        m_windows.Focus(id);
+        return true;
+    }
+
+    MixerEditorServices services;
+    services.log = [](std::string_view level, std::string_view message) {
+        if (level == "Error") LUMA_USER_ERROR("Audio", "{}", message);
+        else if (level == "Warning") LUMA_USER_WARN("Audio", "{}", message);
+        else LUMA_USER_INFO("Audio", "{}", message);
+    };
+    services.meter = [this](const std::string& bus) -> f32 {
+        if (!m_audioEngine) return -1.0f;
+        return bus == Audio::kMasterBusName ? m_audioEngine->MasterPeak()
+                                            : m_audioEngine->BusPeak(bus);
+    };
+    services.applyLive = [this](const Audio::AudioMixerAsset& mixer) {
+        // Hear edits immediately while play-in-editor is running.
+        if (m_audioEngine && m_runner.PlayScene()) m_audioEngine->ApplyMixer(mixer);
+    };
+
+    auto editor = std::make_unique<MixerEditor>(std::move(services));
+    if (!editor->OpenFile(file)) {
+        LUMA_USER_ERROR("Audio", "Cannot open Audio Mixer '{}'", path);
+        return false;
+    }
+    auto* raw = editor.get();
+    m_mixerEditors.push_back(std::move(editor));
+
+    Editor::AssetWindowDesc desc;
+    desc.id = id;
+    desc.dragDropScope = Slate::Context::ID("asset-window-drag." + id);
+    desc.title = raw->Title();
+    desc.icon = m_icons.tabDetails;
+    desc.draw = [raw](Slate::Context& ui, const Rect& r) { raw->Draw(ui, r); };
+    desc.drawFloating = [raw](Slate::Context& ui) { raw->DrawFloating(ui); };
+    desc.liveTitle = [raw] { return raw->Title(); };
+    desc.requestClose = [this, path, id, raw] {
+        if (raw->IsDirty()) {
+            m_closingEditor = path;
+            m_closingWindow = id;
+            return false;
+        }
+        return true;
+    };
+    desc.onClosed = [this, path] { m_editorsToDelete.push_back("mixer:" + path); };
+    m_windows.Open(std::move(desc), m_windowWorkArea);
+    m_windows.Dock(id);
+    LUMA_USER_INFO("Audio", "Opened '{}' in the Audio Mixer", path);
+    return true;
+}
+
+MixerEditor* EditorScreen::VisibleMixerEditor() {
+    const std::string& tab = m_windows.ActiveTab();
+    if (tab.rfind("mixer:", 0) != 0) return nullptr;
+    const std::string path = tab.substr(6);
+    for (auto& editor : m_mixerEditors) {
+        if (editor->AssetPath().generic_string() == path) return editor.get();
+    }
+    return nullptr;
+}
+
 void EditorScreen::OpenCanvasActor(Entity entity) {
     if (!ActiveScene().IsValid(entity)) return;
     auto* canvas = ActiveScene().Registry().try_get<CanvasComponent>(entity);
@@ -1833,6 +1964,12 @@ void EditorScreen::DrawMaterialEditorClosePrompt(Slate::Context& ui) {
             m_closingWindow.clear();
             return;
         }
+        if (m_closingWindow.rfind("mixer:", 0) == 0) {
+            m_windows.Close(m_closingWindow);
+            m_closingEditor.clear();
+            m_closingWindow.clear();
+            return;
+        }
         for (const auto& e : m_materialEditors) {
             if (e->AssetPath() == path) e->ClosePopups();
         }
@@ -1850,6 +1987,7 @@ void EditorScreen::DrawMaterialEditorClosePrompt(Slate::Context& ui) {
         const bool inputEditor = m_closingWindow.rfind("input:", 0) == 0;
         const bool xgraphEditor = m_closingWindow == "xgraph";
         const bool lumeXEditor = m_closingWindow.rfind("lumex:", 0) == 0;
+        const bool mixerEditor = m_closingWindow.rfind("mixer:", 0) == 0;
         bool saved = false;
         if (lumeXEditor) {
             for (auto& editor : m_lumexEditors) {
@@ -1859,6 +1997,14 @@ void EditorScreen::DrawMaterialEditorClosePrompt(Slate::Context& ui) {
                 }
             }
             if (!saved) err = "the LumeX editor is not open";
+        } else if (mixerEditor) {
+            for (auto& editor : m_mixerEditors) {
+                if (editor->AssetPath().generic_string() == m_closingEditor) {
+                    saved = editor->SaveFile(&err);
+                    break;
+                }
+            }
+            if (!saved && err.empty()) err = "the Audio Mixer is not open";
         } else if (inputEditor) {
             saved = SaveInputMappingEditor(m_closingEditor, &err);
         } else if (xgraphEditor) {
@@ -1868,13 +2014,15 @@ void EditorScreen::DrawMaterialEditorClosePrompt(Slate::Context& ui) {
         } else {
             saved = m_materials->Save(m_closingEditor, &err);
         }
+        const char* saveCategory = mixerEditor ? "Audio"
+                                   : lumeXEditor ? "LumeX"
+                                   : inputEditor ? "Input"
+                                                 : "Materials";
         if (saved) {
-            LUMA_USER_INFO(lumeXEditor ? "LumeX" : (inputEditor ? "Input" : "Materials"),
-                           "Saved '{}'", m_closingEditor);
+            LUMA_USER_INFO(saveCategory, "Saved '{}'", m_closingEditor);
             close();
         } else {
-            LUMA_USER_ERROR(lumeXEditor ? "LumeX" : (inputEditor ? "Input" : "Materials"),
-                            "Failed to save '{}': {}", m_closingEditor,
+            LUMA_USER_ERROR(saveCategory, "Failed to save '{}': {}", m_closingEditor,
                             err.empty() ? "no output path was set" : err);
             m_closingEditor.clear();
             m_closingWindow.clear();
@@ -1885,6 +2033,7 @@ void EditorScreen::DrawMaterialEditorClosePrompt(Slate::Context& ui) {
         if (m_closingWindow.rfind("labg:", 0) != 0 &&
             m_closingWindow.rfind("input:", 0) != 0 &&
             m_closingWindow.rfind("lumex:", 0) != 0 &&
+            m_closingWindow.rfind("mixer:", 0) != 0 &&
             m_closingWindow != "xgraph") m_materials->Revert(m_closingEditor);
         close();
         ui.CloseModal();
@@ -4292,6 +4441,33 @@ Editor::Panels::PanelContext EditorScreen::BuildPanelContext() {
         std::sort(out.begin(), out.end());
         return out;
     };
+    ctx.listSounds = [this] {
+        std::vector<std::string> out;
+        for (const AssetData* asset : m_assetRegistry.FilterByType(AssetType::Sound)) {
+            if (auto path = m_assetPaths.ToVirtual(asset->packagePath)) out.push_back(*path);
+        }
+        std::sort(out.begin(), out.end());
+        return out;
+    };
+    ctx.listAudioMixers = [this] {
+        std::vector<std::string> out;
+        for (const AssetData* asset : m_assetRegistry.FilterByType(AssetType::AudioMixer)) {
+            if (auto path = m_assetPaths.ToVirtual(asset->packagePath)) out.push_back(*path);
+        }
+        std::sort(out.begin(), out.end());
+        return out;
+    };
+    ctx.listMixerBuses = [this](const std::string& mixerPath) {
+        std::vector<std::string> out{std::string(Audio::kMasterBusName)};
+        if (mixerPath.empty()) return out;
+        if (auto file = m_assetPaths.ToFile(mixerPath, {"lmix"})) {
+            Audio::AudioMixerAsset mixer;
+            if (Audio::LoadMixerFromFile(mixer, *file)) {
+                for (const auto& b : mixer.graph.Buses()) out.push_back(b.name);
+            }
+        }
+        return out;
+    };
     ctx.listInputAssets = [this] {
         // Input Action assets have no dedicated AssetType, so filter by extension.
         std::vector<std::string> out;
@@ -4325,6 +4501,7 @@ Editor::Panels::PanelContext EditorScreen::BuildPanelContext() {
     ctx.onOpenCanvas = [this](const auto& file) { OpenCanvasEditor(file); };
     ctx.onOpenLumeX = [this](const auto& file) { OpenLumeXEditor(file); };
     ctx.onOpenXGraph = [this](const auto& file) { OpenXGraphEditor(file); };
+    ctx.onOpenMixer = [this](const auto& file) { OpenMixerEditor(file); };
     ctx.onOpenAssetWith = [this](const std::string& path, const std::string& editor) {
         if (!OpenGraphMaterialEditor(path, editor)) OpenMaterialEditor(path);
     };
@@ -4345,6 +4522,9 @@ Editor::Panels::PanelContext EditorScreen::BuildPanelContext() {
     };
     ctx.onCreateXGraph = [this](const std::filesystem::path& folder) {
         CreateXGraphAsset(folder);
+    };
+    ctx.onCreateAudioMixer = [this](const std::filesystem::path& folder) {
+        CreateAudioMixerAsset(folder);
     };
     ctx.onCreateInputAsset = [this](const std::filesystem::path& folder) {
         CreateInputAsset(folder);
@@ -8814,6 +8994,11 @@ void EditorScreen::Draw(Slate::Context& ui, f32 width, f32 height) {
                 return editor->AssetPath().generic_string() == path;
             });
         }
+        if (kind == "mixer") {
+            std::erase_if(m_mixerEditors, [&](const auto& editor) {
+                return editor->AssetPath().generic_string() == path;
+            });
+        }
     }
     m_editorsToDelete.clear();
 
@@ -9036,6 +9221,7 @@ void EditorScreen::Draw(Slate::Context& ui, f32 width, f32 height) {
                 context.openCanvas = [this](const auto& file) { OpenCanvasEditor(file); };
                 context.openLumeX = [this](const auto& file) { OpenLumeXEditor(file); };
                 context.openXGraph = [this](const auto& file) { OpenXGraphEditor(file); };
+                context.openAudioMixer = [this](const auto& file) { OpenMixerEditor(file); };
                 desc->open(data->packagePath, context);
             }
         }

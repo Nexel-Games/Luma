@@ -182,6 +182,13 @@ RegistrationSet RegisterBuiltinAssetTypes(AssetTypeRegistry& registry) {
                         AssetType::Sound, ".laudio", "Audio", "Sounds"};
     sound.createThumbnailRenderer = [] { return std::make_unique<SoundThumbnailRenderer>(); };
     add(std::move(sound));
+    AssetTypeDesc audioMixer{"audio-mixer", "Audio Mixer", "Sound", "Engine", {"lmix"},
+                             AssetType::AudioMixer, ".lmix", "Audio", "Mixers"};
+    audioMixer.dragType = "asset/audio-mixer";
+    audioMixer.open = [](const std::filesystem::path& path, const AssetOpenContext& ctx) {
+        if (ctx.openAudioMixer) ctx.openAudioMixer(path);
+    };
+    add(std::move(audioMixer));
     add({"font", "Font", "Font", "Engine", {"ttf", "otf"}, AssetType::Font});
     AssetTypeDesc folder{"folder", "Folder", "Folder", "Engine", {}, AssetType::Folder};
     folder.dragType = "asset/folder";

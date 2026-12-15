@@ -21,6 +21,9 @@
 #include "Luma/Editor/Panels/ImportDialog.h"
 #include "Luma/Editor/AssetWindows.h"
 #include "Luma/CanvasEditor/CanvasEditor.h"
+#include "Luma/MixerEditor/MixerEditor.h"
+#include "Luma/Audio/AudioEngine.h"
+#include "Luma/Audio/AudioSceneSystem.h"
 #include "Luma/UI/RuntimeFontProvider.h"
 #include "Luma/UI/LayoutEngine.h"
 #include "Luma/SceneRender/MaterialSceneBridge.h"
@@ -468,6 +471,11 @@ private:
                            std::string name = "NewCanvas");
     bool CreateLumeXAsset(const std::filesystem::path& folder, std::string name = "FX_NewEffect");
     bool OpenLumeXEditor(const std::filesystem::path& file);
+    bool CreateAudioMixerAsset(const std::filesystem::path& folder, std::string name = "MIX_NewMixer");
+    bool OpenMixerEditor(const std::filesystem::path& file);
+    // Lazily creates and initializes the process-wide runtime AudioEngine (device
+    // + mixer) the first time audio play needs it. Returns null if no device.
+    Audio::AudioEngine* EnsureAudioEngine();
     void OpenCanvasActor(Entity entity);
     void DrawCanvasCreationDialog(Slate::Context& ui);
     MaterialEditors::MaterialEditorServices MakeMaterialEditorServices();
@@ -733,6 +741,15 @@ private:
     std::vector<LumeXVolumetricParticle> m_lumexVolumetricParticles;
     std::vector<std::unique_ptr<LumeXEditor>> m_lumexEditors;
     LumeXEditor* ActiveLumeXEditor();
+
+    // Runtime audio: the process-wide engine (device + mixer bus graph) driven by
+    // the Audio scene system during Play, the scene-system registration, and the
+    // open Audio Mixer editor windows.
+    std::unique_ptr<Audio::AudioEngine> m_audioEngine;
+    bool m_audioEngineTried = false;  // Init attempted (whether or not it succeeded)
+    RegistrationSet m_audioRegistrations;
+    std::vector<std::unique_ptr<MixerEditor>> m_mixerEditors;
+    MixerEditor* VisibleMixerEditor();
 
     // Project Settings: the Maps & Modes page's values, the Config/ store and the
     // window (Edit -> Project Settings).

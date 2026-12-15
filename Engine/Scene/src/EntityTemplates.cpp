@@ -178,6 +178,27 @@ RegistrationSet RegisterBuiltinEntityTemplates(EntityTemplateRegistry& registry)
     };
     set.Add(registry.Register(std::move(canvas)));
 
+    EntityTemplate audioSource = EngineTemplate(
+        "AudioSource", "Audio Source", "Audio", "Sound", "Sound",
+        "Plays a sound in the world. Assign a sound and bus in the Details panel.");
+    audioSource.create = [](Scene& scene, const EntityTemplateContext&) {
+        Entity e = scene.CreateEntity(UniqueEntityName(scene, "Audio Source"));
+        scene.Registry().emplace<AudioSourceComponent>(e);
+        return e;
+    };
+    set.Add(registry.Register(std::move(audioSource)));
+
+    EntityTemplate audioListener = EngineTemplate(
+        "AudioListener", "Audio Listener", "Audio", "Sound", "Sound",
+        "The point 3D sounds are heard from. Usually placed on the camera (one per scene).");
+    audioListener.singletonComponent = "AudioListener";
+    audioListener.create = [](Scene& scene, const EntityTemplateContext&) {
+        Entity e = scene.CreateEntity(UniqueEntityName(scene, "Audio Listener"));
+        scene.Registry().emplace<AudioListenerComponent>(e);
+        return e;
+    };
+    set.Add(registry.Register(std::move(audioListener)));
+
     set.Add(registry.Register(LightTemplate("DirectionalLight", "Directional Light",
                                             LightType::Directional, "ActorDirLight",
                                             "The sun: drives the sky and casts cascaded "

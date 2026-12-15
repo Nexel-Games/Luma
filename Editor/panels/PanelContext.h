@@ -282,6 +282,14 @@ struct PanelContext {
     std::function<std::vector<std::string>()> listAnimationBlueprints;
     // Virtual paths of every XGraph Blueprint asset.
     std::function<std::vector<std::string>()> listXGraphs;
+    // Virtual paths of every Sound asset (.wav/.ogg/.mp3/.flac/.laudio) — the
+    // AudioSource inspector's sound picker.
+    std::function<std::vector<std::string>()> listSounds;
+    // Virtual paths of every Audio Mixer asset (.lmix).
+    std::function<std::vector<std::string>()> listAudioMixers;
+    // Bus names inside an Audio Mixer asset (incl. "Master"); the AudioSource
+    // inspector's bus dropdown. Empty path / unknown -> {"Master"}.
+    std::function<std::vector<std::string>(const std::string& mixerPath)> listMixerBuses;
     // Virtual paths of every Input Action asset (.linput).
     std::function<std::vector<std::string>()> listInputAssets;
     // Action-map names inside an Input Action asset (empty path or unknown -> {}).
@@ -320,6 +328,7 @@ struct PanelContext {
     std::function<void(const std::filesystem::path&)> onOpenCanvas;
     std::function<void(const std::filesystem::path&)> onOpenLumeX;
     std::function<void(const std::filesystem::path&)> onOpenXGraph;
+    std::function<void(const std::filesystem::path&)> onOpenMixer;
     // Opens an asset in a named editor ("instance" = Material Instance
     // Editor, "material" = node-graph Material Editor): Open With.
     std::function<void(const std::string& assetPath, const std::string& editor)> onOpenAssetWith;
@@ -355,6 +364,9 @@ struct PanelContext {
     std::function<void(const std::filesystem::path& folder)> onCreateAnimationBlueprint;
     std::function<void(const std::filesystem::path& folder)> onCreateXGraph;
     std::function<void(const std::filesystem::path& folder)> onCreateInputAsset;
+    // Create an Audio Mixer (.lmix) in `folder` (default submix console) and
+    // open it in the Audio Mixer editor.
+    std::function<void(const std::filesystem::path& folder)> onCreateAudioMixer;
     std::function<void(const std::string& parent, const std::filesystem::path& folder)>
         onCreateMaterialInstance;
     // Builds a material from the texture set `texture` belongs to.

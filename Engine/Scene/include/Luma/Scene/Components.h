@@ -374,6 +374,53 @@ struct ControllerComponent {
     bool moveOnGroundPlane = false; // keep motion horizontal (ignore pitch for forward)
 };
 
+// --- Audio -----------------------------------------------------------------
+
+// Authoring mirrors of the runtime audio enums (Luma::Audio). Kept here so the
+// Scene module stays independent of the Audio module; the Audio scene system
+// maps these to Luma::Audio::AttenuationModel / SpatializationMode.
+enum class AudioSpatialization : u8 { Is2D, Is3D };
+enum class AudioAttenuationModel : u8 { None, Inverse, Linear, Exponential };
+
+// Plays a Sound asset from this actor (our take on Unreal's Audio Component).
+// Drag a sound onto it (or pick one), choose the mixer bus it routes to, set
+// volume/pitch/loop, and whether it plays automatically when the scene starts
+// ("Play On Wake"). A 3D source is positioned at the actor and attenuated by
+// distance from the listener; a 2D source plays non-positionally (music, UI).
+// Only authoring data is stored here; the live voice is owned by the Audio
+// scene system (keyed by entity), so nothing runtime-only is serialized.
+struct AudioSourceComponent {
+    std::string sound;             // Sound asset virtual path ("/Game/.../S_Shot"); empty = silent
+    std::string bus = "SFX";       // mixer bus name this source routes to ("Master" = root)
+
+    f32 volume = 1.0f;             // linear volume multiplier (0..2)
+    f32 pitch = 1.0f;              // playback rate / pitch (0.1..4)
+    bool loop = false;             // restart when the sound finishes
+    bool playOnWake = true;        // start automatically when play begins
+    bool stream = false;           // stream from disk (long music/ambience) vs. decode
+    f32 fadeInSeconds = 0.0f;      // fade the volume up over this many seconds on start
+    i32 priority = 0;              // higher survives voice stealing at the polyphony cap
+
+    // Spatialization.
+    AudioSpatialization spatialization = AudioSpatialization::Is3D;
+    f32 pan = 0.0f;                // 2D stereo pan (-1 left .. +1 right)
+
+    // Distance attenuation (3D).
+    AudioAttenuationModel attenuationModel = AudioAttenuationModel::Inverse;
+    f32 minDistance = 1.0f;        // full volume within this radius (metres)
+    f32 maxDistance = 100.0f;      // attenuated to the floor beyond this (metres)
+    f32 attenuationRolloff = 1.0f; // curve strength (Inverse/Exponential)
+    f32 dopplerFactor = 1.0f;      // pitch shift from relative motion (0 = off)
+};
+
+// Marks the entity whose transform is the ears of the world — the point 3D
+// sources are heard relative to. The Audio scene system uses the active
+// listener; with none present it falls back to the primary camera, so a default
+// scene still has audio. Usually added to the Camera.
+struct AudioListenerComponent {
+    bool active = true;  // when several exist, the first active one is used
+};
+
 // A camera. Its position/orientation come from the entity's Transform; this
 // component supplies the projection. `primary` marks the camera the game view
 // renders through (the editor keeps its own separate fly camera).

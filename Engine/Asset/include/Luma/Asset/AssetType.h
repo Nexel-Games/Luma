@@ -31,6 +31,7 @@ enum class AssetType : u8 {
     Canvas,
     LumeX,
     XGraph,
+    AudioMixer,  // .lmix (mixer bus graph / submix console)
     Count,
 };
 

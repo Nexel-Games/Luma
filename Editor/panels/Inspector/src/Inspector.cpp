@@ -24,6 +24,8 @@
 #include "Luma/Material/MaterialLibrary.h"
 #include "Luma/Serialization/Json.h"
 #include "Luma/Input/Engine/InputComponent.h"
+#include "Luma/Audio/AudioBus.h"
+#include "Luma/Audio/AudioPreview.h"
 #include "Luma/Slate/AssetPicker.h"
 #include "Luma/Slate/Icons.h"
 #include "Luma/Scene/Components.h"
@@ -1085,6 +1087,57 @@ void StringCombo(InspectorRows& rows, std::string_view label, std::string_view k
     }
 }
 
+void DrawAudioSource(InspectorRows& rows) {
+    auto& src = rows.scene.Registry().get<AudioSourceComponent>(rows.entity);
+    Scene* scene = &rows.scene;
+    const Entity e = rows.entity;
+
+    // Sound asset picker: drag a Sound from the Content Browser, or pick one.
+    // Clicking "open" auditions it through the shared one-shot preview.
+    auto openPreview = [&rows](const std::string& virtualPath) {
+        if (!rows.panel.audioPreview || !rows.panel.resolveAssetFile) return;
+        if (auto file = rows.panel.resolveAssetFile(virtualPath)) rows.panel.audioPreview->Play(*file);
+    };
+    DrawAssetField(
+        rows, "Sound", "insp.audio.sound", src.sound, Slate::Icon::Sound, "asset/file",
+        rows.panel.listSounds,
+        [scene, e](const std::string& p) {
+            if (scene->Registry().valid(e))
+                scene->Registry().get<AudioSourceComponent>(e).sound = p;
+        },
+        openPreview);
+
+    // Bus routing: a dropdown of the buses found across the project's mixers,
+    // plus the implicit Master. The current value stays selectable even if no
+    // mixer lists it (StringCombo appends it).
+    {
+        std::vector<std::string> buses;
+        if (rows.panel.listAudioMixers && rows.panel.listMixerBuses) {
+            for (const std::string& mix : rows.panel.listAudioMixers()) {
+                for (const std::string& b : rows.panel.listMixerBuses(mix)) {
+                    if (std::find(buses.begin(), buses.end(), b) == buses.end()) buses.push_back(b);
+                }
+            }
+        }
+        if (buses.empty()) buses.emplace_back(Audio::kMasterBusName);
+        StringCombo(rows, "Bus", "insp.audio.bus", std::move(buses), src.bus, false);
+    }
+
+    // The remaining authoring properties come from reflection (volume, pitch,
+    // loop, play-on-wake, spatialization, attenuation…), skipping the two drawn
+    // above by hand.
+    if (const auto* desc = Components().Find("AudioSource"))
+        DrawReflectedComponent(rows, *desc, "sound", "bus");
+}
+
+void DrawAudioListener(InspectorRows& rows) {
+    auto& listener = rows.scene.Registry().get<AudioListenerComponent>(rows.entity);
+    rows.Check("Active", "insp.audio.listener.active", listener.active);
+    rows.ReadOnly("Ears", "This actor's transform is where 3D audio is heard");
+    if (!listener.active)
+        rows.ReadOnly("Fallback", "Inactive — the primary camera is used as the listener");
+}
+
 void DrawInput(InspectorRows& rows) {
     auto& input = rows.scene.Registry().get<Input::InputComponent>(rows.entity);
     Scene* scene = &rows.scene;
@@ -1507,6 +1560,8 @@ RegistrationSet RegisterBuiltinInspectorDrawers(InspectorDrawerRegistry& registr
     set.Add(registry.Register(EngineDrawer("CharacterController", DrawCharacterController)));
     set.Add(registry.Register(EngineDrawer("StartPosition", DrawStartPosition)));
     set.Add(registry.Register(EngineDrawer("Camera", DrawCamera)));
+    set.Add(registry.Register(EngineDrawer("AudioSource", DrawAudioSource)));
+    set.Add(registry.Register(EngineDrawer("AudioListener", DrawAudioListener)));
     set.Add(registry.Register(EngineDrawer("Canvas", DrawCanvas)));
     set.Add(registry.Register(EngineDrawer("LumeX", DrawLumeX)));
     set.Add(registry.Register(EngineDrawer("Light", DrawLight)));

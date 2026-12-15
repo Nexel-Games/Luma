@@ -29,6 +29,8 @@
 #include "Luma/Asset/AssetRegistry.h"
 #include "Luma/Input/Engine/InputComponent.h"
 #include "Luma/Input/Engine/InputSceneSystem.h"
+#include "Luma/Audio/AudioEngine.h"
+#include "Luma/Audio/AudioSceneSystem.h"
 #include "Luma/Input/Runtime/CursorControl.h"
 #include "Luma/Input/Runtime/InputState.h"
 #include "Luma/Input/Runtime/KeyActionMap.h"
@@ -260,6 +262,31 @@ int main(int argc, char** argv) {
     };
     RegistrationToken inputSystem =
         Input::RegisterInputSceneSystem(SceneSystems(), std::move(inputServices));
+
+    // Native Audio: the process-wide runtime engine (device + mixer) and the
+    // play-mode system that starts Play-On-Wake AudioSources, spatializes 3D
+    // voices against the listener, applies the project mixer, and stops voices on
+    // end — the same engine code the editor runs in PIE. The engine degrades
+    // gracefully to silent no-ops when no audio device is available.
+    Audio::AudioEngine audioEngine;
+    {
+        std::string audioError;
+        if (!audioEngine.Init(Audio::AudioEngineConfig{}, &audioError)) {
+            LUMA_LOG_WARN("Audio", "Runtime audio engine unavailable: {}", audioError);
+        }
+    }
+    Audio::AudioSceneSystemServices audioServices;
+    audioServices.engine = &audioEngine;
+    audioServices.resolveSound = [&assetPaths](std::string_view p)
+        -> std::optional<std::filesystem::path> {
+        return assetPaths.ToFile(p, {"wav", "ogg", "mp3", "flac", "laudio"});
+    };
+    audioServices.resolveMixer = [&assetPaths](std::string_view p)
+        -> std::optional<std::filesystem::path> {
+        return assetPaths.ToFile(p, {"lmix"});
+    };
+    RegistrationToken audioSystem =
+        Audio::RegisterAudioSceneSystem(SceneSystems(), std::move(audioServices));
 
     // Components must be registered by runtime plugins before deserializing;
     // otherwise the serializer correctly preserves them as unresolved data but

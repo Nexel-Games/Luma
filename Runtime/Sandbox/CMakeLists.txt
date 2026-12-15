@@ -9,6 +9,7 @@ target_link_libraries(LumaEngine
             Luma::Plugins Luma::Scene Luma::Project Luma::Packaging Luma::CRXSH
             Luma::Asset Luma::UIRuntime Luma::UIScene
             Luma::XGraph Luma::Input Luma::InputEngine Luma::EngineAPI
+            Luma::Audio Luma::AudioEngine
             Luma::SceneRender Luma::Material Luma::Renderer)
 
 set_target_properties(LumaEngine PROPERTIES

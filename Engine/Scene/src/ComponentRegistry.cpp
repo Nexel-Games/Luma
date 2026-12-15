@@ -395,6 +395,21 @@ RegistrationSet RegisterBuiltinComponents(ComponentRegistry& registry) {
         EngineComponent("Camera", "Camera", "Rendering", "Camera",
                         "A view into the scene. The primary camera drives the game view.")));
 
+    ComponentDesc audioSource = EngineComponent(
+        "AudioSource", "Audio Source", "Audio", "Sound",
+        "Plays a sound asset from this actor: pick the sound and bus, set volume/pitch/loop, "
+        "and whether it plays on wake. 3D sources attenuate with distance from the listener.");
+    audioSource.outlinerPriority = 22;
+    audioSource.outlinerIcon = [](const Scene&, Entity) { return "Sound"; };
+    set.Add(registry.Register<AudioSourceComponent>(std::move(audioSource)));
+
+    ComponentDesc audioListener = EngineComponent(
+        "AudioListener", "Audio Listener", "Audio", "Sound",
+        "The point 3D sounds are heard from (the world's ears). Usually added to the Camera; "
+        "with none present the primary camera is used automatically.");
+    audioListener.onePerScene = true;
+    set.Add(registry.Register<AudioListenerComponent>(std::move(audioListener)));
+
     set.Add(registry.Register<ControllerComponent>(EngineComponent(
         "Controller", "Player Controller", "Gameplay", "Camera",
         "Moves this entity from player input during Play (WASD/QE to move, hold "

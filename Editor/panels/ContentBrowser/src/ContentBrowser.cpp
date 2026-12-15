@@ -1256,6 +1256,14 @@ std::vector<Slate::MenuEntry> ContentBrowserPanel::BuildFolderMenu(PanelContext&
                    [create, folder] { if (create) create(folder); }, o);
     }
     {
+        Slate::MenuEntryOptions o;
+        o.enabled = static_cast<bool>(ctx.onCreateAudioMixer) && !folder.empty();
+        o.tooltip = "Create an Audio Mixer (.lmix) in this folder and open the Audio Mixer.";
+        auto create = ctx.onCreateAudioMixer;
+        b.AddEntry("Audio Mixer", Icon::Sound,
+                   [create, folder] { if (create) create(folder); }, o);
+    }
+    {
         // Instance of the selected Material / Material Instance.
         std::string parent;
         if (const AssetData* sel = m_registry ? m_registry->Lookup(m_selected) : nullptr) {

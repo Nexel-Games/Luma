@@ -403,6 +403,84 @@ const TypeInfo<XGraphComponent>& GetTypeInfo<XGraphComponent>() {
 }
 
 template <>
+const TypeInfo<AudioSourceComponent>& GetTypeInfo<AudioSourceComponent>() {
+    static const TypeInfo<AudioSourceComponent> info = [] {
+        TypeBuilder<AudioSourceComponent> b("AudioSource");
+        b.Property("sound", &AudioSourceComponent::sound)
+            .Category("Sound")
+            .Tooltip("Sound asset virtual path. Drag a sound here or pick one. Empty = silent.");
+        b.Property("bus", &AudioSourceComponent::bus)
+            .Category("Sound")
+            .DisplayName("Output Bus")
+            .Tooltip("Mixer bus this source routes through (Music, SFX, Voice, ...).");
+        b.Property("volume", &AudioSourceComponent::volume)
+            .Category("Sound")
+            .DisplayName("Volume")
+            .Range(0.0, 2.0);
+        b.Property("pitch", &AudioSourceComponent::pitch).Category("Sound").Range(0.1, 4.0);
+        b.Property("loop", &AudioSourceComponent::loop).Category("Sound").DisplayName("Loop");
+        b.Property("playOnWake", &AudioSourceComponent::playOnWake)
+            .Category("Sound")
+            .DisplayName("Play On Wake")
+            .Tooltip("Start this sound automatically when play begins.");
+        b.Property("stream", &AudioSourceComponent::stream)
+            .Category("Sound")
+            .DisplayName("Stream From Disk")
+            .Tooltip("Stream long files (music/ambience) instead of decoding them into memory.");
+        b.Property("fadeInSeconds", &AudioSourceComponent::fadeInSeconds)
+            .Category("Sound")
+            .DisplayName("Fade In")
+            .Range(0.0, 30.0);
+        b.Property("priority", &AudioSourceComponent::priority)
+            .Category("Sound")
+            .Range(-128.0, 127.0)
+            .Tooltip("Higher-priority sources survive when the voice limit is reached.");
+        b.Property("spatialization", &AudioSourceComponent::spatialization)
+            .Category("Spatialization")
+            .DisplayName("Mode")
+            .Enum({"2D", "3D"});
+        b.Property("pan", &AudioSourceComponent::pan)
+            .Category("Spatialization")
+            .DisplayName("2D Pan")
+            .Range(-1.0, 1.0);
+        b.Property("attenuationModel", &AudioSourceComponent::attenuationModel)
+            .Category("Attenuation")
+            .DisplayName("Model")
+            .Enum({"None", "Inverse", "Linear", "Exponential"});
+        b.Property("minDistance", &AudioSourceComponent::minDistance)
+            .Category("Attenuation")
+            .DisplayName("Min Distance")
+            .Range(0.0, 10000.0);
+        b.Property("maxDistance", &AudioSourceComponent::maxDistance)
+            .Category("Attenuation")
+            .DisplayName("Max Distance")
+            .Range(0.0, 100000.0);
+        b.Property("attenuationRolloff", &AudioSourceComponent::attenuationRolloff)
+            .Category("Attenuation")
+            .DisplayName("Rolloff")
+            .Range(0.0, 10.0);
+        b.Property("dopplerFactor", &AudioSourceComponent::dopplerFactor)
+            .Category("Attenuation")
+            .DisplayName("Doppler")
+            .Range(0.0, 10.0);
+        return b.Build();
+    }();
+    return info;
+}
+
+template <>
+const TypeInfo<AudioListenerComponent>& GetTypeInfo<AudioListenerComponent>() {
+    static const TypeInfo<AudioListenerComponent> info = [] {
+        TypeBuilder<AudioListenerComponent> b("AudioListener");
+        b.Property("active", &AudioListenerComponent::active)
+            .Category("Listener")
+            .Tooltip("The point 3D sounds are heard from. Usually on the Camera.");
+        return b.Build();
+    }();
+    return info;
+}
+
+template <>
 const TypeInfo<CameraComponent>& GetTypeInfo<CameraComponent>() {
     static const TypeInfo<CameraComponent> info = [] {
         TypeBuilder<CameraComponent> b("Camera");
