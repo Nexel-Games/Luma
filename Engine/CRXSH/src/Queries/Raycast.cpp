@@ -248,6 +248,21 @@ bool Raycaster::intersectCollider(
             Math::Transform shifted = combined;
             shifted.position = combined.transformPoint(bb.center());
             return intersectBox(ray, box, shifted, outHit);
+        } else if constexpr (std::is_same_v<ShapeType, Collision::TriangleMeshShape>) {
+            // Exact per-triangle intersection through the mesh BVH.
+            if (!shape.data || !shape.data->valid()) return false;
+            const Math::Vec3 localOrigin = combined.inverseTransformPoint(ray.origin);
+            const Math::Vec3 localDir = combined.inverseTransformVector(ray.direction);
+            Real t = 0.0f;
+            Math::Vec3 localNormal;
+            if (!shape.data->raycastLocal(localOrigin, localDir, ray.maxDistance, t, localNormal)) {
+                return false;
+            }
+            outHit.hasHit = true;
+            outHit.distance = t;
+            outHit.position = ray.pointAt(t);
+            outHit.normal = combined.transformVector(localNormal).safeNormalize(Math::Vec3::up());
+            return true;
         } else if constexpr (std::is_same_v<ShapeType, std::shared_ptr<Collision::CompoundShape>>) {
             if (!shape) return false;
             bool hitAny = false;

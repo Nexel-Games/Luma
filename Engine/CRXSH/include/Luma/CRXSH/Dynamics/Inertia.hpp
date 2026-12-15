@@ -50,6 +50,10 @@ public:
             } else if constexpr (std::is_same_v<Type, Collision::ConvexShape>) {
                 // Approximate the hull by the inertia of its local AABB.
                 return computeBoxInertia(s.computeLocalAABB().halfExtents(), mass);
+            } else if constexpr (std::is_same_v<Type, Collision::TriangleMeshShape>) {
+                // Triangle meshes are static (mass <= 0 -> inertia unused); the
+                // AABB approximation is a safe fallback if one is ever dynamic.
+                return computeBoxInertia(s.computeLocalAABB().halfExtents(), mass);
             } else {
                 return Math::Vec3::one();
             }

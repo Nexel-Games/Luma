@@ -186,9 +186,60 @@ bool BuildMeshColliderShape(const ProMeshComponent& pm, const Math::Vec3& scale,
     return true;
 }
 
+// Fan-triangulates a ProMesh's polygon faces into a triangle soup (local space,
+// no scale). Leaves `outIdx` empty when the mesh has no faces (a point cloud),
+// which the triangle-mesh path treats as "no geometry".
+void TriangulateProMesh(const ProMeshComponent& pm, std::vector<Math::Vec3>& outPos,
+                        std::vector<u32>& outIdx) {
+    outPos = pm.mesh.positions;
+    const u32 vn = static_cast<u32>(outPos.size());
+    for (const auto& f : pm.mesh.faces) {
+        if (f.vertices.size() < 3) continue;
+        const u32 v0 = static_cast<u32>(f.vertices[0]);
+        for (usize k = 1; k + 1 < f.vertices.size(); ++k) {
+            const u32 v1 = static_cast<u32>(f.vertices[k]);
+            const u32 v2 = static_cast<u32>(f.vertices[k + 1]);
+            if (v0 < vn && v1 < vn && v2 < vn) {
+                outIdx.push_back(v0);
+                outIdx.push_back(v1);
+                outIdx.push_back(v2);
+            }
+        }
+    }
+}
+
+// Builds a concave triangle-mesh shape from a triangle soup, baking entity
+// scale into the vertices. Returns false when there is nothing usable.
+bool BuildTriangleMeshShape(const std::vector<Math::Vec3>& pos, const std::vector<u32>& idx,
+                            const Math::Vec3& scale, CRXSH::Collision::ColliderDesc& out) {
+    if (pos.size() < 3 || idx.size() < 3 || (idx.size() % 3) != 0) return false;
+    auto data = std::make_shared<CRXSH::Collision::TriangleMeshData>();
+    data->vertices.reserve(pos.size());
+    for (const Math::Vec3& p : pos)
+        data->vertices.push_back(CRXSH::Math::Vec3{p.x * scale.x, p.y * scale.y, p.z * scale.z});
+    data->indices = idx;
+    data->build();
+    if (!data->valid() || data->triangleCount() == 0 || data->nodes.empty()) return false;
+    out.shape = CRXSH::Collision::TriangleMeshShape{std::move(data)};
+    return true;
+}
+
+// Builds a single convex hull from a triangle-soup vertex set (scale baked in).
+bool BuildHullFromPositions(const std::vector<Math::Vec3>& pos, const Math::Vec3& scale,
+                            CRXSH::Collision::ColliderDesc& out) {
+    CRXSH::Collision::ConvexShape hull;
+    BuildMeshHullPoints(pos, scale, hull.points);
+    if (hull.points.size() < 4) return false;
+    out.shape = std::move(hull);
+    return true;
+}
+
 // Builds the collider for an entity, baking entity scale into the shape. Returns
-// false if the entity carries no (supported) collider component.
-bool BuildCollider(const entt::registry& reg, entt::entity e, const Math::Vec3& scale,
+// false if the entity carries no (supported) collider component. `motion` and
+// `resolveMesh` support mesh colliders: triangle-mesh mode is static-only, and
+// imported static meshes are loaded through the host-supplied resolver.
+bool BuildCollider(const entt::registry& reg, entt::entity e, const Math::Vec3& scale, BodyMotionType motion,
+                   const PhysicsSceneSystem::MeshGeometryResolver& resolveMesh,
                    CRXSH::Collision::ColliderDesc& out) {
     const f32 maxScale = std::max({std::fabs(scale.x), std::fabs(scale.y), std::fabs(scale.z)});
     const f32 maxXZ = std::max(std::fabs(scale.x), std::fabs(scale.z));
@@ -216,7 +267,36 @@ bool BuildCollider(const entt::registry& reg, entt::entity e, const Math::Vec3& 
         built = true;
     } else if (const auto* mesh = reg.try_get<MeshColliderComponent>(e)) {
         const auto* pm = reg.try_get<ProMeshComponent>(e);
-        if (pm && BuildMeshColliderShape(*pm, scale, out)) {
+
+        // Resolve the geometry source: explicit mesh asset, else this entity's
+        // ProMesh, else its static mesh renderer. Primitives are not auto-collided.
+        std::vector<Math::Vec3> pos;
+        std::vector<u32> idx;
+        bool fromProMesh = false;
+        if (!mesh->mesh.empty() && resolveMesh) {
+            resolveMesh(mesh->mesh, pos, idx);
+        } else if (pm) {
+            TriangulateProMesh(*pm, pos, idx);
+            fromProMesh = true;
+        } else if (const auto* mr = reg.try_get<MeshRendererComponent>(e)) {
+            if (!mr->mesh.empty() && resolveMesh) resolveMesh(mr->mesh, pos, idx);
+        }
+
+        // Triangle-mesh mode is concave and static-only; a dynamic/kinematic
+        // body (or geometry with no faces) falls back to the convex hull.
+        const bool wantTriangleMesh =
+            mesh->kind == MeshColliderKind::TriangleMesh && motion == BodyMotionType::Static;
+
+        bool ok = false;
+        if (wantTriangleMesh && BuildTriangleMeshShape(pos, idx, scale, out)) {
+            ok = true;
+        } else if (fromProMesh) {
+            // ProMesh convex path keeps its connected-component decomposition.
+            ok = BuildMeshColliderShape(*pm, scale, out);
+        } else if (!pos.empty()) {
+            ok = BuildHullFromPositions(pos, scale, out);
+        }
+        if (ok) {
             out.friction = mesh->friction;
             out.restitution = mesh->restitution;
             built = true;
@@ -355,7 +435,7 @@ void PhysicsSceneSystem::OnPlayBegin(Scene& scene) {
         const CRXSH::BodyHandle handle = created.value();
 
         CRXSH::Collision::ColliderDesc collider;
-        if (BuildCollider(reg, e, tc.scale, collider)) {
+        if (BuildCollider(reg, e, tc.scale, motion, m_meshResolver, collider)) {
             session->world->setBodyCollider(handle, collider);
         }
 

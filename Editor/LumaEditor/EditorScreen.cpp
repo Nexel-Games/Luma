@@ -318,8 +318,24 @@ EditorScreen::EditorScreen(const std::filesystem::path& projectFile)
         if (m_project) pluginRoots.push_back(m_project->RootDir() / "Plugins");
         // CRXSH Physics: register its components and the play-mode scene system
         // into the global registries before plugins load (re-assigning releases
-        // any previous registration, so this is safe if init runs again).
-        m_physicsRegistrations = RegisterCrxshPhysics();
+        // any previous registration, so this is safe if init runs again). The
+        // mesh resolver lets mesh colliders load imported static meshes (.lmesh)
+        // by virtual path, for convex-hull and concave triangle-mesh collision.
+        auto meshColliderResolver = [this](const std::string& virtualPath,
+                                           std::vector<Math::Vec3>& outPositions,
+                                           std::vector<u32>& outIndices) -> bool {
+            const auto file = m_assetPaths.ToFile(virtualPath, {"lmesh"});
+            if (!file) return false;
+            std::optional<LumaMeshData> md = LumaMeshIO::ReadMesh(*file);
+            if (!md || md->vertices.empty() || md->indices.empty()) return false;
+            outPositions.clear();
+            outPositions.reserve(md->vertices.size());
+            for (const LumaVertex& v : md->vertices) outPositions.push_back(v.position);
+            outIndices = md->indices;
+            return true;
+        };
+        m_physicsRegistrations =
+            RegisterCrxshPhysics(Math::Vec3{0.0f, -9.81f, 0.0f}, std::move(meshColliderResolver));
         // Spline actors: the component plus its Inspector drawer (place / edit
         // points; the points themselves are dragged in the viewport).
         m_splineRegistrations = Spline::RegisterSplineComponents(Components());

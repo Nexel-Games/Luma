@@ -91,6 +91,10 @@ template <>
 const TypeInfo<MeshColliderComponent>& GetTypeInfo<MeshColliderComponent>() {
     static const TypeInfo<MeshColliderComponent> info = [] {
         TypeBuilder<MeshColliderComponent> b("MeshCollider");
+        b.Property("kind", &MeshColliderComponent::kind)
+            .Category("Mesh Collider")
+            .Enum({"Convex Hull", "Triangle Mesh"});
+        b.Property("mesh", &MeshColliderComponent::mesh).Category("Mesh Collider");
         b.Property("friction", &MeshColliderComponent::friction).Category("Mesh Collider").Range(0.0, 2.0);
         b.Property("restitution", &MeshColliderComponent::restitution)
             .Category("Mesh Collider")

@@ -63,12 +63,25 @@ struct SphereColliderComponent {
     u32 collidesWith = 0xFFFFFFFFu;
 };
 
-// A convex-hull collider generated from the entity's ProMesh geometry. The hull
-// is (re)built from the live mesh vertices when play starts, so editing or
-// extruding the mesh automatically updates the collision with no extra sync. A
-// non-convex mesh collides as its convex hull. Needs a ProMeshComponent on the
-// same entity to supply the geometry.
+// How a MeshCollider turns geometry into a collision shape.
+//   ConvexHull   - the mesh (or each connected piece) collapses to its convex
+//                  hull. Works for static, dynamic and kinematic bodies; a
+//                  concave shape is approximated.
+//   TriangleMesh - every triangle is kept, so concave interiors (rooms, bowls,
+//                  pipes, ramps, stairs) collide exactly. STATIC ONLY: on a
+//                  dynamic/kinematic body it falls back to the convex hull.
+enum class MeshColliderKind : u8 { ConvexHull = 0, TriangleMesh };
+
+// A collider built from a mesh when play starts, so editing or re-importing the
+// mesh updates the collision with no extra sync. Geometry source, in order: the
+// explicit `mesh` asset if set; else a ProMeshComponent on the same entity;
+// else the entity's MeshRendererComponent static mesh. (Built-in primitives are
+// not auto-collided — use a Box/Sphere/Capsule collider for those.)
 struct MeshColliderComponent {
+    MeshColliderKind kind = MeshColliderKind::ConvexHull;
+    // Optional explicit source mesh as a virtual path ("/Game/.../SM_Rock");
+    // empty uses the entity's own ProMesh or static mesh.
+    std::string mesh;
     f32 friction = 0.5f;
     f32 restitution = 0.0f;
     bool isTrigger = false;

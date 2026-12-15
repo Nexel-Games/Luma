@@ -10,6 +10,7 @@ add_library(LumaCRXSH ${LUMA_LIBRARY_TYPE}
     src/Core/PhysicsWorld.cpp
     src/Collision/Broadphase.cpp
     src/Collision/Narrowphase.cpp
+    src/Collision/TriangleMesh.cpp
     src/Queries/Raycast.cpp
     src/Serialization/SceneSerializer.cpp
     src/Particles/WindField.cpp

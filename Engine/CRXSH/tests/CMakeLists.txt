@@ -8,7 +8,7 @@
 
 luma_require_catch2()
 if(TARGET Catch2::Catch2WithMain)
-    add_executable(LumaCRXSHTests CrxshKernelTests.cpp)
+    add_executable(LumaCRXSHTests CrxshKernelTests.cpp CrxshTriangleMeshTests.cpp)
     target_link_libraries(LumaCRXSHTests PRIVATE Luma::CRXSH Catch2::Catch2WithMain)
     set_target_properties(LumaCRXSHTests PROPERTIES FOLDER "Tests")
     add_test(NAME LumaCRXSHTests COMMAND LumaCRXSHTests)

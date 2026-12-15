@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Luma/Core/Registration.h"
+#include "Luma/CRXSH/Engine/PhysicsSceneSystem.h"
 #include "Luma/Math/Math.h"
 
 // One-call registration of the CRXSH physics integration with the engine:
@@ -17,11 +18,15 @@ class ComponentRegistry;
 class SceneSystemRegistry;
 
 // Registers into the process-wide registries (Components(), SceneSystems()).
-RegistrationSet RegisterCrxshPhysics(Math::Vec3 gravity = Math::Vec3{0.0f, -9.81f, 0.0f});
+// `meshResolver` (optional) lets mesh colliders load imported static meshes by
+// virtual path; without it, mesh colliders fall back to ProMesh geometry only.
+RegistrationSet RegisterCrxshPhysics(Math::Vec3 gravity = Math::Vec3{0.0f, -9.81f, 0.0f},
+                                     PhysicsSceneSystem::MeshGeometryResolver meshResolver = {});
 
 // Registers into explicit registries (for tests / isolated worlds).
 RegistrationSet RegisterCrxshPhysics(ComponentRegistry& components,
                                      SceneSystemRegistry& systems,
-                                     Math::Vec3 gravity = Math::Vec3{0.0f, -9.81f, 0.0f});
+                                     Math::Vec3 gravity = Math::Vec3{0.0f, -9.81f, 0.0f},
+                                     PhysicsSceneSystem::MeshGeometryResolver meshResolver = {});
 
 }  // namespace Luma

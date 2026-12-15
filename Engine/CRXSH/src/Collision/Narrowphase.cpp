@@ -373,6 +373,61 @@ bool testConvexHeightfield(const ConvexShape& c, const Math::Transform& tC, cons
     return addDeepest(contacts, out);
 }
 
+// Bounded convex (sphere/box/capsule/hull) vs a static triangle mesh. The
+// moving shape's world AABB is mapped into mesh-local space, the BVH yields the
+// overlapping triangles, and each is resolved as a 3-point convex through the
+// shared GJK + EPA path. Contacts accumulate and the deepest (up to 4) form the
+// manifold. `flip` negates the normal when the triangle mesh is body A, so the
+// manifold normal always points from A toward B.
+template <class ConvexT>
+bool testConvexTriangleMesh(const ConvexT& convex, const Math::Transform& tConvex,
+                            const TriangleMeshShape& mesh, const Math::Transform& tMesh,
+                            ContactManifold& out, bool flip) {
+    if (!mesh.data || !mesh.data->valid() || mesh.data->nodes.empty()) return false;
+    const TriangleMeshData& md = *mesh.data;
+
+    // World AABB of the convex -> mesh-local AABB (transform the 8 corners).
+    const Math::AABB worldBox = convex.computeLocalAABB().transformed(tConvex);
+    if (!worldBox.isValid()) return false;
+    const Math::Vec3 lo = worldBox.min, hi = worldBox.max;
+    Math::AABB meshLocalBox;
+    for (int corner = 0; corner < 8; ++corner) {
+        const Math::Vec3 w{(corner & 1) ? hi.x : lo.x, (corner & 2) ? hi.y : lo.y,
+                           (corner & 4) ? hi.z : lo.z};
+        meshLocalBox.encapsulate(tMesh.inverseTransformPoint(w));
+    }
+
+    std::vector<uint32_t> tris;
+    md.queryAABB(meshLocalBox, tris);
+    if (tris.empty()) return false;
+
+    const SupportFn supConvex = [&](const Math::Vec3& dir) { return shapeSupportWorld(convex, tConvex, dir); };
+
+    std::vector<HeightfieldContact> contacts;
+    contacts.reserve(tris.size());
+    for (uint32_t tri : tris) {
+        Math::Vec3 a, b, c;
+        md.triangle(tri, a, b, c);
+        const Math::Vec3 wa = tMesh.transformPoint(a);
+        const Math::Vec3 wb = tMesh.transformPoint(b);
+        const Math::Vec3 wc = tMesh.transformPoint(c);
+        if ((wb - wa).cross(wc - wa).lengthSquared() < 1e-12f) continue;  // degenerate
+
+        ConvexShape triShape;
+        triShape.points = {wa, wb, wc};  // already world space
+        const SupportFn supTri = [&](const Math::Vec3& dir) { return triShape.support(dir); };
+
+        const Math::Vec3 triCenter = (wa + wb + wc) * (Real(1) / Real(3));
+        Math::Vec3 n, p;
+        Real depth = 0.0f;
+        if (!gjkEpaContact(supConvex, supTri, tConvex.position, triCenter, n, depth, p)) continue;
+        if (depth <= 0.0f) continue;
+        // n points from the convex (A) toward the triangle (B).
+        contacts.push_back({p, flip ? -n : n, depth});
+    }
+    return addDeepest(contacts, out);
+}
+
 } // namespace
 
 bool Narrowphase::testSphereHeightfield(
@@ -777,6 +832,7 @@ bool Narrowphase::testCollision(
                                  !std::is_same_v<TypeA, HeightfieldShape> &&
                                  !std::is_same_v<TypeA, PlaneShape> &&
                                  !std::is_same_v<TypeA, ConvexShape> &&
+                                 !std::is_same_v<TypeA, TriangleMeshShape> &&
                                  !std::is_same_v<TypeA, std::shared_ptr<CompoundShape>>) {
                 if constexpr (std::is_same_v<TypeA, SphereShape>) {
                     return testSphereHeightfield(shapeA, worldA, shapeB, worldB, outManifold);
@@ -789,6 +845,7 @@ bool Narrowphase::testCollision(
                                  !std::is_same_v<TypeB, HeightfieldShape> &&
                                  !std::is_same_v<TypeB, PlaneShape> &&
                                  !std::is_same_v<TypeB, ConvexShape> &&
+                                 !std::is_same_v<TypeB, TriangleMeshShape> &&
                                  !std::is_same_v<TypeB, std::shared_ptr<CompoundShape>>) {
                 bool hit = false;
                 if constexpr (std::is_same_v<TypeB, SphereShape>) {
@@ -804,6 +861,10 @@ bool Narrowphase::testCollision(
                     }
                 }
                 return hit;
+            } else if constexpr (std::is_same_v<TypeB, TriangleMeshShape> && isBoundedConvex<TypeA>()) {
+                return testConvexTriangleMesh(shapeA, worldA, shapeB, worldB, outManifold, false);
+            } else if constexpr (std::is_same_v<TypeA, TriangleMeshShape> && isBoundedConvex<TypeB>()) {
+                return testConvexTriangleMesh(shapeB, worldB, shapeA, worldA, outManifold, true);
             } else if constexpr (std::is_same_v<TypeA, std::shared_ptr<CompoundShape>>) {
                 if (!shapeA) return false;
                 bool hitAny = false;

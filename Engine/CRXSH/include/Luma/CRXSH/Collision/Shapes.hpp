@@ -20,7 +20,8 @@ enum class ShapeType : uint8_t {
     Capsule,
     Compound,
     Heightfield,
-    Convex
+    Convex,
+    TriangleMesh
 };
 
 struct SphereShape {
@@ -149,10 +150,74 @@ struct ConvexShape {
     }
 };
 
+// Concave triangle soup, static only. Unlike ConvexShape (which collapses a
+// mesh to its convex hull), this keeps every triangle, so interiors — rooms,
+// bowls, pipes, ramps, stairs modelled as one mesh — collide correctly. A
+// bounded-volume hierarchy over the triangles keeps broad queries cheap even
+// for large level geometry. Collision is convex-vs-triangles: a moving
+// primitive/convex is tested against the triangles its AABB overlaps. Triangle
+// meshes never collide against each other or heightfields (both are static), so
+// those pairs resolve to no contact.
+//
+// `vertices`/`indices` are a triangle list in the shape's local frame (entity
+// scale baked in at build time, like ConvexShape). Call build() after filling
+// them to construct the BVH and bounds.
+struct TriangleMeshData {
+    std::vector<Math::Vec3> vertices;
+    std::vector<uint32_t> indices;  // 3 per triangle, into `vertices`
+
+    struct BvhNode {
+        Math::AABB bounds{};
+        int32_t left{-1};    // left child index; -1 marks a leaf
+        int32_t right{-1};   // right child index; unused for a leaf
+        uint32_t start{0};   // leaf: first entry in `order`
+        uint32_t count{0};   // leaf: triangle count (0 for internal nodes)
+    };
+    std::vector<BvhNode> nodes;   // nodes[0] is the root (empty when no triangles)
+    std::vector<uint32_t> order;  // triangle ids, grouped by leaf
+    Math::AABB bounds{};          // whole-mesh local AABB
+
+    [[nodiscard]] uint32_t triangleCount() const noexcept {
+        return static_cast<uint32_t>(indices.size() / 3);
+    }
+    [[nodiscard]] bool valid() const noexcept {
+        return vertices.size() >= 3 && indices.size() >= 3 && (indices.size() % 3) == 0;
+    }
+    // World/local vertices of triangle `tri` (0-based). No bounds checking.
+    void triangle(uint32_t tri, Math::Vec3& a, Math::Vec3& b, Math::Vec3& c) const noexcept {
+        const uint32_t i = tri * 3u;
+        a = vertices[indices[i]];
+        b = vertices[indices[i + 1u]];
+        c = vertices[indices[i + 2u]];
+    }
+
+    // Builds the BVH and bounds from vertices/indices. Idempotent; a mesh with
+    // no usable triangles yields an empty BVH (queries return nothing).
+    void build();
+
+    // Appends the ids of every triangle whose AABB overlaps `box` (local space).
+    void queryAABB(const Math::AABB& box, std::vector<uint32_t>& outTris) const;
+
+    // Nearest hit of the local-space ray (origin + t*dir, 0 <= t <= maxDist)
+    // against the triangles. Returns true with the hit distance and the
+    // outward-facing (front) surface normal.
+    bool raycastLocal(const Math::Vec3& origin, const Math::Vec3& dir, Real maxDist,
+                      Real& outT, Math::Vec3& outNormal) const;
+};
+
+struct TriangleMeshShape {
+    std::shared_ptr<const TriangleMeshData> data;
+
+    [[nodiscard]] Math::AABB computeLocalAABB() const noexcept {
+        if (data && data->valid()) return data->bounds;
+        return Math::AABB{Math::Vec3{0.0f}, Math::Vec3{0.0f}};
+    }
+};
+
 struct CompoundShape;
 
 using ShapeData = std::variant<SphereShape, BoxShape, PlaneShape, CapsuleShape, std::shared_ptr<CompoundShape>,
-                               HeightfieldShape, ConvexShape>;
+                               HeightfieldShape, ConvexShape, TriangleMeshShape>;
 
 struct CompoundChild {
     ShapeData shape{SphereShape{0.5f}};
@@ -179,6 +244,8 @@ struct CompoundShape {
                 childAABB = std::get<HeightfieldShape>(child.shape).computeLocalAABB();
             } else if (std::holds_alternative<ConvexShape>(child.shape)) {
                 childAABB = std::get<ConvexShape>(child.shape).computeLocalAABB();
+            } else if (std::holds_alternative<TriangleMeshShape>(child.shape)) {
+                childAABB = std::get<TriangleMeshShape>(child.shape).computeLocalAABB();
             }
             combined.encapsulate(childAABB.transformed(child.localTransform));
         }
@@ -217,6 +284,8 @@ struct ColliderDesc {
             localAABB = std::get<HeightfieldShape>(shape).computeLocalAABB();
         } else if (std::holds_alternative<ConvexShape>(shape)) {
             localAABB = std::get<ConvexShape>(shape).computeLocalAABB();
+        } else if (std::holds_alternative<TriangleMeshShape>(shape)) {
+            localAABB = std::get<TriangleMeshShape>(shape).computeLocalAABB();
         }
         return localAABB.transformed(combined);
     }

@@ -29,7 +29,8 @@ ComponentDesc PhysicsComponent(std::string id, std::string displayName, std::str
 }  // namespace
 
 RegistrationSet RegisterCrxshPhysics(ComponentRegistry& components, SceneSystemRegistry& systems,
-                                     Math::Vec3 gravity) {
+                                     Math::Vec3 gravity,
+                                     PhysicsSceneSystem::MeshGeometryResolver meshResolver) {
     RegistrationSet set;
 
     set.Add(components.Register<RigidBodyComponent>(PhysicsComponent(
@@ -44,7 +45,8 @@ RegistrationSet RegisterCrxshPhysics(ComponentRegistry& components, SceneSystemR
         "Cylinder")));
     set.Add(components.Register<MeshColliderComponent>(PhysicsComponent(
         "MeshCollider", "Mesh Collider",
-        "A convex-hull collider built from this entity's ProMesh geometry; tracks mesh edits.",
+        "A collider built from a mesh (this entity's ProMesh or static mesh, or an explicit mesh "
+        "asset). Convex Hull works for any body; Triangle Mesh is concave and static-only.",
         "Mesh")));
     set.Add(components.Register<TerrainColliderComponent>(PhysicsComponent(
         "TerrainCollider", "Terrain Collider",
@@ -72,8 +74,9 @@ RegistrationSet RegisterCrxshPhysics(ComponentRegistry& components, SceneSystemR
         "ActorCube")));
 
     std::string error;
-    RegistrationToken systemToken =
-        systems.Register(std::make_unique<PhysicsSceneSystem>(gravity), /*order=*/0, &error);
+    auto physicsSystem = std::make_unique<PhysicsSceneSystem>(gravity);
+    if (meshResolver) physicsSystem->SetMeshGeometryResolver(std::move(meshResolver));
+    RegistrationToken systemToken = systems.Register(std::move(physicsSystem), /*order=*/0, &error);
     set.Add(std::move(systemToken));
     RegistrationToken navigationToken =
         systems.Register(CreateColliderNavigationSystem(), /*order=*/-5, &error);
@@ -82,8 +85,9 @@ RegistrationSet RegisterCrxshPhysics(ComponentRegistry& components, SceneSystemR
     return set;
 }
 
-RegistrationSet RegisterCrxshPhysics(Math::Vec3 gravity) {
-    return RegisterCrxshPhysics(Components(), SceneSystems(), gravity);
+RegistrationSet RegisterCrxshPhysics(Math::Vec3 gravity,
+                                     PhysicsSceneSystem::MeshGeometryResolver meshResolver) {
+    return RegisterCrxshPhysics(Components(), SceneSystems(), gravity, std::move(meshResolver));
 }
 
 }  // namespace Luma

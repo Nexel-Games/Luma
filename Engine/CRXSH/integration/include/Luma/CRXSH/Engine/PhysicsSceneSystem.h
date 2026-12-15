@@ -1,9 +1,12 @@
 #pragma once
 
+#include <functional>
 #include <memory>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
+#include "Luma/Core/Types.h"
 #include "Luma/CRXSH/Engine/PhysicsEvents.h"
 #include "Luma/Math/Math.h"
 #include "Luma/Scene/SceneSystems.h"
@@ -89,12 +92,24 @@ public:
     bool GetLinearVelocity(Scene& scene, Entity entity, Math::Vec3& out) const;
     bool GetAngularVelocity(Scene& scene, Entity entity, Math::Vec3& out) const;
 
+    // --- Mesh collider geometry ---------------------------------------------
+    // Loads a mesh's CPU triangle soup (local space, before entity scale) by
+    // virtual asset path, for MeshCollider components that reference an imported
+    // static mesh. Injected by the host (editor/runtime) so the physics module
+    // stays free of any asset-pipeline dependency. Return false if the mesh
+    // cannot be loaded.
+    using MeshGeometryResolver =
+        std::function<bool(const std::string& virtualPath, std::vector<Math::Vec3>& outPositions,
+                           std::vector<u32>& outIndices)>;
+    void SetMeshGeometryResolver(MeshGeometryResolver resolver) { m_meshResolver = std::move(resolver); }
+
 private:
     struct Session;
     Session* FindSession(Scene& scene);
     const Session* FindSession(Scene& scene) const;
 
     Math::Vec3 m_gravity;
+    MeshGeometryResolver m_meshResolver;
     std::unordered_map<Scene*, std::unique_ptr<Session>> m_sessions;
 };
 
