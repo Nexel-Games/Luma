@@ -27,6 +27,8 @@
 #include "Luma/API/Context.h"
 #include "Luma/Asset/AssetPath.h"
 #include "Luma/Asset/AssetRegistry.h"
+#include "Luma/Asset/LumaMesh.h"
+#include "Luma/CRXSH/Engine/PhysicsRegistration.h"
 #include "Luma/Input/Engine/InputComponent.h"
 #include "Luma/Input/Engine/InputSceneSystem.h"
 #include "Luma/Audio/AudioEngine.h"
@@ -287,6 +289,28 @@ int main(int argc, char** argv) {
     };
     RegistrationToken audioSystem =
         Audio::RegisterAudioSceneSystem(SceneSystems(), std::move(audioServices));
+
+    // Native Physics (CRXSH): register the physics components (so the scene
+    // deserializes RigidBody and colliders) and the play-mode scene system that
+    // builds kernel bodies/colliders and steps the world — the same engine code
+    // the editor runs in PIE, so a standalone run simulates identically. The
+    // mesh resolver loads imported static meshes (.lmesh) for mesh colliders
+    // (convex-hull and concave triangle-mesh).
+    auto physicsMeshResolver = [&assetPaths](const std::string& virtualPath,
+                                             std::vector<Math::Vec3>& outPositions,
+                                             std::vector<u32>& outIndices) -> bool {
+        const auto file = assetPaths.ToFile(virtualPath, {"lmesh"});
+        if (!file) return false;
+        std::optional<LumaMeshData> md = LumaMeshIO::ReadMesh(*file);
+        if (!md || md->vertices.empty() || md->indices.empty()) return false;
+        outPositions.clear();
+        outPositions.reserve(md->vertices.size());
+        for (const LumaVertex& v : md->vertices) outPositions.push_back(v.position);
+        outIndices = md->indices;
+        return true;
+    };
+    RegistrationSet physicsRegistrations =
+        RegisterCrxshPhysics(Math::Vec3{0.0f, -9.81f, 0.0f}, std::move(physicsMeshResolver));
 
     // Components must be registered by runtime plugins before deserializing;
     // otherwise the serializer correctly preserves them as unresolved data but
