@@ -274,6 +274,133 @@ std::vector<std::string> ListBuses(const AudioMixerAsset& mixer) {
     return names;
 }
 
+// ---- Mixer effect chains -------------------------------------------------------
+
+namespace {
+
+// The effect chain for a bus name ("" / "Master" = the master chain). Returns
+// null for an unknown bus.
+std::vector<AudioEffectDef>* ChainFor(AudioMixerAsset& mixer, const std::string& bus) {
+    if (bus.empty() || bus == kMasterBusName) return &mixer.masterEffects;
+    if (AudioBusDef* b = mixer.graph.Find(bus)) return &b->effects;
+    return nullptr;
+}
+const std::vector<AudioEffectDef>* ChainFor(const AudioMixerAsset& mixer, const std::string& bus) {
+    if (bus.empty() || bus == kMasterBusName) return &mixer.masterEffects;
+    if (const AudioBusDef* b = mixer.graph.Find(bus)) return &b->effects;
+    return nullptr;
+}
+
+}  // namespace
+
+std::vector<std::string> ListEffectTypes() {
+    std::vector<std::string> keys;
+    for (u8 i = 0; i < static_cast<u8>(AudioEffectType::Count); ++i)
+        keys.emplace_back(AudioEffectTypeKey(static_cast<AudioEffectType>(i)));
+    return keys;
+}
+
+std::string EffectTypeLabel(const std::string& typeKey) {
+    AudioEffectType t;
+    if (!AudioEffectTypeFromKey(typeKey, t)) return {};
+    return AudioEffectTypeName(t);
+}
+
+usize EffectCount(const AudioMixerAsset& mixer, const std::string& bus) {
+    const std::vector<AudioEffectDef>* chain = ChainFor(mixer, bus);
+    return chain ? chain->size() : 0;
+}
+
+Result AddEffect(AudioMixerAsset& mixer, const std::string& bus, const std::string& typeKey,
+                 usize* outIndex) {
+    std::vector<AudioEffectDef>* chain = ChainFor(mixer, bus);
+    if (chain == nullptr) return Result::Fail("Unknown bus '" + bus + "'");
+    AudioEffectType type;
+    if (!AudioEffectTypeFromKey(typeKey, type))
+        return Result::Fail("Unknown effect type '" + typeKey + "'");
+    chain->push_back(MakeEffect(type));
+    if (outIndex) *outIndex = chain->size() - 1;
+    return Result::Ok();
+}
+
+Result RemoveEffect(AudioMixerAsset& mixer, const std::string& bus, usize index) {
+    std::vector<AudioEffectDef>* chain = ChainFor(mixer, bus);
+    if (chain == nullptr) return Result::Fail("Unknown bus '" + bus + "'");
+    if (index >= chain->size()) return Result::Fail("Effect index out of range");
+    chain->erase(chain->begin() + static_cast<std::ptrdiff_t>(index));
+    return Result::Ok();
+}
+
+Result MoveEffect(AudioMixerAsset& mixer, const std::string& bus, usize from, usize to) {
+    std::vector<AudioEffectDef>* chain = ChainFor(mixer, bus);
+    if (chain == nullptr) return Result::Fail("Unknown bus '" + bus + "'");
+    if (from >= chain->size() || to >= chain->size())
+        return Result::Fail("Effect index out of range");
+    if (from == to) return Result::Ok();
+    AudioEffectDef moved = std::move((*chain)[from]);
+    chain->erase(chain->begin() + static_cast<std::ptrdiff_t>(from));
+    chain->insert(chain->begin() + static_cast<std::ptrdiff_t>(to), std::move(moved));
+    return Result::Ok();
+}
+
+Result SetEffectBypass(AudioMixerAsset& mixer, const std::string& bus, usize index, bool bypass) {
+    std::vector<AudioEffectDef>* chain = ChainFor(mixer, bus);
+    if (chain == nullptr) return Result::Fail("Unknown bus '" + bus + "'");
+    if (index >= chain->size()) return Result::Fail("Effect index out of range");
+    (*chain)[index].bypass = bypass;
+    return Result::Ok();
+}
+
+Result SetEffectMix(AudioMixerAsset& mixer, const std::string& bus, usize index, f32 mix) {
+    std::vector<AudioEffectDef>* chain = ChainFor(mixer, bus);
+    if (chain == nullptr) return Result::Fail("Unknown bus '" + bus + "'");
+    if (index >= chain->size()) return Result::Fail("Effect index out of range");
+    (*chain)[index].mix = std::clamp(mix, 0.0f, 1.0f);
+    SanitizeEffect((*chain)[index]);  // forces mix=1 for types without wet/dry
+    return Result::Ok();
+}
+
+Result RenameEffect(AudioMixerAsset& mixer, const std::string& bus, usize index,
+                    const std::string& name) {
+    std::vector<AudioEffectDef>* chain = ChainFor(mixer, bus);
+    if (chain == nullptr) return Result::Fail("Unknown bus '" + bus + "'");
+    if (index >= chain->size()) return Result::Fail("Effect index out of range");
+    (*chain)[index].name = name.empty() ? AudioEffectTypeName((*chain)[index].type) : name;
+    return Result::Ok();
+}
+
+Result SetEffectParam(AudioMixerAsset& mixer, const std::string& bus, usize index,
+                      const std::string& paramKey, f32 value) {
+    std::vector<AudioEffectDef>* chain = ChainFor(mixer, bus);
+    if (chain == nullptr) return Result::Fail("Unknown bus '" + bus + "'");
+    if (index >= chain->size()) return Result::Fail("Effect index out of range");
+    AudioEffectDef& fx = (*chain)[index];
+    usize paramIdx;
+    if (!AudioEffectParamIndex(fx.type, paramKey, paramIdx))
+        return Result::Fail("Effect '" + std::string(AudioEffectTypeName(fx.type)) +
+                            "' has no parameter '" + paramKey + "'");
+    if (paramIdx >= fx.params.size()) fx.params.resize(paramIdx + 1, 0.0f);
+    fx.params[paramIdx] = value;
+    SanitizeEffect(fx);  // clamps to the parameter's range
+    return Result::Ok();
+}
+
+f32 GetEffectParam(const AudioMixerAsset& mixer, const std::string& bus, usize index,
+                   const std::string& paramKey) {
+    const std::vector<AudioEffectDef>* chain = ChainFor(mixer, bus);
+    if (chain == nullptr || index >= chain->size()) return 0.0f;
+    const AudioEffectDef& fx = (*chain)[index];
+    usize paramIdx;
+    if (!AudioEffectParamIndex(fx.type, paramKey, paramIdx)) return 0.0f;
+    return fx.Param(paramIdx);
+}
+
+std::string EffectTypeAt(const AudioMixerAsset& mixer, const std::string& bus, usize index) {
+    const std::vector<AudioEffectDef>* chain = ChainFor(mixer, bus);
+    if (chain == nullptr || index >= chain->size()) return {};
+    return AudioEffectTypeKey((*chain)[index].type);
+}
+
 // ---- Mixer asset files ---------------------------------------------------------
 
 Result CreateMixerFile(const std::filesystem::path& file) {

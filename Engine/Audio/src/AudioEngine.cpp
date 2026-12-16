@@ -1,5 +1,6 @@
 #include "Luma/Audio/AudioEngine.h"
 
+#include "Luma/Audio/Dsp/EffectDsp.h"
 #include "Luma/Audio/Spatial.h"
 #include "Luma/Core/Log.h"
 
@@ -66,6 +67,63 @@ ma_node_vtable g_meterVTable = {
     0,        // flags
 };
 
+// A DSP effect node: wraps one Dsp::IEffectProcessor and processes its input
+// block in place. Inserted into a bus's chain between the bus group and its
+// meter (group -> fx0 -> ... -> fxN -> meter -> parent). The node base must be
+// the first member so a ma_node* round-trips to the instance.
+//
+// Live parameter edits use a lock-free single-producer/single-consumer handoff:
+// the game thread publishes a new AudioEffectDef via `pending`; the audio thread
+// adopts it at the top of its next block and calls SetParams. No locks are taken
+// on the audio thread, and each published def is freed exactly once.
+struct EffectNode {
+    ma_node_base base;
+    Dsp::IEffectProcessor* proc = nullptr;   // owned by `owner`
+    std::unique_ptr<Dsp::IEffectProcessor> owner;
+    AudioEffectDef def;                       // audio-thread-owned current params
+    std::atomic<AudioEffectDef*> pending{nullptr};
+    AudioEffectType typeTag = AudioEffectType::ParametricEq;  // immutable after build (game-thread safe)
+    u32 channels = 2;
+    bool ready = false;
+
+    ~EffectNode() { delete pending.exchange(nullptr, std::memory_order_acq_rel); }
+};
+
+void EffectProcess(ma_node* pNode, const float** ppFramesIn, ma_uint32* pFrameCountIn,
+                   float** ppFramesOut, ma_uint32* pFrameCountOut) {
+    auto* self = reinterpret_cast<EffectNode*>(pNode);
+    const ma_uint32 outCap = pFrameCountOut ? *pFrameCountOut : 0;
+    const ma_uint32 inAvail = pFrameCountIn ? *pFrameCountIn : outCap;
+    const ma_uint32 frames = outCap < inAvail ? outCap : inAvail;
+    const float* in = ppFramesIn ? ppFramesIn[0] : nullptr;
+    float* out = ppFramesOut ? ppFramesOut[0] : nullptr;
+    const u32 ch = self->channels;
+
+    if (out != nullptr) {
+        const ma_uint32 n = frames * ch;
+        if (in != nullptr) std::copy(in, in + n, out);
+        else std::fill(out, out + n, 0.0f);  // silent input: effect tails still ring
+
+        // Adopt any pending parameter change published by the game thread.
+        if (AudioEffectDef* p = self->pending.exchange(nullptr, std::memory_order_acquire)) {
+            self->def = std::move(*p);
+            delete p;
+            if (self->proc) self->proc->SetParams(self->def);
+        }
+        if (self->proc) self->proc->ProcessBlock(self->def, out, frames, ch);
+    }
+    if (pFrameCountIn != nullptr) *pFrameCountIn = frames;
+    if (pFrameCountOut != nullptr) *pFrameCountOut = frames;
+}
+
+ma_node_vtable g_effectVTable = {
+    EffectProcess,
+    nullptr,  // onGetRequiredInputFrameCount
+    1,        // input bus count
+    1,        // output bus count
+    0,        // flags
+};
+
 ma_attenuation_model ToMaModel(AttenuationModel m) {
     switch (m) {
         case AttenuationModel::None: return ma_attenuation_model_none;
@@ -83,6 +141,8 @@ struct Bus {
     std::string parent;
     ma_sound_group group{};
     MeterNode meter{};
+    std::vector<std::unique_ptr<EffectNode>> effects;  // ordered insert chain
+    ma_node* outputNode = nullptr;  // the node a child/parent attaches to (meter, else last fx/group)
     bool groupReady = false;
     bool meterReady = false;
     std::atomic<f32> peak{0.0f};  // written by the audio thread
@@ -144,49 +204,115 @@ struct AudioEngine::Impl {
         return master ? &master->group : Endpoint();
     }
 
+    // Tears down one bus's nodes. Effects sit between the group and the meter, so
+    // free them first, then the meter, then the group. Every ma_node_uninit fully
+    // detaches, so this only needs to avoid touching a freed node.
+    void DestroyBusNodes(Bus& b) {
+        for (auto& e : b.effects) {
+            if (e && e->ready) ma_node_uninit(&e->base, nullptr);
+        }
+        b.effects.clear();
+        if (b.meterReady) { ma_node_uninit(&b.meter.base, nullptr); b.meterReady = false; }
+        if (b.groupReady) { ma_sound_group_uninit(&b.group); b.groupReady = false; }
+        b.outputNode = nullptr;
+    }
+
     void DestroyGraph() {
-        // Voices first (they attach to group inputs), then meters/groups. Every
-        // ma_*_uninit fully detaches the node, so order only needs to free safely.
+        // Voices first (they attach to group inputs), then each bus's nodes.
         for (auto& v : voices) {
             if (v->ready) ma_sound_uninit(&v->sound);
         }
         voices.clear();
-        for (auto& [name, b] : buses) {
-            if (b->groupReady) ma_sound_group_uninit(&b->group);
-            if (b->meterReady) ma_node_uninit(&b->meter.base, nullptr);
-        }
+        for (auto& [name, b] : buses) DestroyBusNodes(*b);
         buses.clear();
         if (master) {
-            if (master->groupReady) ma_sound_group_uninit(&master->group);
-            if (master->meterReady) ma_node_uninit(&master->meter.base, nullptr);
+            DestroyBusNodes(*master);
             master.reset();
         }
+    }
+
+    // Builds the DSP effect nodes for `chain` into `b.effects` (not yet linked).
+    // An effect whose node fails to initialize is dropped so the chain stays
+    // valid. Call LinkInternal afterward to wire group -> fx... -> meter.
+    void InitEffectChain(Bus& b, const std::vector<AudioEffectDef>& chain) {
+        const u32 channels = Channels();
+        for (const AudioEffectDef& def : chain) {
+            auto e = std::make_unique<EffectNode>();
+            e->channels = channels;
+            e->def = def;
+            e->typeTag = def.type;
+            SanitizeEffect(e->def);
+            e->owner = Dsp::MakeEffectProcessor(e->def.type);
+            e->proc = e->owner.get();
+            e->proc->Prepare(SampleRateHz(), channels);
+            e->proc->SetParams(e->def);
+
+            ma_node_config cfg = ma_node_config_init();
+            cfg.vtable = &g_effectVTable;
+            const ma_uint32 chans[1] = {channels};
+            cfg.pInputChannels = chans;
+            cfg.pOutputChannels = chans;
+            if (ma_node_init(ma_engine_get_node_graph(&engine), &cfg, nullptr, &e->base) ==
+                MA_SUCCESS) {
+                e->ready = true;
+                b.effects.push_back(std::move(e));
+            }
+            // else: drop this effect (keeps the rest of the chain intact).
+        }
+    }
+
+    // Wires a bus's internal signal path: group -> fx0 -> ... -> fxN -> meter,
+    // and records the bus's output node (what a child or parent attaches to).
+    void LinkInternal(Bus& b) {
+        ma_node* prev = b.groupReady ? static_cast<ma_node*>(&b.group) : nullptr;
+        if (prev == nullptr) { b.outputNode = nullptr; return; }
+        for (auto& e : b.effects) {
+            if (!e->ready) continue;
+            ma_node_attach_output_bus(prev, 0, &e->base, 0);
+            prev = &e->base;
+        }
+        if (b.meterReady) {
+            ma_node_attach_output_bus(prev, 0, &b.meter.base, 0);
+            b.outputNode = &b.meter.base;
+        } else {
+            b.outputNode = prev;  // no meter: last effect (or group) is the output
+        }
+    }
+
+    u32 SampleRateHz() const {
+        return engineReady ? ma_engine_get_sample_rate(const_cast<ma_engine*>(&engine))
+                           : (config.sampleRate ? config.sampleRate : 48000);
     }
 
     void BuildGraph() {
         if (!engineReady) return;
         DestroyGraph();
 
-        // Master: group -> meter -> endpoint (fall back to group -> endpoint).
+        // Master: group -> [effects] -> meter -> endpoint.
         master = std::make_unique<Bus>();
         master->name = kMasterBusName;
         if (ma_sound_group_init(&engine, 0, nullptr, &master->group) == MA_SUCCESS) {
             master->groupReady = true;
-            if (InitMeter(*master)) {
+            InitMeter(*master);
+            InitEffectChain(*master, mixer.masterEffects);
+            LinkInternal(*master);  // group -> fx... -> meter
+            if (master->meterReady)
                 ma_node_attach_output_bus(&master->meter.base, 0, Endpoint(), 0);
-                ma_node_attach_output_bus(&master->group, 0, &master->meter.base, 0);
-            }
+            else if (master->outputNode)
+                ma_node_attach_output_bus(master->outputNode, 0, Endpoint(), 0);
         }
 
-        // Child buses: create every group + meter first (each attached to the
-        // endpoint by default), then route meters to their resolved parent.
+        // Child buses: create every group + effects + meter first (internal path
+        // wired), then route each bus's output node into its resolved parent.
         for (const AudioBusDef& def : mixer.graph.Buses()) {
             auto b = std::make_unique<Bus>();
             b->name = def.name;
             b->parent = def.parent;
             if (ma_sound_group_init(&engine, 0, nullptr, &b->group) == MA_SUCCESS) {
                 b->groupReady = true;
-                if (InitMeter(*b)) ma_node_attach_output_bus(&b->group, 0, &b->meter.base, 0);
+                InitMeter(*b);
+                InitEffectChain(*b, def.effects);
+                LinkInternal(*b);  // group -> fx... -> meter
             }
             buses.emplace(def.name, std::move(b));
         }
@@ -195,7 +321,7 @@ struct AudioEngine::Impl {
             if (it == buses.end() || !it->second->groupReady) continue;
             Bus& b = *it->second;
             ma_node* dest = BusInputNode(def.parent);
-            ma_node* src = b.meterReady ? &b.meter.base : static_cast<ma_node*>(&b.group);
+            ma_node* src = b.outputNode ? b.outputNode : static_cast<ma_node*>(&b.group);
             ma_node_attach_output_bus(src, 0, dest, 0);
         }
         ApplyBusParams();
@@ -216,6 +342,46 @@ struct AudioEngine::Impl {
             if (mixer.graph.SilencedBySolo(def.name, mixer.masterSolo)) g = 0.0f;
             ma_sound_group_set_volume(&it->second->group, g);
             ma_sound_group_set_pan(&it->second->group, std::clamp(def.pan, -1.0f, 1.0f));
+        }
+    }
+
+    // Whether the live graph can absorb `inc` without a rebuild: the routing
+    // topology (bus set, names, parents) and every effect chain's types/length
+    // are unchanged, so only continuous values (faders, pan, mute/solo, effect
+    // parameters, bypass, mix) differ. Reads only immutable, game-thread-stable
+    // fields (typeTag, parent, vector sizes), never the audio-thread-owned def.
+    bool CanUpdateInPlace(const AudioMixerAsset& inc) const {
+        if (!master || !master->groupReady) return false;
+        if (inc.masterEffects.size() != master->effects.size()) return false;
+        for (usize i = 0; i < master->effects.size(); ++i)
+            if (inc.masterEffects[i].type != master->effects[i]->typeTag) return false;
+
+        if (inc.graph.Buses().size() != buses.size()) return false;
+        for (const AudioBusDef& def : inc.graph.Buses()) {
+            auto it = buses.find(def.name);
+            if (it == buses.end() || !it->second->groupReady) return false;
+            const Bus& b = *it->second;
+            if (b.parent != def.parent) return false;  // a route change needs relinking
+            if (def.effects.size() != b.effects.size()) return false;
+            for (usize i = 0; i < b.effects.size(); ++i)
+                if (def.effects[i].type != b.effects[i]->typeTag) return false;
+        }
+        return true;
+    }
+
+    // Publishes each effect's current parameters to its live node (lock-free).
+    void PushLiveEffects(const AudioMixerAsset& inc) {
+        auto push = [](Bus& b, const std::vector<AudioEffectDef>& chain) {
+            for (usize i = 0; i < b.effects.size() && i < chain.size(); ++i) {
+                auto* nd = new AudioEffectDef(chain[i]);
+                SanitizeEffect(*nd);
+                delete b.effects[i]->pending.exchange(nd, std::memory_order_release);
+            }
+        };
+        if (master) push(*master, inc.masterEffects);
+        for (const AudioBusDef& def : inc.graph.Buses()) {
+            auto it = buses.find(def.name);
+            if (it != buses.end()) push(*it->second, def.effects);
         }
     }
 
@@ -319,9 +485,24 @@ u32 AudioEngine::SampleRate() const {
 u32 AudioEngine::Channels() const { return m_impl->Channels(); }
 
 void AudioEngine::ApplyMixer(const AudioMixerAsset& mixer) {
-    m_impl->mixer = mixer;
-    m_impl->mixer.Sanitize();
-    if (m_impl->engineReady) m_impl->BuildGraph();
+    AudioMixerAsset incoming = mixer;
+    incoming.Sanitize();
+    if (!m_impl->engineReady) {
+        m_impl->mixer = std::move(incoming);
+        return;
+    }
+    // When only continuous values changed (faders, pan, mute/solo, effect
+    // parameters), update the live nodes in place so playing voices and effect
+    // tails are never interrupted. A structural change (bus add/remove/rename,
+    // route change, or an effect added/removed/reordered/retyped) rebuilds.
+    if (m_impl->CanUpdateInPlace(incoming)) {
+        m_impl->mixer = std::move(incoming);
+        m_impl->ApplyBusParams();
+        m_impl->PushLiveEffects(m_impl->mixer);
+    } else {
+        m_impl->mixer = std::move(incoming);
+        m_impl->BuildGraph();
+    }
 }
 
 const AudioMixerAsset& AudioEngine::Mixer() const { return m_impl->mixer; }

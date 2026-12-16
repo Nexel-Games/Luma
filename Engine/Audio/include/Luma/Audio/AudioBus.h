@@ -3,6 +3,7 @@
 #include <string>
 #include <vector>
 
+#include "Luma/Audio/AudioEffect.h"
 #include "Luma/Audio/AudioTypes.h"
 #include "Luma/Core/Types.h"
 
@@ -28,6 +29,10 @@ struct AudioBusDef {
     bool mute = false;           // silenced regardless of gain
     bool solo = false;           // when any bus is soloed, only soloed branches sound
     std::string color = "";      // optional editor strip colour "#rrggbb" (cosmetic)
+
+    // The ordered insert effect chain this bus processes its summed output
+    // through (index 0 first). Applied post-fader by the runtime engine.
+    std::vector<AudioEffectDef> effects;
 };
 
 class AudioBusGraph {

@@ -2,8 +2,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 
 #include "Luma/Audio/AudioApi.h"
+#include "Luma/Audio/AudioEffect.h"
 #include "Luma/Slate/Theme.h"
 
 namespace Luma {
@@ -47,6 +49,50 @@ Color StripColor(const std::string& name) {
 }
 
 f32 Clampf(f32 v, f32 lo, f32 hi) { return v < lo ? lo : (v > hi ? hi : v); }
+
+// The effect chain for a bus name in a mixer ("Master" -> the master chain);
+// null for an unknown bus.
+const std::vector<Audio::AudioEffectDef>* ChainOf(const Audio::AudioMixerAsset& m,
+                                                  const std::string& bus) {
+    if (bus.empty() || bus == Audio::kMasterBusName) return &m.masterEffects;
+    if (const Audio::AudioBusDef* b = m.graph.Find(bus)) return &b->effects;
+    return nullptr;
+}
+
+// A parameter value formatted for display ("1.2 kHz", "-6.0 dB", "4.0:1", ...).
+std::string FormatParam(const Audio::AudioParamDesc& d, f32 v) {
+    char buf[48];
+    if (d.kind == Audio::AudioParamKind::Choice) {
+        const int idx = static_cast<int>(std::lround(v));
+        if (d.choices && idx >= 0 && idx < static_cast<int>(d.choiceCount)) return d.choices[idx];
+        return std::to_string(idx);
+    }
+    if (d.kind == Audio::AudioParamKind::Bool) return v > 0.5f ? "On" : "Off";
+    // Frequencies read nicer in kHz above 1000.
+    if (std::string(d.unit) == "Hz" && std::fabs(v) >= 1000.0f) {
+        std::snprintf(buf, sizeof(buf), "%.2f kHz", v / 1000.0f);
+        return buf;
+    }
+    std::snprintf(buf, sizeof(buf), "%.2f%s%s", v, d.unit[0] ? " " : "", d.unit);
+    return buf;
+}
+
+// Normalized [0..1] <-> parameter value, honoring the descriptor's log scaling
+// (so a frequency slider is perceptually even).
+f32 ParamToNorm(const Audio::AudioParamDesc& d, f32 v) {
+    if (d.logScale && d.min > 0.0f && d.max > d.min) {
+        const f32 lv = std::log(Clampf(v, d.min, d.max));
+        return (lv - std::log(d.min)) / (std::log(d.max) - std::log(d.min));
+    }
+    if (d.max <= d.min) return 0.0f;
+    return Clampf((v - d.min) / (d.max - d.min), 0.0f, 1.0f);
+}
+f32 NormToParam(const Audio::AudioParamDesc& d, f32 norm) {
+    norm = Clampf(norm, 0.0f, 1.0f);
+    if (d.logScale && d.min > 0.0f && d.max > d.min)
+        return d.min * std::exp(norm * (std::log(d.max) - std::log(d.min)));
+    return d.min + norm * (d.max - d.min);
+}
 
 }  // namespace
 
@@ -112,7 +158,14 @@ void MixerEditor::Draw(Slate::Context& ui, const Rect& area) {
     const Rect bar{area.x, area.y, area.w, kToolbarH};
     DrawToolbar(ui, bar);
 
-    const Rect rack{area.x, area.y + kToolbarH, area.w, area.h - kToolbarH};
+    // Content area below the toolbar. When a strip's FX chain is open, dock a
+    // rack panel on the right and shrink the strip rack to fit beside it.
+    const Rect content{area.x, area.y + kToolbarH, area.w, area.h - kToolbarH};
+    const bool fxOpen = !m_selectedStrip.empty() &&
+                        (m_selectedStrip == Audio::kMasterBusName ||
+                         m_mixer.graph.Find(m_selectedStrip) != nullptr);
+    const f32 fxW = fxOpen ? std::min(360.0f, std::max(300.0f, content.w * 0.34f)) : 0.0f;
+    const Rect rack{content.x, content.y, content.w - fxW, content.h};
     ui.Panel(rack, Slate::Darken(th.surface0, 0.12f));
 
     // The ordered strip list: Master first, then every bus in document order.
@@ -157,6 +210,13 @@ void MixerEditor::Draw(Slate::Context& ui, const Rect& area) {
         }
     }
     ui.PopClip();
+
+    // The docked FX rack for the selected strip (drawn after the clip so it is
+    // not scrolled with the strips).
+    if (fxOpen) {
+        const Rect fxRect{rack.Right(), content.y, fxW, content.h};
+        DrawFxRack(ui, fxRect);
+    }
 }
 
 void MixerEditor::DrawToolbar(Slate::Context& ui, const Rect& bar) {
@@ -224,7 +284,10 @@ void MixerEditor::DrawStrip(Slate::Context& ui, const Rect& rect, const std::str
             if (!m_renameBuffer.empty() && m_renameBuffer != busName) {
                 Api::Result res = Api::RenameBus(m_mixer, busName, m_renameBuffer);
                 m_status = res.ok ? "Renamed to '" + m_renameBuffer + "'" : res.message;
-                if (res.ok) MarkDirty();
+                if (res.ok) {
+                    if (m_selectedStrip == busName) m_selectedStrip = m_renameBuffer;
+                    MarkDirty();
+                }
             }
             m_renaming.clear();
         } else if (r.commit == Slate::TextCommit::OnCleared) {
@@ -266,6 +329,26 @@ void MixerEditor::DrawStrip(Slate::Context& ui, const Rect& rect, const std::str
         }
     }
     y += 26.0f;
+
+    // --- FX chain button (opens the docked rack) ---------------------------
+    {
+        const usize fxCount = Api::EffectCount(m_mixer, busName);
+        const bool selected = m_selectedStrip == busName;
+        const Rect fxRect{rect.x + pad, y, innerW, 20.0f};
+        const bool hovered = fxRect.Contains(ui.mouse());
+        Color fill = selected ? th.accent : th.surface3;
+        if (hovered) fill = Slate::Lighten(fill, 0.08f);
+        ui.PanelRounded(fxRect, fill, 4.0f);
+        std::string label = "FX";
+        if (fxCount > 0) label += " (" + std::to_string(fxCount) + ")";
+        ui.LabelIn(fxRect, label, selected ? th.accentText : th.textDim, Align::Center);
+        if (hovered && ui.mouseReleased(0)) {
+            m_selectedStrip = selected ? std::string() : busName;  // toggle
+            m_fxScrollY = 0.0f;
+            m_expandedEffect = -1;
+        }
+    }
+    y += 24.0f;
 
     // --- Pan slider (buses only) -------------------------------------------
     if (!isMaster) {
@@ -355,12 +438,216 @@ void MixerEditor::DrawStrip(Slate::Context& ui, const Rect& rect, const std::str
             if (res.ok) {
                 m_status = "Removed bus '" + busName + "'";
                 m_peakHold.erase(busName);
+                if (m_selectedStrip == busName) m_selectedStrip.clear();
                 MarkDirty();
             } else {
                 m_status = res.message;
             }
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+
+void MixerEditor::DrawFxRack(Slate::Context& ui, const Rect& area) {
+    const Slate::Theme& th = ui.theme();
+    const std::string bus = m_selectedStrip;
+
+    ui.Panel(area, Slate::Darken(th.surface2, 0.04f));
+    ui.Panel({area.x, area.y, 1.0f, area.h}, th.outline);  // left divider
+
+    const f32 pad = 12.0f;
+
+    // Header: "<Bus> — Effects" and a close button.
+    const Rect header{area.x, area.y, area.w, 40.0f};
+    ui.GradientRect(header, th.surface3, Slate::Darken(th.surface3, 0.1f));
+    ui.HeaderSeparator(header);
+    const std::string title = (bus == Audio::kMasterBusName ? std::string("MASTER") : bus) + " — FX";
+    ui.Heading({header.x + pad, header.y, area.w - 70.0f, header.h}, title, th.text, Align::Left);
+    const Rect closeRect{header.Right() - pad - 24.0f, header.y + 8.0f, 24.0f, 24.0f};
+    if (ui.Button(Slate::Context::ID("mixer.fx.close"), closeRect, "X")) {
+        m_selectedStrip.clear();
+        return;
+    }
+
+    const Rect body{area.x, header.Bottom(), area.w, area.h - header.h};
+
+    // Add Effect: a dropdown whose first row is the prompt; picking a type
+    // appends it with default parameters and expands it.
+    const Rect addRect{body.x + pad, body.y + 10.0f, body.w - pad * 2.0f, 26.0f};
+    std::vector<std::string> typeKeys = Api::ListEffectTypes();
+    std::vector<std::string> addOptions;
+    addOptions.reserve(typeKeys.size() + 1);
+    addOptions.emplace_back("+ Add Effect");
+    for (const std::string& k : typeKeys) addOptions.push_back(Api::EffectTypeLabel(k));
+    const int picked = ui.Dropdown(Slate::Context::ID("mixer.fx.add"), addRect, addOptions, 0);
+    if (picked > 0 && picked <= static_cast<int>(typeKeys.size())) {
+        usize idx = 0;
+        Api::Result res = Api::AddEffect(m_mixer, bus, typeKeys[picked - 1], &idx);
+        if (res.ok) {
+            m_expandedEffect = static_cast<i32>(idx);
+            m_status = "Added " + Api::EffectTypeLabel(typeKeys[picked - 1]) + " to " + bus;
+            MarkDirty();
+        } else {
+            m_status = res.message;
+        }
+    }
+
+    // Scrollable list of effect cards.
+    const Rect list{body.x, addRect.Bottom() + 8.0f, body.w, body.Bottom() - (addRect.Bottom() + 8.0f)};
+    if (list.Contains(ui.mouse()) && ui.scrollDelta() != 0.0f) m_fxScrollY -= ui.scrollDelta() * 42.0f;
+
+    ui.PushClip(list);
+    const usize count = Api::EffectCount(m_mixer, bus);
+    if (count == 0) {
+        ui.LabelIn({list.x + pad, list.y + 8.0f, list.w - pad * 2.0f, 24.0f},
+                   "No effects yet — add one above.", th.textDim, Align::Left);
+    }
+    f32 y = list.y - m_fxScrollY;
+    for (usize i = 0; i < count; ++i) DrawEffectCard(ui, list, y, bus, i);
+    const f32 totalH = (y + m_fxScrollY) - list.y;
+    const f32 maxScroll = std::max(0.0f, totalH - list.h);
+    m_fxScrollY = Clampf(m_fxScrollY, 0.0f, maxScroll);
+    ui.PopClip();
+}
+
+void MixerEditor::DrawEffectCard(Slate::Context& ui, const Rect& panel, f32& y,
+                                 const std::string& bus, usize index) {
+    const Slate::Theme& th = ui.theme();
+    const std::vector<Audio::AudioEffectDef>* chain = ChainOf(m_mixer, bus);
+    if (!chain || index >= chain->size()) { y += 36.0f; return; }
+    const Audio::AudioEffectDef& fx = (*chain)[index];
+    const auto& descs = Audio::AudioEffectParams(fx.type);
+    const bool hasWetDry = Audio::AudioEffectHasWetDry(fx.type);
+    const bool expanded = m_expandedEffect == static_cast<i32>(index);
+
+    const f32 pad = 8.0f;
+    const f32 headH = 30.0f;
+    const f32 rowH = 24.0f;
+    const f32 bodyH = expanded
+                          ? static_cast<f32>(descs.size()) * rowH + (hasWetDry ? rowH : 0.0f) + 8.0f
+                          : 0.0f;
+    const f32 cardH = headH + bodyH;
+    const Rect card{panel.x + pad, y, panel.w - pad * 2.0f, cardH};
+
+    const std::string sfx = std::to_string(index);  // unique control-id suffix
+    ui.PanelRoundedBordered(card, fx.bypass ? Slate::Darken(th.surface1, 0.1f) : th.surface1,
+                            th.outline.WithAlpha(120), 6.0f, 1.0f);
+
+    // --- Header row: name (expand), bypass, move up/down, remove ------------
+    f32 rx = card.Right() - 6.0f;
+    const f32 btn = 22.0f, by = card.y + (headH - btn) * 0.5f;
+    auto iconBtn = [&](const char* label, bool enabled, Color onCol, bool active) -> bool {
+        rx -= btn;
+        const Rect r{rx, by, btn, btn};
+        const bool hov = enabled && r.Contains(ui.mouse());
+        Color fill = active ? onCol : th.surface3;
+        if (hov) fill = Slate::Lighten(fill, 0.1f);
+        ui.PanelRounded(r, enabled ? fill : Slate::Darken(th.surface3, 0.2f), 3.0f);
+        ui.LabelIn(r, label, active ? th.accentText : (enabled ? th.text : th.textDim),
+                   Align::Center);
+        rx -= 4.0f;
+        return enabled && hov && ui.mouseReleased(0);
+    };
+
+    if (iconBtn("X", true, th.warning, false)) {
+        Api::RemoveEffect(m_mixer, bus, index);
+        if (m_expandedEffect == static_cast<i32>(index)) m_expandedEffect = -1;
+        m_status = "Removed effect";
+        MarkDirty();
+        y += cardH + 8.0f;
+        return;
+    }
+    if (iconBtn("v", index + 1 < chain->size(), th.accent, false)) {
+        Api::MoveEffect(m_mixer, bus, index, index + 1);
+        MarkDirty();
+    }
+    if (iconBtn("^", index > 0, th.accent, false)) {
+        Api::MoveEffect(m_mixer, bus, index, index - 1);
+        MarkDirty();
+    }
+    if (iconBtn("B", true, th.warning, fx.bypass)) {
+        Api::SetEffectBypass(m_mixer, bus, index, !fx.bypass);
+        m_status = fx.bypass ? "Effect enabled" : "Effect bypassed";
+        MarkDirty();
+    }
+
+    // Name fills the remaining space on the left; clicking it expands/collapses.
+    const Rect nameRect{card.x + 8.0f, card.y, rx - card.x - 12.0f, headH};
+    const bool nameHov = nameRect.Contains(ui.mouse());
+    const Color nameCol = fx.bypass ? th.textDim : th.text;
+    ui.LabelIn(nameRect, (expanded ? "- " : "+ ") + fx.name, nameHov ? th.accent : nameCol,
+               Align::Left);
+    if (nameHov && ui.mouseReleased(0))
+        m_expandedEffect = expanded ? -1 : static_cast<i32>(index);
+
+    // --- Parameter rows (expanded) -----------------------------------------
+    if (expanded) {
+        f32 py = card.y + headH;
+        const f32 labelW = card.w * 0.34f;
+        const f32 ctlX = card.x + labelW + 6.0f;
+        const f32 ctlW = card.Right() - ctlX - 8.0f;
+
+        for (usize p = 0; p < descs.size(); ++p) {
+            const Audio::AudioParamDesc& d = descs[p];
+            const f32 cur = fx.Param(p);
+            const Rect labelRect{card.x + 8.0f, py, labelW - 8.0f, rowH};
+            ui.LabelIn(labelRect, d.label, th.textDim, Align::Left);
+
+            if (d.kind == Audio::AudioParamKind::Choice && d.choices) {
+                std::vector<std::string> opts;
+                for (u32 c = 0; c < d.choiceCount; ++c) opts.emplace_back(d.choices[c]);
+                const int curIdx = static_cast<int>(
+                    Clampf(static_cast<f32>(std::lround(cur)), 0.0f,
+                           static_cast<f32>(d.choiceCount - 1)));
+                const Rect r{ctlX, py + 2.0f, ctlW, rowH - 4.0f};
+                const int pick = ui.Dropdown(
+                    Slate::Context::ID("mixer.fx.p." + sfx + "." + d.key), r, opts, curIdx);
+                if (pick != curIdx) {
+                    Api::SetEffectParam(m_mixer, bus, index, d.key, static_cast<f32>(pick));
+                    MarkDirty();
+                }
+            } else if (d.kind == Audio::AudioParamKind::Bool) {
+                bool on = cur > 0.5f;
+                const Rect r{ctlX, py + 2.0f, 44.0f, rowH - 4.0f};
+                if (ui.Toggle(Slate::Context::ID("mixer.fx.p." + sfx + "." + d.key), r, on)) {
+                    Api::SetEffectParam(m_mixer, bus, index, d.key, on ? 1.0f : 0.0f);
+                    MarkDirty();
+                }
+            } else {
+                // Float: a normalized slider (log-aware) plus a value readout.
+                f32 norm = ParamToNorm(d, cur);
+                const Rect sr{ctlX, py + 7.0f, ctlW * 0.62f, 10.0f};
+                if (ui.Slider(Slate::Context::ID("mixer.fx.p." + sfx + "." + d.key), sr, norm,
+                              0.0f, 1.0f)) {
+                    Api::SetEffectParam(m_mixer, bus, index, d.key, NormToParam(d, norm));
+                    MarkDirty();
+                }
+                const Rect valRect{sr.Right() + 6.0f, py, card.Right() - (sr.Right() + 6.0f) - 8.0f,
+                                   rowH};
+                ui.LabelIn(valRect, FormatParam(d, cur), th.text, Align::Right);
+            }
+            py += rowH;
+        }
+
+        if (hasWetDry) {
+            const Rect labelRect{card.x + 8.0f, py, labelW - 8.0f, rowH};
+            ui.LabelIn(labelRect, "Mix", th.textDim, Align::Left);
+            f32 mix = fx.mix;
+            const Rect sr{ctlX, py + 7.0f, ctlW * 0.62f, 10.0f};
+            if (ui.Slider(Slate::Context::ID("mixer.fx.mix." + sfx), sr, mix, 0.0f, 1.0f)) {
+                Api::SetEffectMix(m_mixer, bus, index, mix);
+                MarkDirty();
+            }
+            char buf[16];
+            std::snprintf(buf, sizeof(buf), "%d%%", static_cast<int>(std::lround(fx.mix * 100.0f)));
+            const Rect valRect{sr.Right() + 6.0f, py, card.Right() - (sr.Right() + 6.0f) - 8.0f,
+                               rowH};
+            ui.LabelIn(valRect, buf, th.text, Align::Right);
+        }
+    }
+
+    y += cardH + 8.0f;
 }
 
 // ---------------------------------------------------------------------------

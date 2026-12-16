@@ -21,12 +21,13 @@ AudioMixerAsset AudioMixerAsset::Default() {
 SerialValue SaveMixer(const AudioMixerAsset& mixer) {
     SerialValue root = SerialValue::MakeObject();
     root["type"] = std::string("AudioMixer");
-    root["version"] = static_cast<i64>(1);
+    root["version"] = static_cast<i64>(2);
 
     SerialValue master = SerialValue::MakeObject();
     master["gainDb"] = static_cast<f64>(mixer.masterGainDb);
     master["mute"] = mixer.masterMute;
     master["solo"] = mixer.masterSolo;
+    if (!mixer.masterEffects.empty()) master["effects"] = SaveEffectChain(mixer.masterEffects);
     root["master"] = std::move(master);
 
     SerialValue buses = SerialValue::MakeArray();
@@ -39,6 +40,7 @@ SerialValue SaveMixer(const AudioMixerAsset& mixer) {
         bus["mute"] = b.mute;
         bus["solo"] = b.solo;
         if (!b.color.empty()) bus["color"] = b.color;
+        if (!b.effects.empty()) bus["effects"] = SaveEffectChain(b.effects);
         buses.PushBack(std::move(bus));
     }
     root["buses"] = std::move(buses);
@@ -55,6 +57,7 @@ AudioMixerAsset LoadMixer(const SerialValue& value) {
         m.masterGainDb = static_cast<f32>(master->Find("gainDb") ? master->Find("gainDb")->AsFloat(0.0) : 0.0);
         m.masterMute = master->Find("mute") ? master->Find("mute")->AsBool(false) : false;
         m.masterSolo = master->Find("solo") ? master->Find("solo")->AsBool(false) : false;
+        if (const SerialValue* fx = master->Find("effects")) m.masterEffects = LoadEffectChain(*fx);
     }
     if (const SerialValue* buses = value.Find("buses"); buses && buses->IsArray()) {
         for (const SerialValue& b : buses->Elements()) {
@@ -67,6 +70,7 @@ AudioMixerAsset LoadMixer(const SerialValue& value) {
             if (const SerialValue* v = b.Find("mute")) bus.mute = v->AsBool(false);
             if (const SerialValue* v = b.Find("solo")) bus.solo = v->AsBool(false);
             if (const SerialValue* v = b.Find("color")) bus.color = v->AsString();
+            if (const SerialValue* v = b.Find("effects")) bus.effects = LoadEffectChain(*v);
             m.graph.Buses().push_back(std::move(bus));
         }
     }

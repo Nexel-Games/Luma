@@ -250,7 +250,7 @@ add_test(NAME LumaInputEditorTests COMMAND LumaInputEditorTests)
 # Runtime audio: mixer bus graph, spatialization math, mixer file round-trip,
 # and the agent-facing AudioApi (mixer + scene authoring). Links Luma::AudioEngine
 # (which brings Luma::Audio + Luma::Scene) so no device or renderer is needed.
-add_executable(LumaAudioTests Audio/AudioMixerTests.cpp)
+add_executable(LumaAudioTests Audio/AudioMixerTests.cpp Audio/AudioEffectTests.cpp)
 target_link_libraries(LumaAudioTests PRIVATE Luma::Audio Luma::AudioEngine Catch2::Catch2WithMain)
 set_target_properties(LumaAudioTests PROPERTIES FOLDER "Tests")
 add_test(NAME LumaAudioTests COMMAND LumaAudioTests)

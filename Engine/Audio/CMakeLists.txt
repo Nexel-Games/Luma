@@ -7,6 +7,8 @@ add_library(LumaAudio ${LUMA_LIBRARY_TYPE}
     src/AudioDecode.cpp
     src/AudioPreview.cpp
     src/AudioBus.cpp
+    src/AudioEffect.cpp
+    src/Dsp/EffectDsp.cpp
     src/Spatial.cpp
     src/AudioMixer.cpp
     src/AudioEngine.cpp)

@@ -66,6 +66,12 @@ private:
     // The VU meter column (peak linear 0..1), with a decaying peak-hold tick.
     void Meter(Slate::Context& ui, const Slate::Rect& column, const std::string& busName);
     void DrawToolbar(Slate::Context& ui, const Slate::Rect& bar);
+    // The docked FX rack for the currently selected strip: the effect insert
+    // chain with add/remove/reorder/bypass, wet/dry, and per-parameter controls.
+    void DrawFxRack(Slate::Context& ui, const Slate::Rect& area);
+    // One effect card inside the FX rack. Advances `y` by the card's height.
+    void DrawEffectCard(Slate::Context& ui, const Slate::Rect& panel, f32& y,
+                        const std::string& bus, usize index);
     void MarkDirty();
 
     MixerEditorServices m_services;
@@ -84,6 +90,13 @@ private:
     // Decaying peak-hold per bus (name -> held linear peak), for the meter tick.
     std::unordered_map<std::string, f32> m_peakHold;
     f64 m_lastTime = 0.0;
+
+    // FX rack: the strip whose effect chain is open ("" = rack hidden), its
+    // vertical scroll, and the effect index whose parameters are expanded (-1 =
+    // all collapsed).
+    std::string m_selectedStrip;
+    f32 m_fxScrollY = 0.0f;
+    i32 m_expandedEffect = -1;
 };
 
 }  // namespace Luma

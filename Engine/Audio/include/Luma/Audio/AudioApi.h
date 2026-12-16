@@ -88,6 +88,48 @@ Result SetMasterGainDb(AudioMixerAsset& mixer, f32 gainDb);
 // Names of every bus in the mixer, plus "Master" first.
 std::vector<std::string> ListBuses(const AudioMixerAsset& mixer);
 
+// ---- Mixer effect chains (operate on an AudioMixerAsset) -----------------------
+//
+// Each bus (and "Master") carries an ordered insert chain of DSP effects. These
+// commands author that chain on the mixer document; the editor/scene system then
+// pushes the document to the running engine (AudioEngine::ApplyMixer), which
+// updates effect parameters live without interrupting playback.
+
+// Stable serialization keys of every effect type ("eq", "compressor", ...), in
+// menu order. Pair with EffectTypeLabel for a human name.
+std::vector<std::string> ListEffectTypes();
+// The display name of an effect type key ("eq" -> "Parametric EQ"); "" if unknown.
+std::string EffectTypeLabel(const std::string& typeKey);
+
+// The number of effects on a bus's chain ("Master" targets the master chain).
+// 0 for an unknown bus.
+usize EffectCount(const AudioMixerAsset& mixer, const std::string& bus);
+
+// Appends an effect of `typeKey` (e.g. "reverb") to `bus`'s chain with default
+// parameters; returns its index in `outIndex`. Fails on an unknown type/bus.
+Result AddEffect(AudioMixerAsset& mixer, const std::string& bus, const std::string& typeKey,
+                 usize* outIndex = nullptr);
+// Removes the effect at `index` from `bus`'s chain.
+Result RemoveEffect(AudioMixerAsset& mixer, const std::string& bus, usize index);
+// Moves the effect at `from` to `to` (reorders the chain).
+Result MoveEffect(AudioMixerAsset& mixer, const std::string& bus, usize from, usize to);
+// Toggles bypass on an effect (bypassed effects pass audio through untouched).
+Result SetEffectBypass(AudioMixerAsset& mixer, const std::string& bus, usize index, bool bypass);
+// Sets the wet/dry mix (0..1) of an effect; no-op (ok) for types without wet/dry.
+Result SetEffectMix(AudioMixerAsset& mixer, const std::string& bus, usize index, f32 mix);
+// Renames an effect instance (cosmetic label in the editor).
+Result RenameEffect(AudioMixerAsset& mixer, const std::string& bus, usize index,
+                    const std::string& name);
+// Sets a named parameter of an effect by its stable key (e.g. "threshold",
+// "freq"). Clamped to the parameter's range. Fails on an unknown bus/param.
+Result SetEffectParam(AudioMixerAsset& mixer, const std::string& bus, usize index,
+                      const std::string& paramKey, f32 value);
+// The current value of a named parameter (0 if the bus/effect/param is unknown).
+f32 GetEffectParam(const AudioMixerAsset& mixer, const std::string& bus, usize index,
+                   const std::string& paramKey);
+// The effect type key at `index` on `bus` ("" if out of range).
+std::string EffectTypeAt(const AudioMixerAsset& mixer, const std::string& bus, usize index);
+
 // ---- Mixer asset files ---------------------------------------------------------
 
 // Creates a new mixer file with the default console if it does not already

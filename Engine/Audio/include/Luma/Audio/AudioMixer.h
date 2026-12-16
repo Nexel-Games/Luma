@@ -24,6 +24,10 @@ struct AudioMixerAsset {
     bool masterMute = false;
     bool masterSolo = false;
 
+    // The master strip's own insert effect chain (e.g. a bus compressor + limiter
+    // across the whole mix), processed after every bus feeds into the master.
+    std::vector<AudioEffectDef> masterEffects;
+
     AudioBusGraph graph;  // the routable buses (submixes)
 
     // The effective linear gain of `busName` toward the device, folding in this
