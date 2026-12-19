@@ -725,6 +725,13 @@ int main(int argc, char** argv) {
                 }
                 for (const Input::Key key : playHoldKeys)
                     if (editor->IsPlaying()) Input::Runtime().OnKey(static_cast<i32>(key), true);
+                // Poll connected gamepads once per frame while playing and feed
+                // them into the runtime before the simulation rolls the frame.
+                if (editor->IsPlaying()) {
+                    GamepadSnapshot pads[GamepadSnapshot::kMaxGamepads];
+                    const int n = window->PollGamepads(pads, GamepadSnapshot::kMaxGamepads);
+                    Input::FeedGamepads(pads, n);
+                }
                 editor->TickSimulation(dt.Seconds());
 
                 // Viewport focus for Play: focus on the first play frame; Esc drops

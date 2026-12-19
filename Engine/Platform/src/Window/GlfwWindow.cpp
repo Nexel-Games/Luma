@@ -251,6 +251,50 @@ void GlfwWindow::SetIcon(u32 width, u32 height, const void* rgba8Pixels) {
 
 void* GlfwWindow::NativeHandle() const { return m_window; }
 
+int GlfwWindow::PollGamepads(GamepadSnapshot* out, int maxCount) const {
+    if (out == nullptr || maxCount <= 0) return 0;
+    const int count = maxCount < GamepadSnapshot::kMaxGamepads ? maxCount
+                                                              : GamepadSnapshot::kMaxGamepads;
+    for (int i = 0; i < count; ++i) {
+        GamepadSnapshot& s = out[i];
+        s = GamepadSnapshot{};  // default: disconnected, all zero
+        const int jid = GLFW_JOYSTICK_1 + i;
+        // Only joysticks GLFW recognizes as standard gamepads (have an SDL-style
+        // mapping) are reported; raw joysticks without a mapping are skipped.
+        if (glfwJoystickPresent(jid) != GLFW_TRUE || glfwJoystickIsGamepad(jid) != GLFW_TRUE)
+            continue;
+        GLFWgamepadstate g;
+        if (glfwGetGamepadState(jid, &g) != GLFW_TRUE) continue;
+
+        s.connected = true;
+        auto btn = [&](int b) { return g.buttons[b] == GLFW_PRESS; };
+        s.south = btn(GLFW_GAMEPAD_BUTTON_A);
+        s.east = btn(GLFW_GAMEPAD_BUTTON_B);
+        s.west = btn(GLFW_GAMEPAD_BUTTON_X);
+        s.north = btn(GLFW_GAMEPAD_BUTTON_Y);
+        s.leftShoulder = btn(GLFW_GAMEPAD_BUTTON_LEFT_BUMPER);
+        s.rightShoulder = btn(GLFW_GAMEPAD_BUTTON_RIGHT_BUMPER);
+        s.select = btn(GLFW_GAMEPAD_BUTTON_BACK);
+        s.start = btn(GLFW_GAMEPAD_BUTTON_START);
+        s.leftStickPress = btn(GLFW_GAMEPAD_BUTTON_LEFT_THUMB);
+        s.rightStickPress = btn(GLFW_GAMEPAD_BUTTON_RIGHT_THUMB);
+        s.dpadUp = btn(GLFW_GAMEPAD_BUTTON_DPAD_UP);
+        s.dpadRight = btn(GLFW_GAMEPAD_BUTTON_DPAD_RIGHT);
+        s.dpadDown = btn(GLFW_GAMEPAD_BUTTON_DPAD_DOWN);
+        s.dpadLeft = btn(GLFW_GAMEPAD_BUTTON_DPAD_LEFT);
+
+        // GLFW stick axes are -1..1 with +Y pointing down; flip Y so +Y is up.
+        s.leftStickX = g.axes[GLFW_GAMEPAD_AXIS_LEFT_X];
+        s.leftStickY = -g.axes[GLFW_GAMEPAD_AXIS_LEFT_Y];
+        s.rightStickX = g.axes[GLFW_GAMEPAD_AXIS_RIGHT_X];
+        s.rightStickY = -g.axes[GLFW_GAMEPAD_AXIS_RIGHT_Y];
+        // Triggers rest at -1 and reach +1; remap to 0..1.
+        s.leftTrigger = (g.axes[GLFW_GAMEPAD_AXIS_LEFT_TRIGGER] + 1.0f) * 0.5f;
+        s.rightTrigger = (g.axes[GLFW_GAMEPAD_AXIS_RIGHT_TRIGGER] + 1.0f) * 0.5f;
+    }
+    return count;
+}
+
 f32 GlfwWindow::ContentScale() const {
     if (!m_window) return 1.0f;
     float x = 1.0f, y = 1.0f;

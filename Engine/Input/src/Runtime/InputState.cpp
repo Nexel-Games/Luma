@@ -20,6 +20,10 @@ void InputState::OnMouseMove(f32 x, f32 y) {
 
 void InputState::OnScroll(f32 deltaY) { m_scroll += deltaY; }
 
+void InputState::SetGamepad(i32 pad, const GamepadSnapshot& state) {
+    if (pad >= 0 && pad < kMaxGamepads) m_pads[static_cast<usize>(pad)] = state;
+}
+
 void InputState::NewFrame() {
     m_keyPrev = m_keyDown;
     m_mousePrev = m_mouseDown;
@@ -38,6 +42,7 @@ void InputState::Reset() {
     m_delta = {};
     m_havePos = false;
     m_scroll = 0.0f;
+    m_pads.fill(GamepadSnapshot{});
 }
 
 bool InputState::KeyDown(Key key) const {
@@ -66,9 +71,56 @@ bool InputState::MouseReleased(MouseButton button) const {
     return InButtonRange(b) && !m_mouseDown[static_cast<usize>(b)] && m_mousePrev[static_cast<usize>(b)];
 }
 
+const GamepadSnapshot& InputState::Gamepad(i32 pad) const {
+    static const GamepadSnapshot kRest{};
+    if (pad < 0 || pad >= kMaxGamepads) return kRest;
+    return m_pads[static_cast<usize>(pad)];
+}
+
+bool InputState::GamepadConnected(i32 pad) const { return Gamepad(pad).connected; }
+
+bool InputState::GamepadButtonDown(i32 pad, GamepadButton button) const {
+    const GamepadSnapshot& g = Gamepad(pad);
+    switch (button) {
+        case GamepadButton::South: return g.south;
+        case GamepadButton::East: return g.east;
+        case GamepadButton::West: return g.west;
+        case GamepadButton::North: return g.north;
+        case GamepadButton::LeftShoulder: return g.leftShoulder;
+        case GamepadButton::RightShoulder: return g.rightShoulder;
+        case GamepadButton::Select: return g.select;
+        case GamepadButton::Start: return g.start;
+        case GamepadButton::LeftStickPress: return g.leftStickPress;
+        case GamepadButton::RightStickPress: return g.rightStickPress;
+        case GamepadButton::DPadUp: return g.dpadUp;
+        case GamepadButton::DPadRight: return g.dpadRight;
+        case GamepadButton::DPadDown: return g.dpadDown;
+        case GamepadButton::DPadLeft: return g.dpadLeft;
+        case GamepadButton::Count: break;
+    }
+    return false;
+}
+
+Math::Vec2 InputState::GamepadStick(i32 pad, GamepadAxis stick) const {
+    const GamepadSnapshot& g = Gamepad(pad);
+    if (stick == GamepadAxis::RightStick) return {g.rightStickX, g.rightStickY};
+    return {g.leftStickX, g.leftStickY};
+}
+
+f32 InputState::GamepadTrigger(i32 pad, GamepadAxis trigger) const {
+    const GamepadSnapshot& g = Gamepad(pad);
+    return trigger == GamepadAxis::RightTrigger ? g.rightTrigger : g.leftTrigger;
+}
+
 InputState& Runtime() {
     static InputState state;
     return state;
+}
+
+void FeedGamepads(const GamepadSnapshot* pads, int count) {
+    if (pads == nullptr) return;
+    for (int i = 0; i < count && i < InputState::kMaxGamepads; ++i)
+        Runtime().SetGamepad(i, pads[i]);
 }
 
 }  // namespace Luma::Input

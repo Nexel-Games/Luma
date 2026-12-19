@@ -2,6 +2,7 @@
 
 #include <array>
 
+#include "Luma/Core/Gamepad.h"
 #include "Luma/Core/Types.h"
 #include "Luma/Input/Devices/KeyCodes.h"
 #include "Luma/Math/Math.h"
@@ -34,6 +35,13 @@ public:
     void OnMouseMove(f32 x, f32 y);
     void OnScroll(f32 deltaY);
 
+    // --- Gamepads (polled, not event-driven) ---------------------------------
+    // The host polls connected gamepads once per frame (Window::PollGamepads)
+    // and publishes each slot here; the input scene system reads them into the
+    // gameplay GamepadDevices. `pad` is a player slot in [0, kMaxGamepads).
+    static constexpr i32 kMaxGamepads = GamepadSnapshot::kMaxGamepads;
+    void SetGamepad(i32 pad, const GamepadSnapshot& state);
+
     // Rolls the "pressed/released this frame" edges, computes the mouse delta for
     // the frame, and clears the per-frame scroll. Call once per frame, after the
     // frame's events have been fed and before gameplay reads the state.
@@ -56,6 +64,13 @@ public:
     Math::Vec2 MouseDelta() const { return m_delta; }  // pixels moved this frame
     f32 ScrollDelta() const { return m_scroll; }        // wheel ticks this frame
 
+    // Gamepad reads for the input scene system (out-of-range pad -> rest state).
+    bool GamepadConnected(i32 pad) const;
+    bool GamepadButtonDown(i32 pad, GamepadButton button) const;
+    Math::Vec2 GamepadStick(i32 pad, GamepadAxis stick) const;     // -1..1, +Y up
+    f32 GamepadTrigger(i32 pad, GamepadAxis trigger) const;        // 0..1
+    const GamepadSnapshot& Gamepad(i32 pad) const;
+
 private:
     static bool InKeyRange(i32 key) { return key >= 0 && key < kKeyCount; }
     static bool InButtonRange(i32 b) { return b >= 0 && b < kButtonCount; }
@@ -70,11 +85,18 @@ private:
     Math::Vec2 m_delta{};
     bool m_havePos = false;
     f32 m_scroll = 0.0f;
+
+    std::array<GamepadSnapshot, static_cast<usize>(kMaxGamepads)> m_pads{};
 };
 
 // The process-wide input state for play mode. The host feeds it; built-in and
 // plugin scene systems read it. One instance mirrors the engine's other
 // process-wide registries (Components(), SceneSystems()).
 InputState& Runtime();
+
+// Publishes `count` polled gamepad snapshots (from Window::PollGamepads) into the
+// process-wide Runtime() state. A one-call bridge so the editor and standalone
+// hosts feed controllers identically without duplicating the per-pad loop.
+void FeedGamepads(const GamepadSnapshot* pads, int count);
 
 }  // namespace Luma::Input

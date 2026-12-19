@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "Luma/Core/Event.h"
+#include "Luma/Core/Gamepad.h"
 #include "Luma/Core/Types.h"
 #include "Luma/Platform/Cursor.h"
 
@@ -67,6 +68,18 @@ public:
 
     // Native OS handle (GLFWwindow* today) for interop; nullptr if unavailable.
     virtual void* NativeHandle() const = 0;
+
+    // Polls connected gamepads into `out` (up to `maxCount` slots, indexed by
+    // player slot 0..GamepadSnapshot::kMaxGamepads-1). Unlike keyboard/mouse,
+    // gamepads are not event-driven: the host calls this once per frame while
+    // playing and feeds the result into the input runtime. A slot with no
+    // controller has `connected = false`. Returns the number of slots written.
+    // Default: no gamepad support (returns 0) so non-GLFW backends still link.
+    virtual int PollGamepads(GamepadSnapshot* out, int maxCount) const {
+        (void)out;
+        (void)maxCount;
+        return 0;
+    }
 
     // --- Vulkan surface seam ------------------------------------------------
     // Vulkan types are passed as opaque handles (void*) so no Vulkan header is

@@ -1,6 +1,7 @@
 #include "Luma/Input/Engine/InputSceneSystem.h"
 
 #include "Luma/Input/Core/InputClock.h"
+#include "Luma/Input/Devices/GamepadDevice.h"
 #include "Luma/Input/Devices/KeyboardDevice.h"
 #include "Luma/Input/Runtime/CursorControl.h"
 #include "Luma/Input/Devices/MouseDevice.h"
@@ -21,8 +22,21 @@ void InputSceneSystem::EnsureDevices() {
     auto mouse = std::make_unique<MouseDevice>();
     m_keyboard = keyboard.get();
     m_mouse = mouse.get();
-    m_devices.Register(std::move(keyboard));
-    m_devices.Register(std::move(mouse));
+    m_keyboardId = m_devices.Register(std::move(keyboard));
+    m_mouseId = m_devices.Register(std::move(mouse));
+
+    // One GamepadDevice per supported player slot, created up front so binding
+    // resolution is stable; each starts disconnected and FeedDevices flips it
+    // connected via the DeviceManager (which re-resolves affected instances)
+    // when the host reports a controller in that slot.
+    for (usize i = 0; i < m_gamepads.size(); ++i) {
+        auto pad = std::make_unique<GamepadDevice>("Gamepad " + std::to_string(i + 1));
+        m_gamepads[i].device = pad.get();
+        m_gamepads[i].id = m_devices.Register(std::move(pad));
+        m_gamepads[i].connected = true;  // Register() marks it connected...
+        m_devices.SetConnected(m_gamepads[i].id, false, 0.0);  // ...start detached
+        m_gamepads[i].connected = false;
+    }
 }
 
 void InputSceneSystem::OnPlayBegin(Luma::Scene& scene) {
@@ -56,6 +70,7 @@ void InputSceneSystem::OnPlayBegin(Luma::Scene& scene) {
         ActiveInput().Register(player.playerIndex, player.instance.get(), player.asset.get());
         m_players.push_back(std::move(player));
     }
+    AssignPlayerDevices();
 }
 
 void InputSceneSystem::FeedDevices() {
@@ -76,6 +91,57 @@ void InputSceneSystem::FeedDevices() {
         m_mouse->SetPosition(raw.MousePosition(), now);
         m_mouse->AddDelta(raw.MouseDelta(), now);
         m_mouse->AddScroll(Math::Vec2{0.0f, raw.ScrollDelta()}, now);
+    }
+
+    const InputState& raw = Runtime();
+    for (usize i = 0; i < m_gamepads.size(); ++i) {
+        Pad& pad = m_gamepads[i];
+        if (pad.device == nullptr) continue;
+        const i32 slot = static_cast<i32>(i);
+        const bool connected = raw.GamepadConnected(slot);
+        // Hot-plug: toggle the DeviceManager connection (which resets stuck
+        // controls on unplug and re-resolves bindings on plug/unplug).
+        if (connected != pad.connected) {
+            m_devices.SetConnected(pad.id, connected, now);
+            pad.connected = connected;
+        }
+        if (!connected) continue;
+        for (u8 b = 0; b < static_cast<u8>(GamepadButton::Count); ++b) {
+            const auto button = static_cast<GamepadButton>(b);
+            pad.device->SetButton(button, raw.GamepadButtonDown(slot, button), now);
+        }
+        pad.device->SetStick(GamepadAxis::LeftStick, raw.GamepadStick(slot, GamepadAxis::LeftStick),
+                             now);
+        pad.device->SetStick(GamepadAxis::RightStick,
+                             raw.GamepadStick(slot, GamepadAxis::RightStick), now);
+        pad.device->SetTrigger(GamepadAxis::LeftTrigger,
+                               raw.GamepadTrigger(slot, GamepadAxis::LeftTrigger), now);
+        pad.device->SetTrigger(GamepadAxis::RightTrigger,
+                               raw.GamepadTrigger(slot, GamepadAxis::RightTrigger), now);
+    }
+}
+
+void InputSceneSystem::AssignPlayerDevices() {
+    // One player: read every device (keyboard, mouse, any controller) — zero
+    // config, so a single-player game just works with a pad or the keyboard.
+    if (m_players.size() <= 1) {
+        for (Player& p : m_players)
+            if (p.instance) p.instance->ClearAssignedDevices();
+        return;
+    }
+    // Local multiplayer: pair player N to gamepad N; player 0 also owns the
+    // keyboard and mouse.
+    for (Player& p : m_players) {
+        if (!p.instance) continue;
+        p.instance->ClearAssignedDevices();
+        if (p.playerIndex == 0) {
+            if (m_keyboardId != DeviceId::Invalid) p.instance->AssignDevice(m_keyboardId);
+            if (m_mouseId != DeviceId::Invalid) p.instance->AssignDevice(m_mouseId);
+        }
+        if (p.playerIndex >= 0 && p.playerIndex < static_cast<i32>(m_gamepads.size())) {
+            const Pad& pad = m_gamepads[static_cast<usize>(p.playerIndex)];
+            if (pad.id != DeviceId::Invalid) p.instance->AssignDevice(pad.id);
+        }
     }
 }
 

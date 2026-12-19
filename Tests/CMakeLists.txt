@@ -230,7 +230,8 @@ add_executable(LumaInputTests
     Input/RuntimeTests.cpp
     Input/ContextRebindTests.cpp
     Input/PlayerTests.cpp
-    Input/PlayInputStateTests.cpp)
+    Input/PlayInputStateTests.cpp
+    Input/GamepadTests.cpp)
 target_link_libraries(LumaInputTests PRIVATE Luma::Input Catch2::Catch2WithMain)
 set_target_properties(LumaInputTests PROPERTIES FOLDER "Tests")
 add_test(NAME LumaInputTests COMMAND LumaInputTests)

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <filesystem>
 #include <functional>
 #include <memory>
@@ -10,6 +11,7 @@
 #include "Luma/Input/Asset/InputActionAsset.h"
 #include "Luma/Input/Devices/DeviceManager.h"
 #include "Luma/Input/Runtime/InputInstance.h"
+#include "Luma/Input/Runtime/InputState.h"
 #include "Luma/Scene/ComponentRegistry.h"
 #include "Luma/Scene/SceneSystems.h"
 
@@ -26,6 +28,7 @@ namespace Luma::Input {
 
 class KeyboardDevice;
 class MouseDevice;
+class GamepadDevice;
 
 struct InputSceneSystemServices {
     // Resolves a `.linput` virtual path (InputComponent.inputAsset) to a file.
@@ -45,10 +48,25 @@ private:
     void EnsureDevices();
     void FeedDevices();
 
+    // Assigns each player instance the devices it should read: only meaningful
+    // for local multiplayer (2+ players), where player N reads gamepad N (and
+    // player 0 also the keyboard + mouse). A single player stays unassigned so
+    // it reads every connected device (keyboard, mouse and any controller).
+    void AssignPlayerDevices();
+
     InputSceneSystemServices m_services;
     DeviceManager m_devices;
     KeyboardDevice* m_keyboard = nullptr;
     MouseDevice* m_mouse = nullptr;
+    DeviceId m_keyboardId = DeviceId::Invalid;
+    DeviceId m_mouseId = DeviceId::Invalid;
+
+    struct Pad {
+        GamepadDevice* device = nullptr;
+        DeviceId id = DeviceId::Invalid;
+        bool connected = false;
+    };
+    std::array<Pad, static_cast<usize>(InputState::kMaxGamepads)> m_gamepads{};
 
     struct Player {
         std::shared_ptr<InputActionAsset> asset;

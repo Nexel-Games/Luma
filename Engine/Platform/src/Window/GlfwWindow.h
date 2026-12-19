@@ -37,6 +37,8 @@ public:
     void SetCursorPosition(f32 x, f32 y) override;
     void* NativeHandle() const override;
 
+    int PollGamepads(GamepadSnapshot* out, int maxCount) const override;
+
     std::vector<const char*> RequiredVulkanInstanceExtensions() const override;
     void* CreateVulkanSurface(void* instance) const override;
 

@@ -522,6 +522,13 @@ int main(int argc, char** argv) {
         // only a fallback for player characters that have no input asset authored.
         if (holdKey >= 0) Input::Runtime().OnKey(holdKey, true);
         if (lookDx != 0.0f) { lookAccumX += lookDx; Input::Runtime().OnMouseMove(lookAccumX, 0.0f); }
+        // Poll connected gamepads once per frame and feed them into the runtime
+        // before rolling the frame, so a packaged game is controller-ready.
+        {
+            GamepadSnapshot pads[GamepadSnapshot::kMaxGamepads];
+            const int n = window->PollGamepads(pads, GamepadSnapshot::kMaxGamepads);
+            Input::FeedGamepads(pads, n);
+        }
         Input::Runtime().NewFrame();
         if (Scene* play = sceneRunner.PlayScene()) {
             const Input::KeyActionMap& keymap = Input::KeyActionMap::Default();
