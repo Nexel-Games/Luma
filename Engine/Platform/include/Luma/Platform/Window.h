@@ -36,13 +36,24 @@ public:
 
     virtual void SetEventCallback(EventCallback callback) = 0;
 
+    // Logical window size in points (screen coordinates). UI is laid out in
+    // these units; mouse events arrive in the same space.
     virtual u32 Width() const = 0;
     virtual u32 Height() const = 0;
 
+    // Physical framebuffer size in pixels. On a DPI-aware hi-DPI window this is
+    // the logical size times the content scale; it equals the logical size on
+    // standard-DPI displays or when the backend can't distinguish them. The
+    // swapchain and the UI pass render at this resolution. Defaults to the
+    // logical size so headless/mocks stay 1:1.
+    virtual u32 FramebufferWidth() const { return Width(); }
+    virtual u32 FramebufferHeight() const { return Height(); }
+
     // Per-monitor content scale (DPI factor). 1.0 on standard 96 DPI displays;
-    // ~1.5 / 2.0 / 2.5 on hi-DPI displays. The Slate UI multiplies its design
-    // sizes by this value so the product stays crisp on any monitor. Returns
-    // 1.0 if the backend can't query it (e.g. headless / unknown platform).
+    // ~1.5 / 2.0 / 2.5 on hi-DPI displays. With a DPI-aware window this equals
+    // FramebufferWidth()/Width(); the Slate UI uses the physical/logical ratio
+    // as its device pixel ratio so text stays crisp while layout is in points.
+    // Returns 1.0 if the backend can't query it (e.g. headless / unknown).
     virtual f32 ContentScale() const = 0;
 
     // Input focus / minimized state (frame pacing throttles background windows).

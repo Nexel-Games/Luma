@@ -63,8 +63,17 @@ private:
     // The vertical fader control. Maps gainDb in [kMinFaderDb..kMaxFaderDb]; drag
     // to set, right-click to reset to 0 dB. Returns true if the value changed.
     bool Fader(Slate::Context& ui, u64 id, const Slate::Rect& track, f32& gainDb);
-    // The VU meter column (peak linear 0..1), with a decaying peak-hold tick.
+    // The VU meter column (peak linear 0..1): green→amber→red bar with a
+    // peak-hold tick and a latching clip LED above it.
     void Meter(Slate::Context& ui, const Slate::Rect& column, const std::string& busName);
+    // The dB scale ruler drawn between the fader and the meter.
+    void DrawScale(Slate::Context& ui, const Slate::Rect& col);
+    // Horizontal pan control with a centre detent; drag to set, right-click to
+    // centre. Writes through Api::SetBusPan.
+    void DrawPan(Slate::Context& ui, const Slate::Rect& row, const std::string& busName, f32 pan);
+    // A lit latch button (mute/solo) with an LED dot and glow; returns true on click.
+    bool LatchButton(Slate::Context& ui, const Slate::Rect& r, const char* label, bool active,
+                     Slate::Color onCol);
     void DrawToolbar(Slate::Context& ui, const Slate::Rect& bar);
     // The docked FX rack for the currently selected strip: the effect insert
     // chain with add/remove/reorder/bypass, wet/dry, and per-parameter controls.
@@ -89,6 +98,9 @@ private:
 
     // Decaying peak-hold per bus (name -> held linear peak), for the meter tick.
     std::unordered_map<std::string, f32> m_peakHold;
+    // Clip latch per bus (name -> seconds remaining): lit when the level reached
+    // 0 dBFS, decays so a transient clip stays visible for a moment.
+    std::unordered_map<std::string, f32> m_clipHold;
     f64 m_lastTime = 0.0;
 
     // FX rack: the strip whose effect chain is open ("" = rack hidden), its

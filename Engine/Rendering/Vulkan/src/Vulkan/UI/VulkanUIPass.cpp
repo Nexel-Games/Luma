@@ -315,13 +315,18 @@ void VulkanUIPass::Record(VkCommandBuffer cmd, u32 frame,
 
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_pipeline);
 
+    // The projection maps logical points -> NDC using the logical display size;
+    // the viewport then stretches NDC across the physical framebuffer (logical
+    // * pixelScale), so logical-space geometry scales up crisply on hi-DPI.
+    const f32 ps = data.pixelScale > 0.0f ? data.pixelScale : 1.0f;
+
     UIPushConstants push{{data.displayWidth, data.displayHeight}};
     vkCmdPushConstants(cmd, m_pipelineLayout, VK_SHADER_STAGE_VERTEX_BIT, 0,
                        sizeof(push), &push);
 
     VkViewport viewport{};
-    viewport.width = data.displayWidth;
-    viewport.height = data.displayHeight;
+    viewport.width = data.displayWidth * ps;
+    viewport.height = data.displayHeight * ps;
     viewport.minDepth = 0.0f;
     viewport.maxDepth = 1.0f;
     vkCmdSetViewport(cmd, 0, 1, &viewport);
@@ -333,13 +338,14 @@ void VulkanUIPass::Record(VkCommandBuffer cmd, u32 frame,
     for (u32 i = 0; i < data.commandCount; ++i) {
         const UIDrawCommand& c = data.commands[i];
 
+        // Clip rects are in logical points too; scale to physical framebuffer px.
         VkRect2D scissor{};
-        i32 x = static_cast<i32>(c.clipX);
-        i32 y = static_cast<i32>(c.clipY);
+        i32 x = static_cast<i32>(c.clipX * ps);
+        i32 y = static_cast<i32>(c.clipY * ps);
         scissor.offset.x = std::max(0, x);
         scissor.offset.y = std::max(0, y);
-        scissor.extent.width = static_cast<u32>(std::max(0.0f, c.clipW));
-        scissor.extent.height = static_cast<u32>(std::max(0.0f, c.clipH));
+        scissor.extent.width = static_cast<u32>(std::max(0.0f, c.clipW * ps));
+        scissor.extent.height = static_cast<u32>(std::max(0.0f, c.clipH * ps));
         vkCmdSetScissor(cmd, 0, 1, &scissor);
 
         TextureHandle handle = c.texture ? c.texture : m_whiteTexture;

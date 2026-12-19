@@ -14,7 +14,7 @@ namespace Luma::Slate {
 // (texture, clip rect); a new command starts when either changes.
 class DrawList {
 public:
-    void Begin(f32 displayWidth, f32 displayHeight);
+    void Begin(f32 displayWidth, f32 displayHeight, f32 pixelScale = 1.0f);
 
     // Anti-aliased edges (ImGui-style 1px alpha fringe) for polygons, rounded
     // rects, circles, rounded outlines and diagonal lines; curves also get
@@ -108,6 +108,7 @@ private:
     bool m_antiAliased = false;
     f32 m_displayWidth = 0.0f;
     f32 m_displayHeight = 0.0f;
+    f32 m_pixelScale = 1.0f;
     UIDrawData m_data;
 };
 

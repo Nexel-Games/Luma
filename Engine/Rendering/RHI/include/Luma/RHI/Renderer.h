@@ -73,6 +73,11 @@ struct UIDrawData {
     u32 commandCount = 0;
     f32 displayWidth = 0.0f;
     f32 displayHeight = 0.0f;
+    // Device pixel ratio (physical framebuffer px / logical point). Geometry in
+    // `vertices`/`commands` is in logical points; the backend scales the
+    // viewport and scissor rects by this so the UI fills the physical
+    // framebuffer and renders crisp on hi-DPI displays. 1.0 = no scaling.
+    f32 pixelScale = 1.0f;
 };
 
 // --- 3D scene view (rendered into an offscreen target for the viewport) -----

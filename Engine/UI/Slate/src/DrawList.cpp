@@ -76,7 +76,7 @@ namespace {
 constexpr f32 kPi = 3.14159265358979323846f;
 }  // namespace
 
-void DrawList::Begin(f32 displayWidth, f32 displayHeight) {
+void DrawList::Begin(f32 displayWidth, f32 displayHeight, f32 pixelScale) {
     m_vertices.clear();
     m_indices.clear();
     m_commands.clear();
@@ -84,6 +84,7 @@ void DrawList::Begin(f32 displayWidth, f32 displayHeight) {
     m_breakBatch = false;
     m_displayWidth = displayWidth;
     m_displayHeight = displayHeight;
+    m_pixelScale = pixelScale > 0.0f ? pixelScale : 1.0f;
 }
 
 Rect DrawList::CurrentClip() const {
@@ -447,6 +448,7 @@ const UIDrawData& DrawList::Build() {
     m_data.commandCount = static_cast<u32>(m_commands.size());
     m_data.displayWidth = m_displayWidth;
     m_data.displayHeight = m_displayHeight;
+    m_data.pixelScale = m_pixelScale;
     return m_data;
 }
 

@@ -405,7 +405,19 @@ int main(int argc, char** argv) {
     type.displaySize = 38.0f;   // increased from 36.0f
     ui.SetClipboardHandlers([&window] { return window->GetClipboardText(); },
                             [&window](const std::string& text) { window->SetClipboardText(text); });
-    if (!ui.Init(*renderer, type, window->ContentScale())) {
+    // UI device pixel ratio: the monitor's content scale (1.0 at 96 DPI, ~1.5 at
+    // 150%). The whole UI is authored in LOGICAL points (window px / uiScale) and
+    // rendered at `uiScale` density, so it honors the monitor scale and stays
+    // crisp. Clamped to >= 1 (we never shrink below the design size). Captured
+    // once here (fonts bake at this density); a later monitor-DPI change needs a
+    // re-init to pick up a new value.
+    const f32 uiScale = std::max(1.0f, window->ContentScale());
+    LUMA_LOG_INFO("Editor",
+                  "UI scale {} (window {}x{}, framebuffer {}x{}, content scale {})",
+                  uiScale, window->Width(), window->Height(),
+                  window->FramebufferWidth(), window->FramebufferHeight(),
+                  window->ContentScale());
+    if (!ui.Init(*renderer, type, uiScale)) {
         // Without a font every label is empty and layout breaks: stop here
         // with a clear message rather than running a broken UI.
         LUMA_LOG_ERROR("Editor", "failed to load the UI fonts ({}, {})", bodyFont, monoFont);
@@ -750,7 +762,10 @@ int main(int argc, char** argv) {
                     // project's render scale (Rendering Quality page). Aspect
                     // still matches vp.
                     const auto& rendering = editor->GraphicsSettings().rendering;
-                    const f32 dpi = window->ContentScale();
+                    // vp is in logical points; the viewport is composited at
+                    // uiScale density, so render the 3D view to match (times the
+                    // project's render-scale quality multiplier).
+                    const f32 dpi = uiScale;
                     const u32 viewW = ScaledViewportExtent(vp.w, dpi, rendering.renderScale, 3840u);
                     const u32 viewH = ScaledViewportExtent(vp.h, dpi, rendering.renderScale, 2160u);
 
@@ -891,11 +906,11 @@ int main(int argc, char** argv) {
         // While the editor is still loading, every click is refused (with the
         // system alert) instead of reaching half-initialised UI.
         ui.SetInputLocked(editorMode && splashTime < kSplashDuration);
-        ui.BeginFrame(static_cast<f32>(window->Width()),
-                      static_cast<f32>(window->Height()), dt);
-
-        f32 w = static_cast<f32>(window->Width());
-        f32 h = static_cast<f32>(window->Height());
+        // Lay out in logical points (physical window px / uiScale). The Slate
+        // backend scales the viewport back up by uiScale to fill the framebuffer.
+        const f32 w = static_cast<f32>(window->Width()) / uiScale;
+        const f32 h = static_cast<f32>(window->Height()) / uiScale;
+        ui.BeginFrame(w, h, dt);
 
         if (editorMode) {
             if (splashTime < kSplashDuration) {
@@ -932,7 +947,8 @@ int main(int argc, char** argv) {
         // when the drag ends, unlock and put the cursor back where it began.
         if (auto restore = ui.TakePointerRestore()) {
             window->SetPointerLocked(false);
-            window->SetCursorPosition(restore->x, restore->y);
+            // restore->x/y are logical (Slate space); the window wants physical px.
+            window->SetCursorPosition(restore->x * uiScale, restore->y * uiScale);
             ui.WarpMouse(restore->x, restore->y);
             g_gameMouseCaptured = false;
         } else {

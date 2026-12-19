@@ -15,9 +15,15 @@ namespace Luma::Slate {
 // alpha) through the RHI.
 class Font {
 public:
-    // Loads `ttfPath` at `pixelHeight`, uploading the atlas via `renderer`.
+    // Loads `ttfPath` at logical `pixelHeight`, uploading the atlas via
+    // `renderer`. `renderScale` is the physical/logical pixel ratio (device
+    // pixel ratio): the glyph atlas is rasterized at `pixelHeight * renderScale`
+    // so it stays crisp on hi-DPI displays, while every reported metric
+    // (Measure, LineHeight, Ascent) and emitted geometry (Layout) is in LOGICAL
+    // units. The UI is laid out in logical points and the backend upscales the
+    // whole draw by `renderScale`, so layout is DPI-independent and text sharp.
     bool LoadFromFile(Renderer& renderer, const std::string& ttfPath,
-                      f32 pixelHeight);
+                      f32 pixelHeight, f32 renderScale = 1.0f);
 
     bool Valid() const { return m_atlas != 0; }
     TextureHandle Atlas() const { return m_atlas; }
@@ -37,9 +43,10 @@ private:
     TextureHandle m_atlas = 0;
     u32 m_atlasWidth = 0;
     u32 m_atlasHeight = 0;
-    f32 m_pixelHeight = 0.0f;
-    f32 m_lineHeight = 0.0f;
-    f32 m_ascent = 0.0f;
+    f32 m_pixelHeight = 0.0f;   // logical point size requested
+    f32 m_renderScale = 1.0f;   // atlas density = m_pixelHeight * m_renderScale
+    f32 m_lineHeight = 0.0f;    // logical
+    f32 m_ascent = 0.0f;        // logical
 
     // stbtt_bakedchar for Latin-1 32..255 (ASCII plus symbols such as the
     // degree sign), stored as raw floats/shorts. Text is UTF-8; codepoints

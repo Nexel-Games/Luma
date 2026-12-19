@@ -39,17 +39,19 @@ bool Context::Init(Renderer& renderer, const std::string& fontPath,
     const std::string& mediumPath =
         mediumFontPath.empty() ? uiPath : mediumFontPath;
     const std::string& monoPath = monoFontPath.empty() ? fontPath : monoFontPath;
+    // Sizes are LOGICAL points; `s` is the device pixel ratio used only as the
+    // atlas density (Font keeps metrics logical). Widgets lay out in points.
     const f32 s = m_dpiScale;
-    bool ok = m_font.LoadFromFile(renderer, fontPath, baseSize * s);
-    ok = m_titleFont.LoadFromFile(renderer, titlePath, titleSize * s) && ok;
-    ok = m_uiFont.LoadFromFile(renderer, uiPath, uiSize * s) && ok;
-    ok = m_mediumFont.LoadFromFile(renderer, mediumPath, mediumSize * s) && ok;
-    ok = m_monoFont.LoadFromFile(renderer, monoPath, monoSize * s) && ok;
+    bool ok = m_font.LoadFromFile(renderer, fontPath, baseSize, s);
+    ok = m_titleFont.LoadFromFile(renderer, titlePath, titleSize, s) && ok;
+    ok = m_uiFont.LoadFromFile(renderer, uiPath, uiSize, s) && ok;
+    ok = m_mediumFont.LoadFromFile(renderer, mediumPath, mediumSize, s) && ok;
+    ok = m_monoFont.LoadFromFile(renderer, monoPath, monoSize, s) && ok;
     // Small muted label font (menu section headers) — 12px, regular weight.
-    ok = m_smallFont.LoadFromFile(renderer, fontPath, 12.0f * s) && ok;
+    ok = m_smallFont.LoadFromFile(renderer, fontPath, 12.0f, s) && ok;
     const Typography scale{};
-    ok = m_subtitleFont.LoadFromFile(renderer, uiPath, scale.subtitleSize * s) && ok;
-    ok = m_headlineFont.LoadFromFile(renderer, titlePath, scale.headlineSize * s) && ok;
+    ok = m_subtitleFont.LoadFromFile(renderer, uiPath, scale.subtitleSize, s) && ok;
+    ok = m_headlineFont.LoadFromFile(renderer, titlePath, scale.headlineSize, s) && ok;
     return ok;
 }
 
@@ -68,20 +70,22 @@ bool Context::Init(Renderer& renderer, const Typography& type, f32 dpiScale) {
     const std::string& mono = type.mono.empty() ? reg : type.mono;
 
     // Map design roles to Slate's internal font slots. Sizes come from the
-    // typography scale so the whole product stays consistent. Bake at
-    // pixelSize * dpiScale so glyphs stay crisp on hi-DPI displays.
+    // typography scale (LOGICAL points) so the whole product stays consistent.
+    // `s` is the device pixel ratio, passed as the atlas density only: glyphs
+    // bake at pixelSize * dpr for crisp hi-DPI while Font reports logical
+    // metrics, so layout is resolution-independent.
     const f32 s = m_dpiScale;
-    bool ok = m_font.LoadFromFile(renderer, reg, type.bodySize * s);
-    ok = m_mediumFont.LoadFromFile(renderer, med, type.captionSize * s) && ok;
-    ok = m_uiFont.LoadFromFile(renderer, sb, type.headingSize * s) && ok;
-    ok = m_titleFont.LoadFromFile(renderer, bd, type.titleSize * s) && ok;
+    bool ok = m_font.LoadFromFile(renderer, reg, type.bodySize, s);
+    ok = m_mediumFont.LoadFromFile(renderer, med, type.captionSize, s) && ok;
+    ok = m_uiFont.LoadFromFile(renderer, sb, type.headingSize, s) && ok;
+    ok = m_titleFont.LoadFromFile(renderer, bd, type.titleSize, s) && ok;
     ok = m_subtitleFont.LoadFromFile(renderer, type.subtitleFont.empty() ? sb : type.subtitleFont,
-                                     type.subtitleSize * s) && ok;
+                                     type.subtitleSize, s) && ok;
     ok = m_headlineFont.LoadFromFile(renderer, type.headlineFont.empty() ? bd : type.headlineFont,
-                                     type.headlineSize * s) && ok;
-    ok = m_monoFont.LoadFromFile(renderer, mono, type.captionSize * s) && ok;
+                                     type.headlineSize, s) && ok;
+    ok = m_monoFont.LoadFromFile(renderer, mono, type.captionSize, s) && ok;
     // Small muted label font (menu section headers) — 12px, regular weight.
-    ok = m_smallFont.LoadFromFile(renderer, reg, 12.0f * s) && ok;
+    ok = m_smallFont.LoadFromFile(renderer, reg, 12.0f, s) && ok;
     return ok;
 }
 
@@ -94,7 +98,11 @@ u64 Context::ID(std::string_view s) {
     return hash ? hash : 1;
 }
 
-void Context::OnMouseMove(f32 x, f32 y) { m_mouse = {x, y}; }
+void Context::OnMouseMove(f32 x, f32 y) {
+    // Events arrive in physical window pixels; the UI lives in logical points.
+    const f32 inv = m_dpiScale > 0.0f ? 1.0f / m_dpiScale : 1.0f;
+    m_mouse = {x * inv, y * inv};
+}
 
 void Context::OnMouseButton(int button, bool down) {
     if (button < 0 || button > 2) return;
@@ -183,7 +191,9 @@ void Context::BeginFrame(f32 displayWidth, f32 displayHeight, f32 dt) {
     m_focusSeen = false;
     m_mouseDelta = {m_mouse.x - m_prevMouse.x, m_mouse.y - m_prevMouse.y};
     m_prevMouse = m_mouse;
-    m_draw.Begin(displayWidth, displayHeight);
+    // Lay out in logical points; hand the device pixel ratio to the draw list so
+    // the backend upscales the viewport/scissors to the physical framebuffer.
+    m_draw.Begin(displayWidth, displayHeight, m_dpiScale);
     ++m_frame;
     // A spin box that stopped being drawn mid-press (panel closed) ends its
     // scrub: release the pointer lock and the mouse capture.
@@ -1550,6 +1560,9 @@ int Context::Dropdown(u64 id, const Rect& rect,
     f32 totalH = items.empty() ? 0.0f
                                 : itemH * static_cast<f32>(items.size());
     Rect popupRect{rect.x, rect.Bottom() + 1.0f, rect.w, totalH};
+    // Flip above the field if the list would run off the bottom of the display.
+    if (popupRect.Bottom() > m_displayH)
+        popupRect.y = std::max(0.0f, rect.y - totalH - 1.0f);
 
     if (m_active == id && m_mouseReleased[0]) {
         if (hovered) {
@@ -1587,6 +1600,12 @@ int Context::Dropdown(u64 id, const Rect& rect,
     // Open: list overlay below the field.
     int clicked = -1;
     if (m_openPopup == id && !items.empty()) {
+        // Draw above enclosing panel clips (e.g. a scrolling rack) and above
+        // any widgets recorded later: absolute clip while recording, then lift
+        // the command range to the front at EndFrame. Mirrors MenuPopup.
+        m_draw.BreakBatch();
+        m_popupCmdBegin = m_draw.CommandCount();
+        m_draw.PushClipAbsolute({0.0f, 0.0f, m_displayW, m_displayH});
         Rect list = popupRect;
         m_draw.AddRectShadow(list, m_theme.radius.md, 0.35f, 8.0f);
         m_draw.AddRectFilledRounded(list, m_theme.surface4,
@@ -1615,6 +1634,10 @@ int Context::Dropdown(u64 id, const Rect& rect,
                            items[i], itemColor);
         }
         if (clicked >= 0) current = clicked;
+        m_draw.PopClip();
+        m_popupCmdEnd = m_draw.CommandCount();
+        m_draw.BreakBatch();
+        m_popupLift = true;
     }
     return current;
 }

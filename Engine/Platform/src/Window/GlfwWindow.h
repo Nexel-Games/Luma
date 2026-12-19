@@ -26,6 +26,8 @@ public:
 
     u32 Width() const override { return m_data.width; }
     u32 Height() const override { return m_data.height; }
+    u32 FramebufferWidth() const override;
+    u32 FramebufferHeight() const override;
     f32 ContentScale() const override;
     bool IsFocused() const override;
     bool IsMinimized() const override;

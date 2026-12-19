@@ -1,5 +1,22 @@
 #include "GlfwWindow.h"
 
+#ifdef _WIN32
+// Declare DPI awareness before any window exists so the framebuffer is sized in
+// physical pixels on hi-DPI monitors. Keep windows.h lean and keep its min/max
+// macros out of the way of the C++ standard library / GLFW.
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  include <windows.h>
+#  ifndef DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
+#    define DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 \
+         (reinterpret_cast<DPI_AWARENESS_CONTEXT>(-4))
+#  endif
+#endif
+
 // Pull in Vulkan types via GLFW so surface creation is available. This keeps the
 // only Vulkan dependency of Luma::Platform confined to this translation unit.
 #define GLFW_INCLUDE_VULKAN
@@ -14,6 +31,23 @@ namespace {
 
 // Refcount so multiple windows share one glfwInit/glfwTerminate.
 int g_glfwWindowCount = 0;
+
+#ifdef _WIN32
+// Make the process per-monitor DPI aware (V2) before GLFW creates any window, so
+// glfwGetFramebufferSize / the Vulkan surface report physical pixels and the UI
+// scales crisply with the monitor's scale setting. Done through user32 directly
+// (resolved at runtime) rather than relying on GLFW's build-time default, which
+// in this build leaves the process DPI-unaware. Falls back to system-DPI aware.
+void EnablePerMonitorDpiAwareness() {
+    if (HMODULE user32 = ::GetModuleHandleW(L"user32.dll")) {
+        using SetCtxFn = BOOL(WINAPI*)(DPI_AWARENESS_CONTEXT);
+        auto setCtx = reinterpret_cast<SetCtxFn>(
+            ::GetProcAddress(user32, "SetProcessDpiAwarenessContext"));
+        if (setCtx && setCtx(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)) return;
+    }
+    ::SetProcessDPIAware();  // Vista+ fallback: system-DPI aware.
+}
+#endif
 
 void GlfwErrorCallback(int code, const char* description) {
     LUMA_LOG_ERROR("GLFW", "error {}: {}", code, description ? description : "");
@@ -35,6 +69,9 @@ GlfwWindow::GlfwWindow(const WindowProps& props) {
     m_data.height = props.height;
 
     if (g_glfwWindowCount == 0) {
+#ifdef _WIN32
+        EnablePerMonitorDpiAwareness();
+#endif
         glfwSetErrorCallback(&GlfwErrorCallback);
         if (!glfwInit()) {
             LUMA_ASSERT(false, "glfwInit failed");
@@ -250,6 +287,20 @@ void GlfwWindow::SetIcon(u32 width, u32 height, const void* rgba8Pixels) {
 }
 
 void* GlfwWindow::NativeHandle() const { return m_window; }
+
+u32 GlfwWindow::FramebufferWidth() const {
+    if (!m_window) return m_data.width;
+    int w = 0, h = 0;
+    glfwGetFramebufferSize(m_window, &w, &h);
+    return w > 0 ? static_cast<u32>(w) : m_data.width;
+}
+
+u32 GlfwWindow::FramebufferHeight() const {
+    if (!m_window) return m_data.height;
+    int w = 0, h = 0;
+    glfwGetFramebufferSize(m_window, &w, &h);
+    return h > 0 ? static_cast<u32>(h) : m_data.height;
+}
 
 f32 GlfwWindow::ContentScale() const {
     if (!m_window) return 1.0f;
