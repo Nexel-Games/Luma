@@ -77,6 +77,7 @@ add_executable(LumaTests
     Terrain/TerrainDataTests.cpp
     Terrain/TerrainPartitionTests.cpp
     Navigation/NavigationServiceTests.cpp
+    Navigation/NavmeshTests.cpp
     Slate/ThemeTests.cpp
     Slate/DrawListTests.cpp
     Slate/IconTests.cpp

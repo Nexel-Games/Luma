@@ -56,10 +56,25 @@ struct DebugCell {
     int z = 0;
 };
 
-// A deterministic, thread-safe navigation data set.  It owns no Scene state: callers
-// supply build geometry (currently bounds plus obstacle volumes) and may rebuild it as
-// collision extraction becomes available.  A* supplies real obstacle-aware paths rather
-// than direct target movement.
+// One convex polygon of the generated navigation mesh (a merged rectangle of
+// walkable cells). Corners are in world space, CCW on the X/Z plane; used by the
+// editor to visualize the navmesh and by tooling/tests to inspect the result.
+struct DebugPoly {
+    std::vector<Math::Vec3> corners;
+    Math::Vec3 center{};
+    int id = -1;
+};
+
+// A deterministic, thread-safe navigation data set. It owns no Scene state:
+// callers supply build geometry (bounds, a walkable-surface sampler and obstacle
+// volumes) and may rebuild it as collision extraction becomes available.
+//
+// Build pipeline: the walkable surface is rasterized into a cell grid (kept for
+// the editor overlay and point queries), then merged into a convex-polygon
+// navigation mesh — maximal rectangles of connected, near-coplanar cells joined
+// by shared-edge portals. FindPath runs A* over the polygon graph and then
+// string-pulls the corridor with a funnel, so paths cut straight across open
+// polygons and hug corners instead of stepping cell-to-cell like a grid.
 class NavigationService {
 public:
     bool Rebuild(const BuildSettings& settings);
@@ -76,12 +91,35 @@ public:
     std::vector<DebugCell> DebugCells() const;
     float CellSize() const noexcept { return m_cellSize; }
 
+    // The convex polygons of the generated navmesh (empty before a build).
+    std::vector<DebugPoly> DebugPolys() const;
+    std::size_t PolygonCount() const noexcept { return m_polys.size(); }
+
 private:
     bool IsWalkable(int x, int z) const noexcept;
     int Index(int x, int z) const noexcept;
     Math::Vec3 CellCenter(int x, int z) const noexcept;
     bool ToCell(Math::Vec3 point, int& x, int& z) const noexcept;
     bool NearestWalkable(Math::Vec3 point, int& x, int& z) const;
+
+    // --- Polygon navmesh (built from the walkable grid) ---------------------
+    struct Poly {
+        int x0 = 0, z0 = 0, x1 = 0, z1 = 0;  // inclusive cell range (a rectangle)
+        float height = 0.0f;                  // representative surface height
+        Math::Vec3 center{};
+    };
+    struct Edge {
+        int to = -1;            // destination polygon index
+        Math::Vec3 a{}, b{};    // shared portal segment endpoints (world, X/Z)
+        float cost = 0.0f;      // precomputed center-to-center (or link) cost
+        bool isLink = false;    // off-mesh link (no portal; a/b are the link ends)
+    };
+
+    void BuildPolygons();
+    void BuildLinks(const std::vector<BuildSettings::Link>& links);
+    int PolyAt(Math::Vec3 point) const;          // containing polygon, else -1
+    int NearestPoly(Math::Vec3 point) const;     // containing, else closest center
+    float PolyHeightAt(int poly, Math::Vec3 point) const;
 
     Bounds m_bounds{};
     float m_cellSize = 50.0f;
@@ -92,8 +130,10 @@ private:
     unsigned int m_revision = 0;
     std::vector<unsigned char> m_walkable;
     std::vector<float> m_cellHeights;
-    struct LinkEdge { int destination = -1; float cost = 0.0f; };
-    std::vector<std::vector<LinkEdge>> m_linkEdges;
+
+    std::vector<Poly> m_polys;
+    std::vector<std::vector<Edge>> m_polyEdges;   // adjacency per polygon
+    std::vector<int> m_cellPoly;                  // cell index -> polygon id (-1 none)
 };
 
 // Per-world owner for generated navigation data.  Scene owns this object rather
