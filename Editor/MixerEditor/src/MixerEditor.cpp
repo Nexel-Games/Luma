@@ -4,6 +4,9 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <unordered_map>
+#include <utility>
+#include <vector>
 
 #include "Luma/Audio/AudioApi.h"
 #include "Luma/Audio/AudioEffect.h"
@@ -23,9 +26,15 @@ namespace {
 constexpr f32 kStripWidth = 150.0f;
 constexpr f32 kStripGap = 12.0f;
 constexpr f32 kToolbarH = 48.0f;
+constexpr f32 kTabBarH = 36.0f;
 constexpr f32 kRackPad = 16.0f;
 constexpr f32 kStripRadius = 10.0f;
 constexpr f32 kPad = 10.0f;
+
+// The workspace tabs across the top, matching the target console layout.
+const char* const kTabNames[] = {"Mixer",      "Buses",     "Routing",    "Effects Chains",
+                                 "Automation", "Snapshots", "Monitoring", "Video Sync"};
+constexpr int kTabCount = 8;
 
 // --- Meter / scale colours ---------------------------------------------------
 const Color kMeterGreen = Color::RGB(66, 206, 110);
@@ -167,9 +176,86 @@ void MixerEditor::Draw(Slate::Context& ui, const Rect& area) {
     const Rect bar{area.x, area.y, area.w, kToolbarH};
     DrawToolbar(ui, bar);
 
-    // Content area below the toolbar. When a strip's FX chain is open, dock a
-    // rack panel on the right and shrink the strip rack to fit beside it.
-    const Rect content{area.x, area.y + kToolbarH, area.w, area.h - kToolbarH};
+    const Rect tabBar{area.x, bar.Bottom(), area.w, kTabBarH};
+    DrawTabBar(ui, tabBar);
+
+    const Rect body{area.x, tabBar.Bottom(), area.w, area.h - kToolbarH - kTabBarH};
+
+    // Faint brand watermark bottom-right ("LUMA MIXER").
+    if (m_services.watermarkFont) {
+        const Color faint = th.text.WithAlpha(14);
+        ui.drawList().AddText(*m_services.watermarkFont,
+                              {area.x + area.w - 158.0f, area.y + area.h - 30.0f},
+                              "LUMA MIXER", faint);
+    }
+
+    switch (m_activeTab) {
+        case 0: DrawMixerTab(ui, body); break;
+        case 1: DrawBusesTab(ui, body); break;
+        case 2: DrawRoutingTab(ui, body); break;
+        case 3: DrawEffectsChainsTab(ui, body); break;
+        case 4:
+            DrawPlaceholderTab(ui, body, "Automation",
+                               "Record and draw mixer-parameter automation against the timeline.",
+                               {"Write / Touch / Latch / Read automation modes",
+                                "Per-parameter lanes for faders, pan, sends and every effect knob",
+                                "Curve editing with tangents, snapping and the transport playhead",
+                                "Needs: the transport / timeline engine (Phase 6)"});
+            break;
+        case 5:
+            DrawPlaceholderTab(ui, body, "Snapshots",
+                               "Capture and recall whole-mixer states for A/B and scene changes.",
+                               {"Store faders, pan, mute/solo, routing and every effect setting",
+                                "Recall instantly or morph between snapshots over a time",
+                                "Per-scene mix snapshots driven by the sequencer",
+                                "Needs: a snapshot store on the mixer asset"});
+            break;
+        case 6: DrawMonitoringTab(ui, body); break;
+        case 7:
+            DrawPlaceholderTab(ui, body, "Video Sync",
+                               "Lock the mix transport to a reference video for scoring to picture.",
+                               {"Load a reference movie and scrub audio against frames",
+                                "SMPTE timecode, frame-rate selection and a transport",
+                                "Spot effects and automation to exact frames",
+                                "Needs: video decode + the transport engine (Phase 6)"});
+            break;
+        default: DrawMixerTab(ui, body); break;
+    }
+}
+
+void MixerEditor::DrawTabBar(Slate::Context& ui, const Rect& bar) {
+    const Slate::Theme& th = ui.theme();
+    ui.GradientRect(bar, Slate::Darken(th.surface1, 0.04f), Slate::Darken(th.surface1, 0.14f));
+    ui.drawList().AddLine({bar.x, bar.Bottom() - 0.5f}, {bar.Right(), bar.Bottom() - 0.5f},
+                          th.outline.WithAlpha(150), 1.0f);
+
+    f32 x = bar.x + 10.0f;
+    const Slate::Font& font = ui.font();
+    for (int i = 0; i < kTabCount; ++i) {
+        const f32 w = font.Measure(kTabNames[i]).x + 28.0f;
+        const Rect tab{x, bar.y + 4.0f, w, bar.h - 4.0f};
+        const bool active = m_activeTab == i;
+        const bool hovered = tab.Contains(ui.mouse());
+        if (active) {
+            ui.GradientRect(tab, Slate::Lighten(th.surface3, 0.04f), th.surface2);
+            // Accent underline for the active tab.
+            ui.drawList().AddRectFilled({tab.x + 6.0f, tab.Bottom() - 2.5f, tab.w - 12.0f, 2.5f},
+                                        th.accent);
+        } else if (hovered) {
+            ui.PanelRounded({tab.x, tab.y + 3.0f, tab.w, tab.h - 3.0f}, th.surface2.WithAlpha(120),
+                            5.0f);
+        }
+        ui.LabelIn(tab, kTabNames[i], active ? th.text : th.textDim, Align::Center);
+        if (hovered && ui.mouseReleased(0)) m_activeTab = i;
+        x += w + 2.0f;
+    }
+}
+
+void MixerEditor::DrawMixerTab(Slate::Context& ui, const Rect& content) {
+    const Slate::Theme& th = ui.theme();
+
+    // When a strip's FX chain is open, dock a rack panel on the right and shrink
+    // the strip rack to fit beside it.
     const bool fxOpen = !m_selectedStrip.empty() &&
                         (m_selectedStrip == Audio::kMasterBusName ||
                          m_mixer.graph.Find(m_selectedStrip) != nullptr);
@@ -179,14 +265,6 @@ void MixerEditor::Draw(Slate::Context& ui, const Rect& area) {
     ui.Panel(rack, Slate::Darken(th.surface0, 0.18f));
     ui.GradientRect({rack.x, rack.y, rack.w, 16.0f}, Color::RGBA(0, 0, 0, 90),
                     Color::RGBA(0, 0, 0, 0));
-
-    // Faint brand watermark bottom-right ("LUMA MIXER").
-    if (m_services.watermarkFont) {
-        const Color faint = th.text.WithAlpha(14);
-        ui.drawList().AddText(*m_services.watermarkFont,
-                              {area.x + area.w - 158.0f, area.y + area.h - 30.0f},
-                              "LUMA MIXER", faint);
-    }
 
     // The ordered strip list: Master first, then every bus in document order.
     std::vector<std::string> strips;
@@ -245,6 +323,418 @@ void MixerEditor::Draw(Slate::Context& ui, const Rect& area) {
     if (fxOpen) {
         const Rect fxRect{rack.Right(), content.y, fxW, content.h};
         DrawFxRack(ui, fxRect);
+    }
+}
+
+// --- Buses tab: a flat, editable list of every bus ---------------------------
+
+void MixerEditor::DrawBusesTab(Slate::Context& ui, const Rect& body) {
+    const Slate::Theme& th = ui.theme();
+    const f32 pad = 16.0f;
+
+    // Column header.
+    const Rect head{body.x + pad, body.y + 12.0f, body.w - pad * 2.0f, 24.0f};
+    ui.Heading({head.x, head.y, 260.0f, head.h}, "BUS HIERARCHY", th.text, Align::Left);
+    const Rect addBtn{head.Right() - 110.0f, head.y, 110.0f, 24.0f};
+    if (ui.PrimaryButton(Slate::Context::ID("buses.add"), addBtn, "+ Add Bus")) {
+        std::string created;
+        Api::AddBus(m_mixer, "Bus", &created);
+        MarkDirty();
+        m_status = "Added bus '" + created + "'";
+    }
+
+    const Rect list{body.x + pad, head.Bottom() + 10.0f, body.w - pad * 2.0f,
+                    body.Bottom() - (head.Bottom() + 10.0f) - pad};
+    if (list.Contains(ui.mouse()) && ui.scrollDelta() != 0.0f) m_tabScrollY -= ui.scrollDelta() * 42.0f;
+
+    // Ordered rows: Master first, then every bus.
+    std::vector<std::string> rows;
+    rows.emplace_back(Audio::kMasterBusName);
+    for (const auto& b : m_mixer.graph.Buses()) rows.push_back(b.name);
+
+    ui.PushClip(list);
+    const f32 rowH = 46.0f;
+    f32 y = list.y - m_tabScrollY;
+    for (const std::string& name : rows) {
+        const bool isMaster = name == Audio::kMasterBusName;
+        Audio::AudioBusDef* bus = isMaster ? nullptr : m_mixer.graph.Find(name);
+        if (!isMaster && !bus) continue;
+        const Rect row{list.x, y, list.w, rowH - 6.0f};
+        if (row.Bottom() >= list.y && row.y <= list.Bottom()) {
+            const bool sel = m_selectedStrip == name;
+            ui.PanelRoundedBordered(row, sel ? th.surface2 : th.surface1,
+                                    th.outline.WithAlpha(120), 6.0f, 1.0f);
+            Color col = isMaster ? th.accent : ParseColor(bus->color, StripColor(name));
+            ui.PanelRounded({row.x + 8.0f, row.y + 8.0f, 4.0f, row.h - 16.0f}, col, 2.0f);
+            ui.Heading({row.x + 20.0f, row.y, 180.0f, row.h}, isMaster ? "Master" : name,
+                       th.text, Align::Left);
+
+            f32 cx = row.x + 210.0f;
+            // Route dropdown (buses only).
+            if (!isMaster) {
+                std::vector<std::string> options;
+                options.emplace_back(Audio::kMasterBusName);
+                int current = 0;
+                for (const auto& b : m_mixer.graph.Buses())
+                    if (b.name != name) options.push_back(b.name);
+                const std::string parent =
+                    bus->parent.empty() ? std::string(Audio::kMasterBusName) : bus->parent;
+                for (int i = 0; i < static_cast<int>(options.size()); ++i)
+                    if (options[i] == parent) current = i;
+                const Rect rr{cx, row.y + row.h * 0.5f - 12.0f, 150.0f, 24.0f};
+                ui.LabelIn({rr.x, rr.y - 13.0f, 60.0f, 12.0f}, "OUTPUT", th.textDim, Align::Left);
+                const int picked = ui.Dropdown(Slate::Context::ID("buses.route." + name), rr,
+                                               options, current);
+                if (picked != current && picked >= 0 && picked < static_cast<int>(options.size())) {
+                    Api::Result res = Api::RouteBus(m_mixer, name, options[picked]);
+                    m_status = res.ok ? name + " -> " + options[picked] : res.message;
+                    if (res.ok) MarkDirty();
+                }
+            } else {
+                ui.LabelIn({cx, row.y, 150.0f, row.h}, "MAIN OUTPUT", th.textDim, Align::Left);
+            }
+            cx += 164.0f;
+
+            // Gain readout.
+            f32& gainDb = isMaster ? m_mixer.masterGainDb : bus->gainDb;
+            const Rect gr{cx, row.y + row.h * 0.5f - 12.0f, 90.0f, 24.0f};
+            ui.LabelIn({gr.x, gr.y - 13.0f, 60.0f, 12.0f}, "GAIN", th.textDim, Align::Left);
+            Slate::SpinBoxOptions o;
+            o.min = static_cast<f64>(Audio::kSilenceDb);
+            o.max = static_cast<f64>(Audio::kMaxFaderDb);
+            o.delta = 0.1;
+            o.speed = 0.15;
+            o.suffix = " dB";
+            f32 dbVal = gainDb;
+            if (ui.SpinBox(Slate::Context::ID("buses.db." + name), gr, dbVal, o).changed) {
+                gainDb = Audio::ClampFaderDb(dbVal);
+                MarkDirty();
+            }
+            cx += 104.0f;
+
+            // Mute / Solo.
+            bool mute = isMaster ? m_mixer.masterMute : bus->mute;
+            bool solo = isMaster ? m_mixer.masterSolo : bus->solo;
+            if (LatchButton(ui, {cx, row.y + row.h * 0.5f - 11.0f, 30.0f, 22.0f}, "M", mute,
+                            th.warning)) {
+                Api::SetBusMute(m_mixer, name, !mute);
+                MarkDirty();
+            }
+            if (LatchButton(ui, {cx + 34.0f, row.y + row.h * 0.5f - 11.0f, 30.0f, 22.0f}, "S", solo,
+                            th.accent)) {
+                Api::SetBusSolo(m_mixer, name, !solo);
+                MarkDirty();
+            }
+            cx += 76.0f;
+
+            // FX count.
+            const usize fxCount = Api::EffectCount(m_mixer, name);
+            ui.LabelIn({cx, row.y, 70.0f, row.h},
+                       fxCount ? (std::to_string(fxCount) + " FX") : "no FX",
+                       fxCount ? th.text : th.textDim, Align::Left);
+            cx += 76.0f;
+
+            // Remove (buses only).
+            if (!isMaster) {
+                const Rect rm{row.Right() - 88.0f, row.y + row.h * 0.5f - 11.0f, 80.0f, 22.0f};
+                const bool hov = rm.Contains(ui.mouse());
+                ui.PanelRounded(rm, hov ? th.error.WithAlpha(50) : th.surface3, 4.0f);
+                ui.LabelIn(rm, "Remove", hov ? th.error : th.textDim, Align::Center);
+                if (hov && ui.mouseReleased(0)) {
+                    Api::Result res = Api::RemoveBus(m_mixer, name);
+                    if (res.ok) {
+                        m_status = "Removed bus '" + name + "'";
+                        m_peakHold.erase(name);
+                        m_clipHold.erase(name);
+                        if (m_selectedStrip == name) m_selectedStrip.clear();
+                        MarkDirty();
+                    } else {
+                        m_status = res.message;
+                    }
+                }
+            }
+        }
+        y += rowH;
+    }
+    const f32 totalH = (y + m_tabScrollY) - list.y;
+    m_tabScrollY = Clampf(m_tabScrollY, 0.0f, std::max(0.0f, totalH - list.h));
+    ui.PopClip();
+}
+
+// --- Routing tab: a left-to-right signal-flow diagram ------------------------
+
+void MixerEditor::DrawRoutingTab(Slate::Context& ui, const Rect& body) {
+    const Slate::Theme& th = ui.theme();
+    ui.Panel(body, Slate::Darken(th.surface0, 0.12f));
+
+    // Depth of a bus = number of hops to Master (Master = 0).
+    auto depthOf = [&](std::string n) -> int {
+        int d = 0;
+        while (!n.empty() && n != Audio::kMasterBusName && d < 16) {
+            const Audio::AudioBusDef* b = m_mixer.graph.Find(n);
+            if (!b) break;
+            n = b->parent.empty() ? std::string(Audio::kMasterBusName) : b->parent;
+            ++d;
+        }
+        return d;
+    };
+
+    int maxDepth = 1;
+    std::vector<std::pair<std::string, int>> buses;  // (name, depth)
+    for (const auto& b : m_mixer.graph.Buses()) {
+        const int d = depthOf(b.name);
+        buses.emplace_back(b.name, d);
+        maxDepth = std::max(maxDepth, d);
+    }
+
+    // Columns from left (deepest buses) to right (Master, then Output).
+    const f32 nodeW = 150.0f, nodeH = 44.0f, gapY = 16.0f;
+    const int cols = maxDepth + 2;  // bus-depth columns (maxDepth..1) + Master + Output
+    const f32 colGap = (body.w - 40.0f - nodeW * cols) / std::max(1, cols - 1);
+    auto colX = [&](int fromRight) {  // fromRight: 0 = Output, 1 = Master, 2 = depth1...
+        return body.x + 20.0f + (static_cast<f32>(cols - 1 - fromRight)) * (nodeW + colGap);
+    };
+
+    std::unordered_map<std::string, Rect> nodeRect;
+    // Place bus nodes by depth column, stacked vertically within the column.
+    for (int d = maxDepth; d >= 1; --d) {
+        std::vector<std::string> inCol;
+        for (const auto& bd : buses)
+            if (bd.second == d) inCol.push_back(bd.first);
+        const f32 totalH = static_cast<f32>(inCol.size()) * (nodeH + gapY) - gapY;
+        f32 y = body.y + (body.h - totalH) * 0.5f;
+        const f32 x = colX(d + 1);
+        for (const std::string& n : inCol) {
+            nodeRect[n] = {x, y, nodeW, nodeH};
+            y += nodeH + gapY;
+        }
+    }
+    const Rect masterNode{colX(1), body.y + body.h * 0.5f - nodeH * 0.5f, nodeW, nodeH};
+    const Rect outNode{colX(0), body.y + body.h * 0.5f - nodeH * 0.5f, nodeW, nodeH};
+    nodeRect[Audio::kMasterBusName] = masterNode;
+
+    // Connectors: each bus -> its parent; Master -> Output.
+    auto connect = [&](const Rect& from, const Rect& to) {
+        const Vec2 a{from.Right(), from.y + from.h * 0.5f};
+        const Vec2 b{to.x, to.y + to.h * 0.5f};
+        const f32 mx = (a.x + b.x) * 0.5f;
+        ui.drawList().AddLine(a, {mx, a.y}, th.accent.WithAlpha(150), 1.5f);
+        ui.drawList().AddLine({mx, a.y}, {mx, b.y}, th.accent.WithAlpha(150), 1.5f);
+        ui.drawList().AddLine({mx, b.y}, b, th.accent.WithAlpha(150), 1.5f);
+        ui.drawList().AddCircleFilled(b, 2.5f, th.accent, 12);
+    };
+    for (const auto& bd : buses) {
+        const std::string parent = [&] {
+            const Audio::AudioBusDef* b = m_mixer.graph.Find(bd.first);
+            if (b && !b->parent.empty()) return b->parent;
+            return std::string(Audio::kMasterBusName);
+        }();
+        auto it = nodeRect.find(parent);
+        const Rect& to = it != nodeRect.end() ? it->second : masterNode;
+        connect(nodeRect[bd.first], to);
+    }
+    connect(masterNode, outNode);
+
+    // Draw bus nodes.
+    auto drawNode = [&](const Rect& r, const std::string& label, Color accent, const char* sub) {
+        ui.drawList().AddRectShadow(r, 8.0f, 0.35f, 6.0f);
+        ui.PanelRoundedBordered(r, th.surface2, th.outline.WithAlpha(150), 8.0f, 1.0f);
+        ui.PanelRounded({r.x, r.y + 6.0f, 4.0f, r.h - 12.0f}, accent, 2.0f);
+        ui.Heading({r.x + 14.0f, r.y + 4.0f, r.w - 20.0f, 22.0f}, label, th.text, Align::Left);
+        ui.LabelIn({r.x + 14.0f, r.y + 22.0f, r.w - 20.0f, 16.0f}, sub, th.textDim, Align::Left);
+    };
+    for (const auto& bd : buses) {
+        const usize fx = Api::EffectCount(m_mixer, bd.first);
+        const std::string sub = fx ? (std::to_string(fx) + " FX") : "bus";
+        drawNode(nodeRect[bd.first], bd.first,
+                 ParseColor(m_mixer.graph.Find(bd.first)->color, StripColor(bd.first)), sub.c_str());
+    }
+    {
+        const usize fx = Api::EffectCount(m_mixer, Audio::kMasterBusName);
+        drawNode(masterNode, "Master", th.accent, fx ? (std::to_string(fx) + " FX").c_str() : "mix & output");
+    }
+    drawNode(outNode, "Main (Stereo)", th.success, "output device");
+}
+
+// --- Effects Chains tab: every bus's insert chain at a glance ----------------
+
+void MixerEditor::DrawEffectsChainsTab(Slate::Context& ui, const Rect& body) {
+    const Slate::Theme& th = ui.theme();
+    const f32 pad = 16.0f;
+    const Rect list{body.x + pad, body.y + 12.0f, body.w - pad * 2.0f, body.h - 24.0f};
+    if (list.Contains(ui.mouse()) && ui.scrollDelta() != 0.0f) m_tabScrollY -= ui.scrollDelta() * 42.0f;
+
+    std::vector<std::string> rows;
+    rows.emplace_back(Audio::kMasterBusName);
+    for (const auto& b : m_mixer.graph.Buses()) rows.push_back(b.name);
+
+    ui.PushClip(list);
+    f32 y = list.y - m_tabScrollY;
+    for (const std::string& name : rows) {
+        const bool isMaster = name == Audio::kMasterBusName;
+        const usize count = Api::EffectCount(m_mixer, name);
+        const f32 cardH = 58.0f;
+        const Rect card{list.x, y, list.w, cardH - 8.0f};
+        if (card.Bottom() >= list.y && card.y <= list.Bottom()) {
+            ui.PanelRoundedBordered(card, th.surface1, th.outline.WithAlpha(120), 6.0f, 1.0f);
+            Color col = isMaster ? th.accent
+                                 : ParseColor(m_mixer.graph.Find(name)->color, StripColor(name));
+            ui.PanelRounded({card.x + 8.0f, card.y + 8.0f, 4.0f, card.h - 16.0f}, col, 2.0f);
+            ui.Heading({card.x + 20.0f, card.y + 6.0f, 160.0f, 22.0f}, isMaster ? "Master" : name,
+                       th.text, Align::Left);
+
+            // Effect pills in chain order.
+            f32 px = card.x + 20.0f;
+            const f32 py = card.y + 30.0f;
+            if (count == 0) {
+                ui.LabelIn({px, py, 200.0f, 18.0f}, "empty chain", th.textDim, Align::Left);
+            }
+            for (usize i = 0; i < count; ++i) {
+                const std::string key = Api::EffectTypeAt(m_mixer, name, i);
+                const std::string lbl = Api::EffectTypeLabel(key);
+                const f32 w = ui.font().Measure(lbl).x + 18.0f;
+                if (px + w > card.Right() - 100.0f) {
+                    ui.LabelIn({px, py, 40.0f, 18.0f}, "...", th.textDim, Align::Left);
+                    break;
+                }
+                const Rect pill{px, py, w, 18.0f};
+                ui.PanelRounded(pill, th.surface3, 9.0f);
+                ui.LabelIn(pill, lbl, th.text, Align::Center);
+                px += w + 6.0f;
+            }
+
+            // Open in the Mixer FX rack.
+            const Rect open{card.Right() - 92.0f, card.y + card.h * 0.5f - 12.0f, 84.0f, 24.0f};
+            if (ui.Button(Slate::Context::ID("fxchains.open." + name), open, "Edit")) {
+                m_selectedStrip = name;
+                m_activeTab = 0;
+                m_expandedEffect = -1;
+            }
+        }
+        y += cardH;
+    }
+    const f32 totalH = (y + m_tabScrollY) - list.y;
+    m_tabScrollY = Clampf(m_tabScrollY, 0.0f, std::max(0.0f, totalH - list.h));
+    ui.PopClip();
+}
+
+// --- Monitoring tab: master meters + framed analyzers ------------------------
+
+void MixerEditor::DrawMonitoringTab(Slate::Context& ui, const Rect& body) {
+    const Slate::Theme& th = ui.theme();
+    const f32 pad = 16.0f;
+
+    auto panel = [&](const Rect& r, const char* title) -> Rect {
+        ui.PanelRoundedBordered(r, Slate::Darken(th.surface1, 0.04f), th.outline.WithAlpha(120),
+                                8.0f, 1.0f);
+        const Rect hd{r.x + 12.0f, r.y + 8.0f, r.w - 24.0f, 18.0f};
+        ui.LabelIn(hd, title, th.textDim, Align::Left);
+        return {r.x + 12.0f, r.y + 30.0f, r.w - 24.0f, r.h - 40.0f};
+    };
+
+    // Live master peak (linear 0..1).
+    f32 peak = 0.0f;
+    if (m_services.meter) {
+        const f32 m = m_services.meter(Audio::kMasterBusName);
+        if (m > 0.0f) peak = m > 1.0f ? 1.0f : m;
+    }
+
+    // Left: large master output meter (L/R).
+    const Rect meterPanel{body.x + pad, body.y + pad, 220.0f, body.h - pad * 2.0f};
+    const Rect mi = panel(meterPanel, "MASTER OUTPUT");
+    {
+        const f32 barW = 26.0f, gap = 18.0f;
+        const f32 totalBars = barW * 2.0f + gap;
+        const f32 bx = mi.x + (mi.w - totalBars) * 0.5f;
+        const char* chan[2] = {"L", "R"};
+        for (int c = 0; c < 2; ++c) {
+            const Rect bar{bx + c * (barW + gap), mi.y, barW, mi.h - 18.0f};
+            ui.PanelRounded(bar, Slate::Darken(th.surface0, 0.5f), 3.0f);
+            const f32 h = peak * bar.h;
+            const Rect fill{bar.x, bar.Bottom() - h, bar.w, h};
+            ui.PushClip(fill);
+            ui.GradientRect(bar, kMeterRed, kMeterGreen);
+            ui.PopClip();
+            ui.LabelIn({bar.x, bar.Bottom() + 2.0f, bar.w, 16.0f}, chan[c], th.textDim, Align::Center);
+        }
+    }
+
+    // Middle column: spectrum (top) + loudness (bottom).
+    const f32 midX = meterPanel.Right() + 14.0f;
+    const f32 rightW = 240.0f;
+    const f32 midW = body.Right() - pad - rightW - 14.0f - midX;
+    const Rect specPanel{midX, body.y + pad, midW, (body.h - pad * 2.0f) * 0.6f};
+    const Rect sp = panel(specPanel, "SPECTRUM ANALYZER (MASTER)");
+    {
+        // Frequency grid + a faint resting curve — the live FFT is Phase 3.
+        for (int i = 1; i < 8; ++i) {
+            const f32 gx = sp.x + sp.w * (static_cast<f32>(i) / 8.0f);
+            ui.drawList().AddLine({gx, sp.y}, {gx, sp.Bottom()}, th.outline.WithAlpha(50), 1.0f);
+        }
+        for (int i = 1; i < 4; ++i) {
+            const f32 gy = sp.y + sp.h * (static_cast<f32>(i) / 4.0f);
+            ui.drawList().AddLine({sp.x, gy}, {sp.Right(), gy}, th.outline.WithAlpha(40), 1.0f);
+        }
+        ui.LabelIn({sp.x, sp.Bottom() - 16.0f, sp.w, 14.0f}, "live FFT — Phase 3",
+                   th.textDim.WithAlpha(150), Align::Center);
+    }
+    const Rect loudPanel{midX, specPanel.Bottom() + 14.0f, midW,
+                         body.Bottom() - pad - (specPanel.Bottom() + 14.0f)};
+    const Rect lp = panel(loudPanel, "LOUDNESS (LUFS)");
+    {
+        const char* labels[3] = {"Momentary", "Short-term", "Integrated"};
+        const f32 colW = lp.w / 3.0f;
+        for (int i = 0; i < 3; ++i) {
+            const Rect c{lp.x + i * colW, lp.y, colW, lp.h};
+            ui.Heading({c.x, c.y + c.h * 0.5f - 18.0f, c.w, 28.0f}, "—", th.text, Align::Center);
+            ui.LabelIn({c.x, c.y + c.h * 0.5f + 10.0f, c.w, 16.0f}, labels[i], th.textDim,
+                       Align::Center);
+        }
+    }
+
+    // Right: output monitoring placeholder.
+    const Rect outPanel{body.Right() - pad - rightW, body.y + pad, rightW, body.h - pad * 2.0f};
+    const Rect op = panel(outPanel, "OUTPUT MONITORING");
+    {
+        ui.LabelIn({op.x, op.y, op.w, 20.0f}, "Main (Stereo)", th.text, Align::Left);
+        for (int c = 0; c < 2; ++c) {
+            const Rect bar{op.x, op.y + 30.0f + c * 22.0f, op.w, 14.0f};
+            ui.PanelRounded(bar, Slate::Darken(th.surface0, 0.5f), 3.0f);
+            const Rect fill{bar.x, bar.y, peak * bar.w, bar.h};
+            ui.PushClip(fill);
+            ui.GradientRect(bar, kMeterGreen, kMeterRed);  // left->right
+            ui.PopClip();
+        }
+        ui.LabelIn({op.x, op.y + 84.0f, op.w, 16.0f}, "Loudness compensation: on",
+                   th.textDim, Align::Left);
+    }
+}
+
+// --- A framed "planned" view for not-yet-built tabs --------------------------
+
+void MixerEditor::DrawPlaceholderTab(Slate::Context& ui, const Rect& body, const char* title,
+                                     const char* blurb, const std::vector<const char*>& bullets) {
+    const Slate::Theme& th = ui.theme();
+    const f32 cardW = std::min(560.0f, body.w - 80.0f);
+    const f32 cardH = 96.0f + static_cast<f32>(bullets.size()) * 26.0f;
+    const Rect card{body.x + (body.w - cardW) * 0.5f, body.y + (body.h - cardH) * 0.5f, cardW, cardH};
+    ui.drawList().AddRectShadow(card, 10.0f, 0.35f, 10.0f);
+    ui.PanelRoundedBordered(card, th.surface1, th.outline.WithAlpha(140), 10.0f, 1.0f);
+
+    ui.Heading({card.x + 24.0f, card.y + 18.0f, card.w - 160.0f, 28.0f}, title, th.text, Align::Left);
+    // "Planned" chip.
+    const Rect chip{card.Right() - 24.0f - 86.0f, card.y + 20.0f, 86.0f, 22.0f};
+    ui.PanelRounded(chip, th.accentMuted, 11.0f);
+    ui.LabelIn(chip, "PLANNED", th.accentText, Align::Center);
+
+    ui.LabelIn({card.x + 24.0f, card.y + 48.0f, card.w - 48.0f, 20.0f}, blurb, th.textDim,
+               Align::Left);
+
+    f32 y = card.y + 82.0f;
+    for (const char* b : bullets) {
+        ui.drawList().AddCircleFilled({card.x + 30.0f, y + 9.0f}, 2.5f, th.accent, 12);
+        ui.LabelIn({card.x + 42.0f, y, card.w - 60.0f, 18.0f}, b, th.text, Align::Left);
+        y += 26.0f;
     }
 }
 

@@ -5,6 +5,7 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 #include "Luma/Audio/AudioMixer.h"
 #include "Luma/Core/Types.h"
@@ -75,6 +76,17 @@ private:
     bool LatchButton(Slate::Context& ui, const Slate::Rect& r, const char* label, bool active,
                      Slate::Color onCol);
     void DrawToolbar(Slate::Context& ui, const Slate::Rect& bar);
+    // The workspace tab row (Mixer / Buses / Routing / Effects Chains / ...).
+    void DrawTabBar(Slate::Context& ui, const Slate::Rect& bar);
+    // --- The workspace tabs (each fills the body below the tab bar) ---------
+    void DrawMixerTab(Slate::Context& ui, const Slate::Rect& body);
+    void DrawBusesTab(Slate::Context& ui, const Slate::Rect& body);
+    void DrawRoutingTab(Slate::Context& ui, const Slate::Rect& body);
+    void DrawEffectsChainsTab(Slate::Context& ui, const Slate::Rect& body);
+    void DrawMonitoringTab(Slate::Context& ui, const Slate::Rect& body);
+    // A framed "planned" view for tabs whose engine support is not built yet.
+    void DrawPlaceholderTab(Slate::Context& ui, const Slate::Rect& body, const char* title,
+                            const char* blurb, const std::vector<const char*>& bullets);
     // The docked FX rack for the currently selected strip: the effect insert
     // chain with add/remove/reorder/bypass, wet/dry, and per-parameter controls.
     void DrawFxRack(Slate::Context& ui, const Slate::Rect& area);
@@ -89,6 +101,7 @@ private:
     bool m_dirty = false;
     std::string m_status;
 
+    int m_activeTab = 0;   // selected workspace tab (see kTabNames in the .cpp)
     f32 m_scrollX = 0.0f;  // horizontal scroll of the strip rack
     u64 m_activeFader = 0;  // the fader currently being dragged (0 = none)
 
@@ -109,6 +122,9 @@ private:
     std::string m_selectedStrip;
     f32 m_fxScrollY = 0.0f;
     i32 m_expandedEffect = -1;
+
+    // Vertical scroll for the list-style workspace tabs (Buses / Effects Chains).
+    f32 m_tabScrollY = 0.0f;
 };
 
 }  // namespace Luma
