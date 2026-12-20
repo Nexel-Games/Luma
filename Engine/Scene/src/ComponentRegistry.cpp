@@ -415,6 +415,11 @@ RegistrationSet RegisterBuiltinComponents(ComponentRegistry& registry) {
         "Moves this entity from player input during Play (WASD/QE to move, hold "
         "right mouse to look). Attach to a Camera for a first-person view.")));
 
+    set.Add(registry.Register<CameraFollowComponent>(EngineComponent(
+        "CameraFollow", "Camera Follow", "Gameplay", "Camera",
+        "Makes this Camera follow a target entity by name during Play, with an "
+        "offset and optional look-at. Use for third-person and top-down views.")));
+
     ComponentDesc light = EngineComponent("Light", "Light", "Lighting", "Light",
                                           "A light source: directional, point, spot or tube.");
     light.variants = {

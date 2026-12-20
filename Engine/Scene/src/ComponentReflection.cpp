@@ -535,6 +535,40 @@ const TypeInfo<ControllerComponent>& GetTypeInfo<ControllerComponent>() {
 }
 
 template <>
+const TypeInfo<CameraFollowComponent>& GetTypeInfo<CameraFollowComponent>() {
+    static const TypeInfo<CameraFollowComponent> info = [] {
+        TypeBuilder<CameraFollowComponent> b("CameraFollow");
+        b.Property("enabled", &CameraFollowComponent::enabled).Category("Follow");
+        b.Property("targetName", &CameraFollowComponent::targetName)
+            .Category("Follow")
+            .DisplayName("Target Name")
+            .Tooltip("The Name of the entity this camera follows.");
+        b.Property("offset", &CameraFollowComponent::offset)
+            .Category("Follow")
+            .DisplayName("Offset")
+            .Tooltip("Camera position relative to the target, in metres.");
+        b.Property("offsetInTargetSpace", &CameraFollowComponent::offsetInTargetSpace)
+            .Category("Follow")
+            .DisplayName("Offset In Target Space")
+            .Tooltip("Rotate the offset with the target's yaw (stay behind as it turns).");
+        b.Property("lookAtTarget", &CameraFollowComponent::lookAtTarget)
+            .Category("Follow")
+            .DisplayName("Look At Target");
+        b.Property("lookAtOffset", &CameraFollowComponent::lookAtOffset)
+            .Category("Follow")
+            .DisplayName("Look-At Offset")
+            .Tooltip("Aim point above the target's origin, in metres.");
+        b.Property("positionSmoothing", &CameraFollowComponent::positionSmoothing)
+            .Category("Follow")
+            .DisplayName("Position Smoothing")
+            .Range(0.0, 60.0)
+            .Tooltip("Approach rate per second; 0 snaps instantly.");
+        return b.Build();
+    }();
+    return info;
+}
+
+template <>
 const TypeInfo<LightComponent>& GetTypeInfo<LightComponent>() {
     static const TypeInfo<LightComponent> info = [] {
         TypeBuilder<LightComponent> b("Light");

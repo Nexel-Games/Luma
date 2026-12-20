@@ -49,7 +49,7 @@
     },
     {
       "components": {
-        "Name": { "name": "Block A" },
+        "Name": { "name": "Crate" },
         "Transform": {
           "position": [3, 1, 6],
           "rotationEuler": [0, 20, 0],
@@ -61,7 +61,7 @@
     },
     {
       "components": {
-        "Name": { "name": "Block B" },
+        "Name": { "name": "Crate B" },
         "Transform": {
           "position": [-4, 0.75, 9],
           "rotationEuler": [0, -15, 0],
@@ -73,15 +73,47 @@
     },
     {
       "components": {
+        "Name": { "name": "Pillar" },
+        "Transform": {
+          "position": [6, 2, -3],
+          "rotationEuler": [0, 0, 0],
+          "scale": [1, 4, 1]
+        },
+        "MeshRenderer": { "primitive": 3 },
+        "BoxCollider": {}
+      }
+    },
+    {
+      "components": {
+        "Name": { "name": "Target Sphere" },
+        "Transform": {
+          "position": [-6, 1, 4],
+          "rotationEuler": [0, 0, 0],
+          "scale": [1.2, 1.2, 1.2]
+        },
+        "MeshRenderer": { "primitive": 2 }
+      }
+    },
+    {
+      "components": {
         "Name": { "name": "First Person Camera" },
         "Transform": {
-          "position": [0, 1.7, 0],
+          "position": [0, 1.7, -2],
           "rotationEuler": [0, 0, 0],
           "scale": [1, 1, 1]
         },
         "Camera": {
           "primary": true,
           "fovYDegrees": 75
+        },
+        "Controller": {
+          "enabled": true,
+          "moveSpeed": 5,
+          "sprintMultiplier": 2,
+          "lookSensitivity": 0.15,
+          "holdRightMouseToLook": false,
+          "invertY": false,
+          "moveOnGroundPlane": true
         }
       }
     }

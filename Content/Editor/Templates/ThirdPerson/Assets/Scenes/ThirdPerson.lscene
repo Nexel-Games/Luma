@@ -49,28 +49,41 @@
     },
     {
       "components": {
+        "Name": { "name": "Platform" },
+        "Transform": {
+          "position": [6, 0.5, 8],
+          "rotationEuler": [0, 0, 0],
+          "scale": [4, 1, 4]
+        },
+        "MeshRenderer": { "primitive": 0 },
+        "BoxCollider": {}
+      }
+    },
+    {
+      "components": {
+        "Name": { "name": "Column" },
+        "Transform": {
+          "position": [-6, 1.5, 5],
+          "rotationEuler": [0, 0, 0],
+          "scale": [1, 3, 1]
+        },
+        "MeshRenderer": { "primitive": 3 },
+        "BoxCollider": {}
+      }
+    },
+    {
+      "components": {
         "Name": { "name": "PlayerCharacter" },
         "Transform": {
-          "position": [0, 0, 0],
+          "position": [0, 0.9, 0],
           "rotationEuler": [0, 0, 0],
-          "scale": [1, 1, 1]
+          "scale": [0.7, 1.8, 0.7]
         },
-        "MeshRenderer": {
-          "skeletal": true,
-          "mesh": "",
-          "materials": [],
-          "additionalSkeletalMeshes": []
-        },
-        "AnimationBlueprint": {
-          "blueprint": "",
-          "playing": true,
-          "speed": 1
-        },
+        "MeshRenderer": { "primitive": 3, "skeletal": false },
         "CharacterController": {
           "playerControlled": true,
-          "moveSpeed": 3.5,
-          "speedParameter": "Speed",
-          "movingParameter": "IsMoving"
+          "moveSpeed": 4,
+          "usePhysics": false
         }
       }
     },
@@ -78,13 +91,22 @@
       "components": {
         "Name": { "name": "Third Person Camera" },
         "Transform": {
-          "position": [0, 2.2, -4.5],
+          "position": [0, 3.4, -5],
           "rotationEuler": [12, 180, 0],
           "scale": [1, 1, 1]
         },
         "Camera": {
           "primary": true,
           "fovYDegrees": 60
+        },
+        "CameraFollow": {
+          "enabled": true,
+          "targetName": "PlayerCharacter",
+          "offset": [0, 2.5, -5],
+          "offsetInTargetSpace": false,
+          "lookAtTarget": true,
+          "lookAtOffset": [0, 1.2, 0],
+          "positionSmoothing": 10
         }
       }
     }

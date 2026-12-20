@@ -52,6 +52,7 @@ add_executable(LumaTests
     Settings/ProjectSettingsDataTests.cpp
     Scene/SceneSerializerTests.cpp
     Scene/ControllerSystemTests.cpp
+    Scene/CameraFollowTests.cpp
     Scene/PrefabTests.cpp
     Scene/MeshRendererSerializationTests.cpp
     Scene/LightComponentSerializationTests.cpp

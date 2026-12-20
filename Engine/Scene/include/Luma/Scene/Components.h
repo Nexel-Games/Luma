@@ -374,6 +374,24 @@ struct ControllerComponent {
     bool moveOnGroundPlane = false; // keep motion horizontal (ignore pitch for forward)
 };
 
+// Follows a target entity (found by its Name) with a position offset and an
+// optional look-at, during Play. Attach to a Camera for a third-person or
+// top-down view: the follow system updates the camera's Transform each frame so
+// it trails the player without any parenting. Position/rotation live on the
+// Transform; this only describes how to track the target.
+struct CameraFollowComponent {
+    bool enabled = true;
+    std::string targetName;                       // the Name of the entity to follow ("" = off)
+    Math::Vec3 offset{0.0f, 3.0f, -6.0f};         // camera position relative to the target (m)
+    // When true the offset rotates with the target's yaw, so the camera stays
+    // behind as the target turns (classic third-person). When false the offset is
+    // in world space (good for a fixed top-down view).
+    bool offsetInTargetSpace = false;
+    bool lookAtTarget = true;                      // aim the camera at the target each frame
+    Math::Vec3 lookAtOffset{0.0f, 1.0f, 0.0f};    // aim point above the target's origin (m)
+    f32 positionSmoothing = 12.0f;                 // approach rate per second (0 = snap instantly)
+};
+
 // --- Audio -----------------------------------------------------------------
 
 // Authoring mirrors of the runtime audio enums (Luma::Audio). Kept here so the

@@ -198,6 +198,8 @@ const TypeInfo<CameraComponent>& GetTypeInfo<CameraComponent>();
 template <>
 const TypeInfo<ControllerComponent>& GetTypeInfo<ControllerComponent>();
 template <>
+const TypeInfo<CameraFollowComponent>& GetTypeInfo<CameraFollowComponent>();
+template <>
 const TypeInfo<LightComponent>& GetTypeInfo<LightComponent>();
 template <>
 const TypeInfo<EnvironmentComponent>& GetTypeInfo<EnvironmentComponent>();
