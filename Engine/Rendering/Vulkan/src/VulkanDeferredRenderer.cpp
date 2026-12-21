@@ -5365,11 +5365,19 @@ bool VulkanDeferredRenderer::CreateLumeXResources() {
         LUMA_LOG_WARN("VulkanDeferredRenderer", "GPU particle simulation unavailable");
         m_gpuParticleSim.reset();
     } else {
-        VkDescriptorPoolSize dps{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, GpuParticleSim::kMaxDomains * 8u};
+        // Each per-frame sprite set (m_lumexSetLayout) consumes 3 storage buffers
+        // (render buffer, identity alive list, material table) AND 3 combined image
+        // samplers (sprite texture, G-buffer depth, scene colour). The pool must
+        // declare BOTH types or vkAllocateDescriptorSets fails with
+        // VK_ERROR_OUT_OF_POOL_MEMORY and GPU emitters silently never draw.
+        const VkDescriptorPoolSize dps[2] = {
+            {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, GpuParticleSim::kMaxDomains * 8u},
+            {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, GpuParticleSim::kMaxDomains * 8u},
+        };
         VkDescriptorPoolCreateInfo dpi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
         dpi.maxSets = GpuParticleSim::kMaxDomains * 2u;
-        dpi.poolSizeCount = 1;
-        dpi.pPoolSizes = &dps;
+        dpi.poolSizeCount = 2;
+        dpi.pPoolSizes = dps;
         vkCreateDescriptorPool(m_device, &dpi, nullptr, &m_gpuParticleDrawPool);
     }
 

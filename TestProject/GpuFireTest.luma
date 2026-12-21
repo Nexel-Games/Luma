@@ -1,0 +1,6 @@
+# Luma project descriptor (GPU particle sim verification — not for commit)
+[Project]
+name = GpuFireTest
+engine_version = 0.1.0
+template = Empty
+startup_scene = Assets/Scenes/GpuFireTest.lscene

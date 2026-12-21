@@ -217,9 +217,22 @@ if(LUMA_ENABLE_RT_SDKS)
             set(DXC_SPIRV_PATH "${Vulkan_ROOT}/Bin/dxc.exe" CACHE FILEPATH "" FORCE)
         endif()
         add_subdirectory(ThirdParty/NRD)
+        # NRD's vendored MathLib (External/MathLib/ml.h) trips newer MSVC warnings
+        # such as C4834 (discarding a [[nodiscard]] return value), and NRD builds
+        # with /W4 /WX, so those become hard errors on recent toolchains. This is
+        # vendored third-party code; keep its warnings visible but non-fatal for
+        # the NRD target only (Luma's own targets keep /WX). /WX- overrides the
+        # earlier /WX for MSVC.
+        if(MSVC AND TARGET NRD)
+            target_compile_options(NRD PRIVATE /WX-)
+        endif()
     endif()
     if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/RTXDI/Libraries/Rtxdi/CMakeLists.txt)
         add_subdirectory(ThirdParty/RTXDI/Libraries/Rtxdi)
+        # Same toolchain-compat concern for the vendored RTXDI SDK.
+        if(MSVC AND TARGET Rtxdi)
+            target_compile_options(Rtxdi PRIVATE /WX-)
+        endif()
     endif()
 endif()
 # Luma Rig Builder: vendored core libs + the engine-facing Rig module.

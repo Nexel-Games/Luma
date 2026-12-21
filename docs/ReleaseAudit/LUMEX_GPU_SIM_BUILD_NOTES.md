@@ -1,12 +1,18 @@
 # LumeX GPU Particle Simulation — build-agent notes
 
-**Status:** code-complete, **unverified**. Written in a headless container with **no
-GLSL compiler, no Vulkan SDK usable for linking, and no GPU**, so none of the
-Vulkan C++ or GLSL below was compiled, linked, or run. The CPU-side pieces
-(service, scene system, RHI struct) *do* compile with `clang++ -std=c++20 -Wall
--Wextra`. This note tells the build agent (which has the compiler + GPU) exactly
-what to build-check, the shader↔C++ contracts to validate, and the likely
-failure points.
+**Status:** code-complete and **VERIFIED on real hardware (2026-12-21).** Built and
+run on a Windows 11 workstation — NVIDIA GeForce RTX 5060 (Vulkan 1.4.357), Vulkan
+SDK 1.4.341.1 (`glslc` shaderc v2026.1), MSVC 14.52.37025, CMake 4.5.1. All shaders
+compile, `LumaEditor` (Development) builds, and two `SimulationTarget::GPU` emitters
+render GPU-simulated soft-dot particles under Vulkan validation layers with **no
+VUID errors, no sync-hazards, no `VK_ERROR`**. See **"Verification result"** at the
+bottom for the exact checks, the two fixes that were required, and what remains.
+
+Originally written in a headless container with no GLSL compiler, no Vulkan SDK
+usable for linking, and no GPU, so the notes below describe what to build-check, the
+shader↔C++ contracts to validate, and the likely failure points. They held up: the
+only build/run defects found were a descriptor-pool sizing bug and an unrelated
+third-party toolchain break (both fixed), plus the documented follow-ups.
 
 ## What this adds
 
@@ -101,9 +107,63 @@ C++:
 4. Validate with Vulkan validation layers enabled; fix any barrier/descriptor
    complaints per the list above.
 
-## What *is* verified here
+## What *was* verified in the authoring container
 
 - CPU TUs compile clean (`clang++ -std=c++20 -Wall -Wextra`): service, scene system, RHI, module.
 - The **update kernel's integration math** was ported to C++ and checked against the
   closed-form semi-implicit-Euler solution (gravity, drag, wind, aging all pass) — the
   shader's `ParticleUpdate.comp` integration is correct.
+
+## Verification result (2026-12-21, RTX 5060)
+
+Environment: Windows 11; NVIDIA GeForce RTX 5060, Vulkan 1.4.357; Vulkan SDK
+1.4.341.1 (`glslc` shaderc v2026.1); MSVC 14.52.37025; CMake 4.5.1 (Ninja
+Multi-Config, `Development`).
+
+1. **Shaders (step 1).** All seven new/changed `.comp` compiled clean with
+   `glslc --target-env=vulkan1.3 -I shaders -I shaders/lumex -I shaders/fluid`:
+   `ParticleInit`, `ParticleToRender`, rewritten `ParticleUpdate` / `ParticleCollision`,
+   plus `ParticleSpawn`, `ParticleCompact`, `ParticleBitonicSort`. No GLSL errors.
+2. **Renderer + editor (steps 2–5).** `LumaEditor` links, exit 0.
+   `GpuParticleSim.cpp`, the `VulkanDeferredRenderer.cpp` additions and the
+   `EditorScreen::BuildSceneView` conversion compile with no warnings.
+3. **Contracts.** Statically re-validated and confirmed at runtime: 80-byte
+   `GpuParticle` (GLSL / `GpuParticleCpu` / `kParticleSize`); push-constant block
+   sizes (Init 4, Spawn 64, Update 48, Collision 32, ToRender 48 bytes); descriptor
+   binding shapes per pipeline; counters-buffer overloading via
+   `vkCmdUpdateBuffer`/`vkCmdFillBuffer`; the sprite set layout (binding 0 = dense
+   render buffer, 1 = shared identity alive-list, 2/4/5 image samplers, 3 material
+   table); `VkDrawIndirectCommand{6, instanceCount, 0, 0}` drawn via `vkCmdDrawIndirect`.
+4. **Run with validation layers.** Authored `TestProject/Assets/Scenes/GpuFireTest.lscene`
+   (two `SimulationTarget::GPU` emitters, `FX_Fire` + `FX_Sparks`) and ran
+   `LumaEditor --project … --vulkan-validation --play --capture-frame N --screenshot …`.
+   Log shows `GpuParticleSim: GPU particle simulation ready`; the emitters render as
+   **soft glowing dots tinted by particle colour** (built-in look), confirmed by a
+   screenshot and a 5-frame time sequence (sparse → steady-state plume → frame-to-frame
+   motion, proving the GPU update kernel integrates over time). **No VUID errors, no
+   sync-hazards, no `VK_ERROR`** across multiple runs; the only validation output is the
+   pre-existing benign "unused vertex Output is discarded" perf-info from the shared
+   sprite shader (locations 2/4/10/11 — `vNormAge`/`vFluid`/`vMaterial`/`vFrameT`).
+
+### Fixes required to build & run
+
+- **Descriptor pool (likely-failure #3, under-sized the wrong way).** The sprite draw
+  pool `m_gpuParticleDrawPool` in `CreateLumeXResources` declared only
+  `STORAGE_BUFFER` descriptors, but each `m_lumexSetLayout` set also consumes 3
+  `COMBINED_IMAGE_SAMPLER` (sprite texture, G-buffer depth, scene colour).
+  `vkAllocateDescriptorSets` would fail `VK_ERROR_OUT_OF_POOL_MEMORY` and GPU emitters
+  would silently never draw. Added a second pool size for the sampler descriptors.
+- **Third-party toolchain break (unrelated to LumeX, pre-existing).** Newer MSVC
+  14.52 emits C4834 (discarding a `[[nodiscard]]` result) in NVIDIA NRD's vendored
+  `External/MathLib/ml.h`; NRD builds with `/W4 /WX`, so it was a hard error that
+  stopped the whole build before any LumeX TU. Appended `/WX-` to the vendored `NRD`
+  and `Rtxdi` targets from Luma's own `CMakeLists.txt` (Luma's own targets keep `/WX`).
+
+No barrier, render-pass-placement, or GPU-only-material-table problems were observed —
+the coarse barriers and the pass placement in `GpuParticleSim`/`VulkanDeferredRenderer`
+passed the validation run as written.
+
+### Remaining wiring (unchanged, still follow-ups — not blockers)
+
+Sandbox + LumeX editor-preview scene-view builders; custom materials/flipbooks for GPU
+emitters; `scene.deltaTime`; bitonic sort — see "Remaining wiring" above.
