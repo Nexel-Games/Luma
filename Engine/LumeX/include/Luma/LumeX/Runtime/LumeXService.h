@@ -88,6 +88,49 @@ struct RenderParticleSprite {
     const LumeXEmitterAsset* emitterConfig = nullptr;
 };
 
+// Per-frame parameters for one GPU-simulated emitter (SimulationTarget::GPU).
+// The CPU runtime does no per-particle work for these; it only supplies this
+// block each frame (origin, forces, spawn parameters and how many particles to
+// spawn) and the GPU runs spawn/update/collision/compact/render. The render
+// backend converts this to its own RHI struct, resolving the material and
+// emissive from `emitterConfig`.
+struct GpuEmitterParams {
+    u64 key = 0;             // stable id (instance slot + emitter index)
+    u32 capacity = 4096;     // GPU particle pool size
+    u32 spawnCount = 0;      // particles to spawn this frame
+    u32 frameSeed = 0;
+    bool reset = false;
+
+    Math::Vec3 origin{0.0f, 0.0f, 0.0f};
+    f32 spawnRadius = 0.0f;
+    Math::Vec3 baseVelocity{0.0f, 0.0f, 0.0f};
+    f32 velocitySpread = 0.0f;
+    Math::Vec4 color{1.0f, 1.0f, 1.0f, 1.0f};
+    f32 minLife = 1.0f;
+    f32 maxLife = 1.0f;
+    f32 sizeX = 0.25f;
+    f32 sizeY = 0.25f;
+
+    Math::Vec3 gravity{0.0f, 0.0f, 0.0f};
+    f32 linearDrag = 0.0f;
+    f32 vortexStrength = 0.0f;
+    f32 curlAmplitude = 0.0f;
+    f32 curlFrequency = 1.0f;
+    Math::Vec3 wind{0.0f, 0.0f, 0.0f};
+
+    bool enableCollision = false;
+    Math::Vec3 collisionPlaneNormal{0.0f, 1.0f, 0.0f};
+    f32 collisionPlaneD = 0.0f;
+    f32 restitution = 0.4f;
+    f32 friction = 0.2f;
+    f32 collisionRadius = 0.05f;
+
+    // The owning emitter config (material, flipbook, emissive) for the backend to
+    // build its sprite material table. Valid until the next tick, like
+    // RenderParticleSprite::emitterConfig.
+    const LumeXEmitterAsset* emitterConfig = nullptr;
+};
+
 // Public C++ runtime service for LumeX effects.
 // Manages system instances, emitter simulation, fractional spawning, bursts,
 // shapes, forces, collisions, events, parameter overrides, and pooling.
@@ -135,6 +178,12 @@ public:
 
     void Tick(f32 deltaTime);
     void CollectRenderSprites(InstanceHandle handle, std::vector<RenderParticleSprite>& outSprites) const;
+    // Per-frame GPU emitter parameter blocks for a GPU-target instance (empty for
+    // CPU instances). The GPU backend owns the particle pools and simulation.
+    void CollectGpuEmitters(InstanceHandle handle, std::vector<GpuEmitterParams>& out) const;
+    // Whether this instance simulates on the GPU (its asset selects GPU, or any
+    // emitter is forced to GPU). CPU instances fall back to the full CPU path.
+    bool IsGpuInstance(InstanceHandle handle) const;
 
     usize ActiveInstanceCount() const;
     usize PooledInstanceCount() const { return m_pool.size(); }
@@ -170,6 +219,10 @@ private:
         u32 attrEmission = 0;
         u32 attrTemperature = 0;
         u32 attrFlipbookPhase = 0;  // 0..1 flipbook start offset (Random Start Frame)
+        // GPU path: accumulated fractional spawns and the integer count to spawn
+        // this frame on the GPU (the CPU never materializes these particles).
+        f32 gpuSpawnAccumulator = 0.0f;
+        u32 gpuSpawnThisFrame = 0;
     };
 
     struct SystemInstance {
@@ -180,6 +233,10 @@ private:
         bool poolingEnabled = true;
         InstanceState state = InstanceState::Inactive;
         QualityLevel quality = QualityLevel::High;
+        // Where this instance simulates. Resolved once at creation from the spawn
+        // descriptor (Auto -> CPU for now; GPU is opt-in). GPU instances skip the
+        // CPU per-particle sim; the render backend owns their particle pools.
+        SimulationTarget simTarget = SimulationTarget::CPU;
         LumeXSystemAsset asset;
         Math::Vec3 worldPos{0.0f, 0.0f, 0.0f};
         Math::Vec3 worldRot{0.0f, 0.0f, 0.0f};

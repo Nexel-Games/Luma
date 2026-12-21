@@ -3,28 +3,29 @@
 
 #include "ParticleCommon.glsl"
 
+// Resolves collisions of every live particle against a single plane with
+// restitution + friction. Processes the whole capacity and skips dead/expired
+// slots (no alive-index input needed).
+
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
 layout(std430, set = 0, binding = 0) buffer ParticleBuffer {
     GpuParticle particles[];
 };
 
-layout(std430, set = 0, binding = 1) readonly buffer AliveInBuffer {
-    uint aliveIn[];
-};
-
 layout(push_constant) uniform CollisionParams {
-    vec4 planeNormalD;         // xyz = plane normal, w = plane D
-    vec4 response;             // x = restitution, y = friction, z = radius, w = aliveCount
+    vec4 planeNormalD;         // xyz = plane normal, w = plane D (dot(n,p)+D = 0)
+    vec4 response;             // x = restitution, y = friction, z = radius, w = capacity
 } params;
 
 void main() {
     uint idx = gl_GlobalInvocationID.x;
-    uint count = uint(params.response.w + 0.5);
-    if (idx >= count) return;
+    uint capacity = uint(params.response.w + 0.5);
+    if (idx >= capacity) return;
 
-    uint pIdx = aliveIn[idx];
-    GpuParticle p = particles[pIdx];
+    GpuParticle p = particles[idx];
+    if (p.velocityLife.w <= 0.0 || p.positionAge.w >= p.velocityLife.w) return;
+
     vec3 n = normalize(params.planeNormalD.xyz);
     float dist = dot(p.positionAge.xyz, n) + params.planeNormalD.w - params.response.z;
     if (dist < 0.0) {
@@ -35,6 +36,6 @@ void main() {
             p.velocityLife.xyz = vt * (1.0 - params.response.y) - n * (vn * params.response.x);
             p.custom0.w += 1.0;  // collision count
         }
-        particles[pIdx] = p;
+        particles[idx] = p;
     }
 }

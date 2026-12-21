@@ -734,6 +734,8 @@ private:
     RegistrationSet m_lumeXActorRegistrations;
     LumeX::LumeXSceneSystem m_lumeXPreviewSystem;
     std::vector<LumeX::RenderParticleSprite> m_lumexScratchSprites;
+    std::vector<LumeX::GpuEmitterParams> m_lumexScratchGpu;
+    std::vector<LumeXGpuEmitter> m_lumexRenderGpuEmitters;
     std::vector<LumeXSpriteParticle> m_lumexRenderSprites;
     Editor::LumeXSpriteMaterialTable m_lumexSpriteMaterials;
     std::vector<LumeXMeshParticle> m_lumexMeshParticles;

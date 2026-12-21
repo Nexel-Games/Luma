@@ -3,40 +3,44 @@
 
 #include "ParticleCommon.glsl"
 
+// Integrates every live particle in the pool (gravity, wind, divergence-free
+// curl noise, linear drag) and advances its age. Processes the whole capacity
+// and skips dead/expired slots, so no alive-index input is needed; the Compact
+// pass rebuilds the alive list afterwards from the aged pool.
+
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
 layout(std430, set = 0, binding = 0) buffer ParticleBuffer {
     GpuParticle particles[];
 };
 
-layout(std430, set = 0, binding = 1) readonly buffer AliveInBuffer {
-    uint aliveIn[];
-};
-
 layout(push_constant) uniform UpdateParams {
     vec4 gravityDrag;          // xyz = gravity, w = linearDrag
     vec4 vortexCurl;           // x = vortexStrength, y = curlAmplitude, z = curlFreq, w = dt
-    vec4 wind;                 // xyz = wind, w = aliveCount
+    vec4 wind;                 // xyz = wind, w = capacity
 } params;
 
 void main() {
     uint idx = gl_GlobalInvocationID.x;
-    uint count = uint(params.wind.w + 0.5);
-    if (idx >= count) return;
+    uint capacity = uint(params.wind.w + 0.5);
+    if (idx >= capacity) return;
 
-    uint pIdx = aliveIn[idx];
-    GpuParticle p = particles[pIdx];
+    GpuParticle p = particles[idx];
+    float life = p.velocityLife.w;
+    float age = p.positionAge.w;
+    if (life <= 0.0 || age >= life) return;  // empty or expired slot
+
     float dt = params.vortexCurl.w;
-    p.positionAge.w += dt;
-    if (p.positionAge.w >= p.velocityLife.w) {
-        particles[pIdx] = p;
+    age += dt;
+    p.positionAge.w = age;
+    if (age >= life) {  // just expired: stop integrating, Compact frees it
+        particles[idx] = p;
         return;
     }
 
     vec3 pos = p.positionAge.xyz;
     vec3 vel = p.velocityLife.xyz;
 
-    // Gravity + wind + curl noise + drag
     vec3 accel = params.gravityDrag.xyz + params.wind.xyz;
     if (params.vortexCurl.y > 0.0) {
         accel += LumeXCurlNoise(pos * params.vortexCurl.z) * params.vortexCurl.y;
@@ -47,5 +51,5 @@ void main() {
 
     p.positionAge.xyz = pos;
     p.velocityLife.xyz = vel;
-    particles[pIdx] = p;
+    particles[idx] = p;
 }

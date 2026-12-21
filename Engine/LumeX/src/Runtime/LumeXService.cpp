@@ -193,6 +193,11 @@ InstanceHandle LumeXService::CreateInstance(const SpawnDesc& desc) {
     inst.visible = true;
     inst.autoDestroy = desc.autoDestroy;
     inst.poolingEnabled = desc.enablePooling;
+    // Resolve the simulation target: explicit GPU uses the GPU compute path;
+    // Auto/CPU use the proven CPU path (GPU is opt-in so existing effects keep
+    // their full CPU feature set — shapes, events, sub-emitters, curves).
+    inst.simTarget = desc.simulationTarget == SimulationTarget::GPU ? SimulationTarget::GPU
+                                                                    : SimulationTarget::CPU;
     inst.asset = desc.systemAsset;
     inst.worldPos = desc.worldPosition;
     inst.worldRot = desc.worldRotationEuler;
@@ -792,17 +797,40 @@ void LumeXService::Tick(f32 deltaTime) {
             const u32 steps = std::clamp(
                 static_cast<u32>(std::ceil(simDt / fixedStep - 1e-4f)), 1u, maxSteps);
             const f32 dt = simDt / static_cast<f32>(steps);
-            for (u32 step = 0; step < steps; ++step) {
-                inst.systemAge += dt;
-                ++inst.tickCount;
-
-                // Pass 1: step every emitter, generating this step's events.
-                inst.frameEvents.clear();
-                for (u32 ei = 0; ei < inst.emitters.size(); ++ei) {
-                    StepEmitter(inst, inst.emitters[ei], ei, dt, inst.quality);
+            const bool gpu = inst.simTarget == SimulationTarget::GPU;
+            if (gpu) {
+                // GPU instances do no CPU per-particle work. Advance time/age and
+                // accumulate how many particles each emitter should spawn this
+                // frame; the GPU backend performs spawn/update/collision.
+                for (auto& em : inst.emitters) em.gpuSpawnThisFrame = 0;
+                for (u32 step = 0; step < steps; ++step) {
+                    inst.systemAge += dt;
+                    ++inst.tickCount;
+                    for (auto& em : inst.emitters) {
+                        em.age += dt;
+                        if (!em.runtimeEnabled || !em.emissionEnabled) continue;
+                        if (em.config.renderer != RendererKind::Sprite &&
+                            em.config.renderer != RendererKind::Flipbook)
+                            continue;  // GPU v1 renders sprites/flipbooks only
+                        em.gpuSpawnAccumulator += std::max(0.0f, em.config.spawnRate) * dt;
+                        const u32 spawn = static_cast<u32>(em.gpuSpawnAccumulator);
+                        em.gpuSpawnAccumulator -= static_cast<f32>(spawn);
+                        em.gpuSpawnThisFrame += spawn;
+                    }
                 }
-                // Pass 2: handlers spawn secondary particles from those events.
-                if (!inst.frameEvents.empty()) ProcessEventHandlers(inst);
+            } else {
+                for (u32 step = 0; step < steps; ++step) {
+                    inst.systemAge += dt;
+                    ++inst.tickCount;
+
+                    // Pass 1: step every emitter, generating this step's events.
+                    inst.frameEvents.clear();
+                    for (u32 ei = 0; ei < inst.emitters.size(); ++ei) {
+                        StepEmitter(inst, inst.emitters[ei], ei, dt, inst.quality);
+                    }
+                    // Pass 2: handlers spawn secondary particles from those events.
+                    if (!inst.frameEvents.empty()) ProcessEventHandlers(inst);
+                }
             }
         }
 
@@ -818,6 +846,61 @@ void LumeXService::Tick(f32 deltaTime) {
                 DestroyInstance({static_cast<u32>(i), inst.generation});
             }
         }
+    }
+}
+
+bool LumeXService::IsGpuInstance(InstanceHandle handle) const {
+    const SystemInstance* inst = Resolve(handle);
+    return inst != nullptr && inst->simTarget == SimulationTarget::GPU;
+}
+
+void LumeXService::CollectGpuEmitters(InstanceHandle handle,
+                                      std::vector<GpuEmitterParams>& out) const {
+    const SystemInstance* inst = Resolve(handle);
+    if (inst == nullptr || !inst->visible || inst->simTarget != SimulationTarget::GPU) return;
+    const u32 slot = static_cast<u32>(inst - m_instances.data());
+
+    for (u32 ei = 0; ei < inst->emitters.size(); ++ei) {
+        const EmitterRuntime& em = inst->emitters[ei];
+        const LumeXEmitterAsset& c = em.config;
+        if (c.renderer != RendererKind::Sprite && c.renderer != RendererKind::Flipbook) continue;
+
+        GpuEmitterParams p;
+        p.key = (static_cast<u64>(slot + 1u) << 20) | ei;
+        // Pool sized to the steady-state population (rate x lifetime) with slack.
+        const f32 steadyState = std::max(0.0f, c.spawnRate) * std::max(c.lifetimeMax, 0.1f) * 1.5f;
+        p.capacity = std::clamp(static_cast<u32>(steadyState) + 64u, 256u, 16384u);
+        p.spawnCount = em.gpuSpawnThisFrame;
+        p.frameSeed = static_cast<u32>(inst->tickCount * 2654435761u) ^ (ei * 40503u + 1u);
+        p.reset = false;  // the backend auto-initializes a new pool on first use
+
+        p.origin = inst->worldPos;
+        p.spawnRadius = c.shape == EmitterShape::Point ? 0.0f : c.shapeRadius;
+        p.baseVelocity = (c.velocityMin + c.velocityMax) * 0.5f;
+        const Math::Vec3 half = (c.velocityMax - c.velocityMin) * 0.5f;
+        p.velocitySpread = std::max({std::fabs(half.x), std::fabs(half.y), std::fabs(half.z)});
+        p.color = c.colorStart;
+        p.minLife = c.lifetimeMin;
+        p.maxLife = c.lifetimeMax;
+        p.sizeX = (c.spriteSizeMin.x + c.spriteSizeMax.x) * 0.5f;
+        p.sizeY = (c.spriteSizeMin.y + c.spriteSizeMax.y) * 0.5f;
+
+        p.gravity = c.gravity;
+        p.linearDrag = c.drag;
+        p.vortexStrength = c.vortexStrength;
+        p.curlAmplitude = c.curlNoiseAmplitude;
+        p.curlFrequency = c.curlNoiseFrequency;
+        p.wind = c.wind;
+
+        p.enableCollision = c.enablePlaneCollision;
+        p.collisionPlaneNormal = {0.0f, 1.0f, 0.0f};
+        p.collisionPlaneD = -c.collisionPlaneY;  // plane y = collisionPlaneY
+        p.restitution = c.collisionRestitution;
+        p.friction = c.collisionFriction;
+        p.collisionRadius = std::max(0.01f, p.sizeX * 0.5f);
+
+        p.emitterConfig = &em.config;
+        out.push_back(p);
     }
 }
 

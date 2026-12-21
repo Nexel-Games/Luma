@@ -1,0 +1,79 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+// Converts the GPU-simulated particle pool into the dense, render-ready layout
+// the sprite pipeline (ParticleSprite.vert) already consumes, so GPU-simulated
+// particles draw through the exact same path as CPU-collected ones. Reads the
+// compacted alive list produced by ParticleCompact.comp and writes one render
+// particle per alive entry, folding in the emitter's material entry, emissive
+// and flipbook parameters (which the sim pool does not carry per particle).
+//
+// Render-layout field semantics (must match VulkanDeferredRenderer's
+// GpuParticleCpu writer exactly):
+//   positionAge  = {pos.xyz, normalizedAge}
+//   velocityLife = {emissive.xyz, spriteMaterialEntry}   (0 = built-in look)
+//   color        = particleColor * baseColorMultiplier
+//   sizeRotSeed  = {size.x, size.y, rotation, subImageIndex}
+//   custom0      = {flipbookCols, flipbookRows, flipbookFps, emissiveStrength}
+
+#include "ParticleCommon.glsl"
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer SimParticleBuffer {
+    GpuParticle simParticles[];
+};
+layout(std430, set = 0, binding = 1) readonly buffer AliveInBuffer {
+    uint aliveIn[];
+};
+layout(std430, set = 0, binding = 2) buffer RenderParticleBuffer {
+    GpuParticle renderParticles[];
+};
+layout(std430, set = 0, binding = 3) readonly buffer CounterBuffer {
+    uint aliveCount;
+    uint deadCount;
+    uint capacity;
+    uint pad;
+};
+
+layout(push_constant) uniform ToRenderParams {
+    vec4 emissiveMatEntry;  // xyz = emissive, w = sprite material entry
+    vec4 baseColor;         // rgba colour multiplier
+    vec4 flipbook;          // x = cols, y = rows, z = fps, w = emissiveStrength
+} params;
+
+// Mirrors Luma::LumeX::FlipbookSubImageIndex (fps>0 loops; fps<=0 plays once).
+float FlipbookSubImageIndex(float age, float life, float cols, float rows, float fps) {
+    float total = max(1.0, cols * rows);
+    if (total <= 1.0) return 0.0;
+    if (fps > 0.0) {
+        float idx = mod(age * fps, total);
+        return idx < 0.0 ? idx + total : idx;
+    }
+    float nt = life > 0.0 ? clamp(age / life, 0.0, 1.0) : 0.0;
+    return min(nt * total, total - 1.0e-4);
+}
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= aliveCount) return;
+
+    GpuParticle p = simParticles[aliveIn[i]];
+    float age = p.positionAge.w;
+    float life = p.velocityLife.w;
+    float normalizedAge = life > 0.0 ? clamp(age / life, 0.0, 1.0) : 0.0;
+
+    float cols = params.flipbook.x;
+    float rows = params.flipbook.y;
+    float fps = params.flipbook.z;
+    float sub = FlipbookSubImageIndex(age, life, cols, rows, fps);
+
+    GpuParticle r;
+    r.positionAge = vec4(p.positionAge.xyz, normalizedAge);
+    r.velocityLife = vec4(params.emissiveMatEntry.xyz, params.emissiveMatEntry.w);
+    r.color = p.color * params.baseColor;
+    r.sizeRotSeed = vec4(p.sizeRotSeed.x, p.sizeRotSeed.y, p.sizeRotSeed.z, sub);
+    r.custom0 = vec4(max(1.0, cols), max(1.0, rows), fps,
+                     params.flipbook.w > 0.0 ? params.flipbook.w : 1.0);
+    renderParticles[i] = r;
+}

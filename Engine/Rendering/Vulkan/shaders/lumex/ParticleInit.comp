@@ -1,0 +1,50 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+#include "ParticleCommon.glsl"
+
+// Resets a particle pool: zero every particle (life = 0 => dead), fill the dead
+// free-list with [0, capacity), and seed the counters so every slot is free.
+// Dispatched once when a domain is created or an emitter is reset.
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) buffer ParticleBuffer {
+    GpuParticle particles[];
+};
+layout(std430, set = 0, binding = 1) buffer DeadListBuffer {
+    uint deadIndices[];
+};
+layout(std430, set = 0, binding = 2) buffer CounterBuffer {
+    uint aliveCount;
+    uint deadCount;
+    uint field2;   // spawnCount / capacity (set per pass by the host)
+    uint field3;   // frameSeed / pad
+};
+
+layout(push_constant) uniform InitParams {
+    uint capacity;
+} params;
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= params.capacity) return;
+
+    GpuParticle p;
+    p.positionAge = vec4(0.0);
+    p.velocityLife = vec4(0.0);   // life = 0 => dead
+    p.color = vec4(0.0);
+    p.sizeRotSeed = vec4(0.0);
+    p.custom0 = vec4(0.0);
+    particles[i] = p;
+
+    // Fill the free list in reverse so slot 0 is popped first (deterministic).
+    deadIndices[i] = params.capacity - 1u - i;
+
+    if (i == 0u) {
+        aliveCount = 0u;
+        deadCount = params.capacity;
+        field2 = 0u;
+        field3 = 0u;
+    }
+}

@@ -42,6 +42,7 @@ add_library(LumaRenderVulkan ${LUMA_LIBRARY_TYPE}
     src/Vulkan/PostProcess/ColorGrade.cpp
     src/Vulkan/PostProcess/Ssao.cpp
     src/Vulkan/LumeX/VolumeClusters.cpp
+    src/Vulkan/LumeX/GpuParticleSim.cpp
     src/VulkanDeferredRenderer.cpp)
 
 # RTXGI 1.3.7 nests two generated namespace headers and MSVC reports C4515;
@@ -96,8 +97,10 @@ foreach(shader ui.vert ui.frag
                lumex/ParticleSpawn.comp
                lumex/ParticleUpdate.comp
                lumex/ParticleCollision.comp
+               lumex/ParticleInit.comp
                lumex/ParticleCompact.comp
                lumex/ParticleBitonicSort.comp
+               lumex/ParticleToRender.comp
                lumex/ParticleSprite.vert lumex/ParticleSprite.frag lumex/ParticleHeatHaze.frag
                lumex/ParticleRibbon.vert lumex/ParticleRibbon.frag
                lumex/ParticleMesh.vert lumex/ParticleMesh.frag

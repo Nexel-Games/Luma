@@ -18,6 +18,7 @@
 #include "Vulkan/VulkanMemory.h"
 
 namespace Luma {
+class GpuParticleSim;
 class VulkanUIPass;
 class VulkanGridPass;
 class VulkanOverlayLinePass;
@@ -394,6 +395,13 @@ private:
     void RecordLumeXHeatHaze();
     void RecordLumeXParticles(const SceneView& source, const Math::Mat4& viewMatrix,
                               const Math::Mat4& viewProjMatrix);
+    // GPU particle simulation (SimulationTarget::GPU emitters). SimulateGpuParticles
+    // records the compute passes and MUST run before the color render pass begins
+    // (like RecordFluidSimulation); RecordGpuParticleSprites draws the simulated
+    // particles inside the color pass, after the CPU sprites.
+    void SimulateGpuParticles(const SceneView& source, f32 deltaTime);
+    void RecordGpuParticleSprites(const SceneView& source, const Math::Mat4& viewMatrix,
+                                  const Math::Mat4& viewProjMatrix);
     bool CreateFluidResources();
     void DestroyFluidResources();
     void RecordFluidSimulation(const SceneView& source, f32 deltaTime);
@@ -457,6 +465,11 @@ private:
     VkPipelineLayout m_lumexRibbonLayout = VK_NULL_HANDLE;
     VkPipeline m_lumexRibbonPipeline = VK_NULL_HANDLE;
     VkDescriptorPool m_lumexPool = VK_NULL_HANDLE;
+    // GPU particle simulation (owns its compute pipelines + per-emitter pools).
+    std::unique_ptr<GpuParticleSim> m_gpuParticleSim;
+    // Per-frame transient descriptor sets for GPU-particle sprite draws (reset
+    // every frame; one set per GPU emitter drawn).
+    VkDescriptorPool m_gpuParticleDrawPool = VK_NULL_HANDLE;
     std::array<VkDescriptorSet, kFrameSlots> m_lumexSets{};
     std::array<VkDescriptorSet, kFrameSlots> m_lumexMeshSets{};
     std::array<VkDescriptorSet, kFrameSlots> m_lumexRibbonSets{};

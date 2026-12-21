@@ -239,4 +239,24 @@ void LumeXSceneSystem::CollectActiveSceneSprites(const Scene& scene,
     }
 }
 
+void LumeXSceneSystem::CollectGpuEmitters(const Scene& scene,
+                                          std::vector<GpuEmitterParams>& out) const {
+    auto it = m_services.find(&scene);
+    if (it == m_services.end()) return;
+    const LumeXService& svc = it->second;
+    auto view = scene.Registry().view<const LumeXComponent>();
+    for (Entity e : view) {
+        const auto& comp = view.get<const LumeXComponent>(e);
+        if (!comp.enabled || !comp.visible || !comp.runtimeHandle.IsValid()) continue;
+        svc.CollectGpuEmitters(comp.runtimeHandle, out);
+    }
+}
+
+void LumeXSceneSystem::CollectActiveSceneGpuEmitters(const Scene& scene,
+                                                     std::vector<GpuEmitterParams>& out) {
+    if (const auto* sys = ActiveLumeniteLumeXLookup(const_cast<Scene&>(scene))) {
+        sys->CollectGpuEmitters(scene, out);
+    }
+}
+
 }  // namespace Luma::LumeX

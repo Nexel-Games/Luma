@@ -366,6 +366,59 @@ struct LumeXSpriteParticle {
     u32 spriteMaterial = kNoSpriteMaterial;  // index into SceneView::spriteMaterials
 };
 
+// One GPU-simulated LumeX emitter for the current frame. Unlike LumeXSpriteParticle
+// (one entry per live particle, simulated on the CPU), this describes an emitter's
+// forces, spawn parameters and material so the Vulkan backend's GPU particle
+// simulation (GpuParticleSim) can run spawn/update/collision/compact entirely on
+// the GPU and render the result through the normal sprite path. The runtime does
+// no per-particle CPU work for these emitters; it only supplies this per-frame
+// parameter block plus the number of particles to spawn this frame.
+struct LumeXGpuEmitter {
+    // A stable identifier (owning instance + emitter index) so the backend keeps a
+    // persistent particle pool per emitter across frames. 0 is never used.
+    u64 key = 0;
+    u32 capacity = 4096;        // max live particles in this emitter's GPU pool
+    u32 spawnCount = 0;         // particles to spawn this frame
+    u32 frameSeed = 0;          // per-frame RNG seed for spawning
+    bool reset = false;         // clear the pool this frame (first frame / Reset)
+
+    // --- Spawn (ParticleSpawn.comp) ---
+    Math::Vec3 emitterOrigin{0.0f, 0.0f, 0.0f};
+    f32 spawnRadius = 0.0f;
+    Math::Vec3 baseVelocity{0.0f, 0.0f, 0.0f};
+    f32 velocitySpread = 0.0f;
+    Math::Vec4 spawnColor{1.0f, 1.0f, 1.0f, 1.0f};
+    f32 minLife = 1.0f;
+    f32 maxLife = 1.0f;
+    f32 sizeX = 0.25f;
+    f32 sizeY = 0.25f;
+
+    // --- Update (ParticleUpdate.comp) ---
+    Math::Vec3 gravity{0.0f, 0.0f, 0.0f};
+    f32 linearDrag = 0.0f;
+    f32 vortexStrength = 0.0f;   // reserved (vortex force); 0 = off
+    f32 curlAmplitude = 0.0f;
+    f32 curlFrequency = 1.0f;
+    Math::Vec3 wind{0.0f, 0.0f, 0.0f};
+
+    // --- Collision (ParticleCollision.comp); enableCollision=false skips the pass ---
+    bool enableCollision = false;
+    Math::Vec3 collisionPlaneNormal{0.0f, 1.0f, 0.0f};
+    f32 collisionPlaneD = 0.0f;  // plane: dot(n, p) + D = 0
+    f32 restitution = 0.3f;
+    f32 friction = 0.2f;
+    f32 collisionRadius = 0.05f;
+
+    // --- To-render (ParticleToRender.comp) ---
+    Math::Vec3 emissive{0.0f, 0.0f, 0.0f};
+    Math::Vec4 baseColor{1.0f, 1.0f, 1.0f, 1.0f};
+    f32 emissiveStrength = 1.0f;
+    u32 flipbookCols = 1;
+    u32 flipbookRows = 1;
+    f32 flipbookFps = 12.0f;
+    u32 spriteMaterial = kNoSpriteMaterial;  // index into SceneView::spriteMaterials (+1 at render)
+};
+
 // Mesh particles are submitted as compact render data, never as scene actors.
 // The Vulkan backend batches consecutive equal mesh/material pairs into one
 // indexed instanced draw per mesh section.
@@ -629,6 +682,12 @@ struct SceneView {
     u32 meshParticleCount = 0;
     const LumeXSegmentParticle* segmentParticles = nullptr;
     u32 segmentParticleCount = 0;
+    // GPU-simulated emitters (simulation + rendering run on the GPU).
+    const LumeXGpuEmitter* gpuEmitters = nullptr;
+    u32 gpuEmitterCount = 0;
+    // Frame delta (seconds) for GPU particle simulation. The scene-view builder
+    // sets it from the play/editor clock; defaults to 60 Hz.
+    f32 deltaTime = 1.0f / 60.0f;
     const LumeXVolumetricParticle* volumetricParticles = nullptr;
     u32 volumetricParticleCount = 0;
     LumeXVolumetricSettings volumetricSettings;

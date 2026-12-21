@@ -28,6 +28,7 @@
 #include "Luma/Profiling/Profiler.h"
 #include "Luma/Renderer/DeferredSceneView.h"
 #include "Vulkan/Grid/VulkanGridPass.h"
+#include "Vulkan/LumeX/GpuParticleSim.h"
 #include "Vulkan/LumeX/VolumeClusters.h"
 #include "Vulkan/Materials/VulkanMaterialLayout.h"
 #include "Vulkan/Materials/VulkanMaterialPipelines.h"
@@ -3797,6 +3798,12 @@ void VulkanDeferredRenderer::RenderScene(const Renderer2::DeferredSceneView& sce
         GpuScope gpu(m_gpuTimer.get(), m_commandBuffer, "Fluid GPU Simulation");
         RecordFluidSimulation(source, scene.deltaTime);
     }
+    // GPU particle simulation (SimulationTarget::GPU emitters): compute spawn /
+    // update / collision / compact before the color pass begins.
+    if (m_gpuParticleSim && source.gpuEmitterCount > 0) {
+        GpuScope gpu(m_gpuTimer.get(), m_commandBuffer, "GPU Particle Simulation");
+        SimulateGpuParticles(source, scene.deltaTime);
+    }
     // All viewport targets, the adapted exposure, and the UI sampling the previous
     // output share one graphics queue. Order their reuse without a CPU fence.
     VkMemoryBarrier reuse{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
@@ -4074,7 +4081,8 @@ void VulkanDeferredRenderer::RenderScene(const Renderer2::DeferredSceneView& sce
     m_lumexHazeCount = 0;
     if ((source.particles && source.particleCount > 0 && m_lumexPipeline != VK_NULL_HANDLE) ||
         (source.meshParticles && source.meshParticleCount > 0 && m_lumexMeshPipeline != VK_NULL_HANDLE) ||
-        (source.segmentParticles && source.segmentParticleCount > 0 && m_lumexRibbonPipeline != VK_NULL_HANDLE)) {
+        (source.segmentParticles && source.segmentParticleCount > 0 && m_lumexRibbonPipeline != VK_NULL_HANDLE) ||
+        (source.gpuEmitterCount > 0 && m_gpuParticleSim && m_lumexPipeline != VK_NULL_HANDLE)) {
         GpuScope gpu(m_gpuTimer.get(), m_commandBuffer, "LumeX Particles");
         RecordLumeXParticles(source, scene.viewMatrix, scene.viewProjectionMatrix);
     }
@@ -5348,10 +5356,32 @@ bool VulkanDeferredRenderer::CreateLumeXResources() {
                                                       &m_lumexRibbonPipeline);
     vkDestroyShaderModule(m_device, vertMod, nullptr);
     vkDestroyShaderModule(m_device, fragMod, nullptr);
+
+    // GPU particle simulation (optional: failure just disables GPU-target emitters,
+    // which fall back to the CPU path). Its own small descriptor pool for the
+    // per-frame sprite draws is reset each frame.
+    m_gpuParticleSim = std::make_unique<GpuParticleSim>();
+    if (!m_gpuParticleSim->Initialize(m_physicalDevice, m_device, m_shaderDir)) {
+        LUMA_LOG_WARN("VulkanDeferredRenderer", "GPU particle simulation unavailable");
+        m_gpuParticleSim.reset();
+    } else {
+        VkDescriptorPoolSize dps{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, GpuParticleSim::kMaxDomains * 8u};
+        VkDescriptorPoolCreateInfo dpi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+        dpi.maxSets = GpuParticleSim::kMaxDomains * 2u;
+        dpi.poolSizeCount = 1;
+        dpi.pPoolSizes = &dps;
+        vkCreateDescriptorPool(m_device, &dpi, nullptr, &m_gpuParticleDrawPool);
+    }
+
     return ribRes == VK_SUCCESS;
 }
 
 void VulkanDeferredRenderer::DestroyLumeXResources() {
+    if (m_gpuParticleSim) { m_gpuParticleSim->Shutdown(); m_gpuParticleSim.reset(); }
+    if (m_gpuParticleDrawPool) {
+        vkDestroyDescriptorPool(m_device, m_gpuParticleDrawPool, nullptr);
+        m_gpuParticleDrawPool = VK_NULL_HANDLE;
+    }
     DestroyLumeXVolumetricResources();
     if (m_lumexRibbonPipeline) vkDestroyPipeline(m_device, m_lumexRibbonPipeline, nullptr);
     m_lumexRibbonPipeline = VK_NULL_HANDLE;
@@ -5688,12 +5718,94 @@ void VulkanDeferredRenderer::RecordFluidSurface(const SceneView& source, const M
     }
 }
 
+void VulkanDeferredRenderer::SimulateGpuParticles(const SceneView& source, f32 deltaTime) {
+    // Records the GPU particle compute passes. MUST be called before the color
+    // render pass begins (compute cannot run inside a render pass), alongside
+    // RecordFluidSimulation.
+    if (!m_gpuParticleSim || source.gpuEmitterCount == 0 || source.gpuEmitters == nullptr) return;
+    m_gpuParticleSim->Simulate(m_commandBuffer, source.gpuEmitters, source.gpuEmitterCount, deltaTime);
+}
+
+void VulkanDeferredRenderer::RecordGpuParticleSprites(const SceneView& source,
+                                                      const Math::Mat4& viewMatrix,
+                                                      const Math::Mat4& viewProjMatrix) {
+    // Draws the GPU-simulated particles through the sprite pipeline, inside the
+    // color pass, after the CPU sprites. Each GPU emitter's dense render buffer is
+    // bound at the sprite set's particle slot (binding 0) with a shared identity
+    // alive list (binding 1); the per-frame sprite texture (2), material table (3)
+    // and G-buffer depth (4) / scene colour (5) match RecordLumeXParticles so soft
+    // particles and lit/additive shading work identically.
+    (void)source;
+    if (!m_gpuParticleSim || m_lumexPipeline == VK_NULL_HANDLE ||
+        m_gpuParticleDrawPool == VK_NULL_HANDLE)
+        return;
+    const auto& items = m_gpuParticleSim->DrawItems();
+    if (items.empty()) return;
+    vkResetDescriptorPool(m_device, m_gpuParticleDrawPool, 0);
+
+    VkDescriptorImageInfo spriteTex{m_lumexSpriteSampler, m_lumexSpriteView,
+                                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    VkDescriptorImageInfo depthInfo{m_gBuffer.sampler, m_gBuffer.depth.view,
+                                    VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
+    VkDescriptorImageInfo colorInfo{m_gBuffer.sampler, m_gBuffer.sceneColor.view,
+                                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    VkDescriptorBufferInfo matInfo{m_lumexSpriteMaterialBuffers[m_frameSlot].buffer, 0, VK_WHOLE_SIZE};
+    VkDescriptorBufferInfo identInfo{m_gpuParticleSim->IdentityAliveBuffer(), 0, VK_WHOLE_SIZE};
+
+    struct SpriteViewParams {
+        Math::Mat4 viewProj;
+        Math::Vec4 camRight;
+        Math::Vec4 camUp;
+        Math::Vec4 flipbookInfo;
+    } pc{};
+    pc.viewProj = viewProjMatrix;
+    pc.camRight = {viewMatrix.m[0], viewMatrix.m[4], viewMatrix.m[8], 0.0f};
+    pc.camUp = {viewMatrix.m[1], viewMatrix.m[5], viewMatrix.m[9], 0.0f};
+    pc.flipbookInfo = {1.0f, 1.0f, 0.25f, 0.0f};
+
+    vkCmdBindPipeline(m_commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, m_lumexPipeline);
+    vkCmdPushConstants(m_commandBuffer, m_lumexLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(pc), &pc);
+
+    for (const auto& item : items) {
+        if (item.renderBuffer == VK_NULL_HANDLE || item.indirectBuffer == VK_NULL_HANDLE) continue;
+        VkDescriptorSet set = VK_NULL_HANDLE;
+        VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+        ai.descriptorPool = m_gpuParticleDrawPool;
+        ai.descriptorSetCount = 1;
+        ai.pSetLayouts = &m_lumexSetLayout;
+        if (vkAllocateDescriptorSets(m_device, &ai, &set) != VK_SUCCESS) break;
+
+        VkDescriptorBufferInfo renderInfo{item.renderBuffer, 0, VK_WHOLE_SIZE};
+        const VkWriteDescriptorSet writes[6] = {
+            {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 0, 0, 1,
+             VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &renderInfo, nullptr},
+            {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 1, 0, 1,
+             VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &identInfo, nullptr},
+            {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 2, 0, 1,
+             VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &spriteTex, nullptr, nullptr},
+            {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 3, 0, 1,
+             VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &matInfo, nullptr},
+            {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 4, 0, 1,
+             VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &depthInfo, nullptr, nullptr},
+            {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 5, 0, 1,
+             VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &colorInfo, nullptr, nullptr}};
+        vkUpdateDescriptorSets(m_device, 6, writes, 0, nullptr);
+
+        const VkDescriptorSet sets[2] = {set, m_textures->Set()};
+        vkCmdBindDescriptorSets(m_commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, m_lumexLayout, 0, 2,
+                                sets, 0, nullptr);
+        vkCmdDrawIndirect(m_commandBuffer, item.indirectBuffer, 0, 1, sizeof(VkDrawIndirectCommand));
+        ++m_stats.drawCalls;
+    }
+}
+
 void VulkanDeferredRenderer::RecordLumeXParticles(const SceneView& source, const Math::Mat4& viewMatrix,
                                                   const Math::Mat4& viewProjMatrix) {
     const u32 count = std::min(source.particleCount, kMaxLumeXParticles);
     const u32 meshCount = std::min(source.meshParticleCount, kMaxLumeXParticles);
     const u32 segCount = std::min(source.segmentParticleCount, kMaxLumeXParticles);
-    if ((count == 0 && meshCount == 0 && segCount == 0 && source.fluidDomainCount == 0) ||
+    if ((count == 0 && meshCount == 0 && segCount == 0 && source.fluidDomainCount == 0 &&
+         source.gpuEmitterCount == 0) ||
         !m_lumexParticleBuffers[m_frameSlot].mapped ||
         !m_lumexMeshBuffers[m_frameSlot].mapped) return;
 
@@ -5987,6 +6099,12 @@ void VulkanDeferredRenderer::RecordLumeXParticles(const SceneView& source, const
         vkCmdDraw(m_commandBuffer, 6, m_lumexHazeFirst, 0, 0);
         ++m_stats.drawCalls;
     }
+    }
+
+    // GPU-simulated particles draw here too (inside the active sprite render pass),
+    // after the CPU sprites, through the same pipeline.
+    if (source.gpuEmitterCount > 0 && m_gpuParticleSim) {
+        RecordGpuParticleSprites(source, viewMatrix, viewProjMatrix);
     }
 
     if (segCount > 0 && m_lumexRibbonPipeline && m_lumexRibbonVertexBuffers[m_frameSlot].mapped) {

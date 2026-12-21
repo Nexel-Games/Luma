@@ -26,6 +26,10 @@ public:
     void CollectRenderSprites(const Scene& scene, std::vector<RenderParticleSprite>& outSprites) const;
     static void CollectActiveSceneSprites(const Scene& scene,
                                           std::vector<RenderParticleSprite>& outSprites);
+    // GPU-simulated emitters for the frame (SimulationTarget::GPU instances).
+    void CollectGpuEmitters(const Scene& scene, std::vector<GpuEmitterParams>& out) const;
+    static void CollectActiveSceneGpuEmitters(const Scene& scene,
+                                              std::vector<GpuEmitterParams>& out);
 
     LumeXService* ServiceFor(const Scene& scene);
 

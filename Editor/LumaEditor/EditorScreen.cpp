@@ -7263,6 +7263,57 @@ SceneView EditorScreen::BuildSceneView() {
         lsp.width = s.width;
         m_lumexSegmentParticles.push_back(lsp);
     }
+    // GPU-simulated emitters (SimulationTarget::GPU): the runtime supplies a
+    // per-frame parameter block per emitter; the Vulkan backend owns the particle
+    // pools and runs the whole simulation on the GPU. v1 renders them with the
+    // built-in sprite look (custom per-emitter materials for GPU emitters are a
+    // follow-up); flipbook grid is carried through from the emitter config.
+    m_lumexScratchGpu.clear();
+    LumeX::LumeXSceneSystem::CollectActiveSceneGpuEmitters(ActiveScene(), m_lumexScratchGpu);
+    m_lumexRenderGpuEmitters.clear();
+    m_lumexRenderGpuEmitters.reserve(m_lumexScratchGpu.size());
+    for (const auto& g : m_lumexScratchGpu) {
+        LumeXGpuEmitter e;
+        e.key = g.key;
+        e.capacity = g.capacity;
+        e.spawnCount = g.spawnCount;
+        e.frameSeed = g.frameSeed;
+        e.reset = g.reset;
+        e.emitterOrigin = g.origin;
+        e.spawnRadius = g.spawnRadius;
+        e.baseVelocity = g.baseVelocity;
+        e.velocitySpread = g.velocitySpread;
+        e.spawnColor = g.color;
+        e.minLife = g.minLife;
+        e.maxLife = g.maxLife;
+        e.sizeX = g.sizeX;
+        e.sizeY = g.sizeY;
+        e.gravity = g.gravity;
+        e.linearDrag = g.linearDrag;
+        e.vortexStrength = g.vortexStrength;
+        e.curlAmplitude = g.curlAmplitude;
+        e.curlFrequency = g.curlFrequency;
+        e.wind = g.wind;
+        e.enableCollision = g.enableCollision;
+        e.collisionPlaneNormal = g.collisionPlaneNormal;
+        e.collisionPlaneD = g.collisionPlaneD;
+        e.restitution = g.restitution;
+        e.friction = g.friction;
+        e.collisionRadius = g.collisionRadius;
+        e.baseColor = {1.0f, 1.0f, 1.0f, 1.0f};
+        e.emissive = {0.0f, 0.0f, 0.0f};
+        e.emissiveStrength = 1.0f;
+        e.spriteMaterial = kNoSpriteMaterial;  // built-in soft-dot look (v1)
+        if (g.emitterConfig != nullptr) {
+            e.flipbookCols = std::max(1u, g.emitterConfig->flipbookCols);
+            e.flipbookRows = std::max(1u, g.emitterConfig->flipbookRows);
+            e.flipbookFps = g.emitterConfig->flipbookFps;
+        }
+        m_lumexRenderGpuEmitters.push_back(e);
+    }
+    scene.gpuEmitters = m_lumexRenderGpuEmitters.data();
+    scene.gpuEmitterCount = static_cast<u32>(m_lumexRenderGpuEmitters.size());
+
     scene.particles = m_lumexRenderSprites.data();
     scene.particleCount = static_cast<u32>(m_lumexRenderSprites.size());
     scene.spriteMaterials = m_lumexSpriteMaterials.Materials().data();
